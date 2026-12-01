@@ -2,7 +2,7 @@
   "name": "dsh-plugin-model-deployment",
   "description": "DeepSeek Harness workbench for vLLM Ascend documentation and deployment scenarios",
   "private": true,
-  "version": "0.1.12",
+  "version": "0.1.13",
   "type": "module",
   "main": "./dsh/host.js",
   "exports": {
@@ -35,7 +35,8 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "demo:dsh": "node scripts/launch-demo.mjs",
-    "build": "tsc --noEmit && vite build --base ./",
+    "build": "tsc --noEmit && vite build --base ./ && npm run build:host",
+    "build:host": "node scripts/build-host.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "prepack": "npm run build"
   },
@@ -43,16 +44,12 @@
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@xyflow/react": "^12.10.0",
+    "cheerio": "^1.2.0",
+    "esbuild": "^0.28.2",
     "lucide-react": "^0.468.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "typescript": "~5.9.3",
     "vite": "^7.3.6"
-  },
-  "dependencies": {
-    "cheerio": "^1.2.0"
-  },
-  "bundleDependencies": [
-    "cheerio"
-  ]
+  }
 }

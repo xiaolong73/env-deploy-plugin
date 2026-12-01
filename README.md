@@ -36,7 +36,7 @@ Agent 会查询官方文档并生成部署方案和脚本。右侧「模型部�
 
 ## 构建与安装
 
-在项目目录执行以下命令，生成 `dsh-plugin-model-deployment-0.1.12.tgz`。打包时会构建并包含前端资源、Skill 和文档解析依赖。
+在项目目录执行以下命令，生成 `dsh-plugin-model-deployment-0.1.13.tgz`。安装包包含前端、Skill 和已编译的官方文档解析模块，可离线安装。
 
 ```sh
 npm ci
@@ -48,7 +48,7 @@ npm pack
 先用 ⌘Q 退出 DSH Desktop，再将安装包添加到 Desktop profile。macOS 可在项目目录运行：
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.12.tgz --offline
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.13.tgz --offline
 ```
 
 重启 DSH Desktop，展开右侧栏，从「开始」页打开「模型部署」。工作台顶部会显示已加载的插件版本，点击「查询官方方案」即可开始。若 profile 通过链接加载本地工作区，执行 `npm run build` 后完整退出并重开 DSH Desktop 即可。仅关闭窗口或刷新页面会保留原来的插件进程。
@@ -59,7 +59,7 @@ npm pack
 
 ```sh
 dsh --profile model-deployment-demo --from-default-profile web --dump-config
-dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.12.tgz
+dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.13.tgz --offline
 dsh --profile model-deployment-demo
 ```
 
@@ -67,6 +67,6 @@ dsh --profile model-deployment-demo
 
 ## 开发
 
-`npm run dev` 启动独立工作台预览。`npm run build` 生成 DSH Host 加载的 `dist/`，`dsh/client.js` 注册原生右侧栏入口。
+`npm run dev` 启动独立工作台预览。`npm run build` 将前端和文档解析模块编译到 `dist/`，`dsh/client.js` 注册原生右侧栏入口。
 
 演示场景的部署状态、机器指标、日志和分析使用模拟数据。

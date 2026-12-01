@@ -1,5 +1,5 @@
 import { defineConfig } from 'vite'
-import { officialResponse } from './dsh/ascend-docs.js'
+import { officialResponse } from './src/host/ascend-docs.js'
 
 function officialDocs(server) {
   server.middlewares.use('/official', async (req, res) => {
