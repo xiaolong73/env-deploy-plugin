@@ -71,7 +71,10 @@ export function Scripts({ plan, executions, initialScriptId, navigate }: {
         </div>
         <footer className="code-footer">
           <span><Badge status={execution?.status ?? 'pending'} /><span className="muted">最近退出码 <code>{execution?.exitCode ?? '—'}</code></span></span>
-          <button className="text-button" onClick={() => navigate({ tab: 'logs', filter: { scriptId: script.id } })}><ScrollText size={15} />执行日志<ArrowRight size={13} /></button>
+          <span>
+            <button className="text-button" onClick={() => navigate({ tab: 'logs', filter: { scriptId: script.id } })}><ScrollText size={15} />执行日志<ArrowRight size={13} /></button>
+            {script.componentId && <button className="text-button" onClick={() => navigate({ tab: 'logs', filter: { componentId: script.componentId, source: '模型服务' } })}>服务日志<ArrowRight size={13} /></button>}
+          </span>
         </footer>
       </div>
     </section> : <div className="surface empty"><FileCode2 size={24} />暂无部署脚本</div>}

@@ -1,4 +1,9 @@
 import { readFile, readdir } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { registerDemoProvider } from './demo-provider.js'
+import { officialResponse } from './ascend-docs.js'
+import { registerAscendTool } from './ascend-tool.js'
+import { registerAscendMockTool } from './ascend-mock-tool.js'
 
 const route = '/model-deployment'
 const dist = new URL('../dist/', import.meta.url)
@@ -8,13 +13,13 @@ const contentTypes = new Map([
 ])
 const headers = {
   'cache-control': 'no-store',
-  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'",
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'",
   'referrer-policy': 'no-referrer',
   'x-content-type-options': 'nosniff',
 }
 
 export const name = 'model-deployment'
-export const inject = ['webServer']
+export const inject = ['webServer', 'llm', 'skills', 'tools']
 
 export async function apply(ctx) {
   const assets = new Map()
@@ -35,6 +40,20 @@ export async function apply(ctx) {
     throw new Error('模型部署前端产物加载失败，请先在插件目录运行 npm run build。', { cause: error })
   }
 
+  const skillFile = new URL('../skills/vllm-ascend-deployment/SKILL.md', import.meta.url)
+  const skill = await readFile(skillFile, 'utf8')
+  const [, metadata, content] = skill.split(/^---\r?$/m)
+  ctx.effect(() => ctx.skills.register({
+    name: 'vllm-ascend-deployment',
+    description: metadata.match(/^description: (.+)$/m)[1],
+    content: content.trim(),
+    path: fileURLToPath(skillFile),
+    source: 'runtime',
+  }))
+  registerAscendTool(ctx)
+  ctx.effect(() => registerAscendMockTool(ctx))
+  ctx.effect(() => registerDemoProvider(ctx))
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/official`, auth: 'required', resource: officialResponse }))
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: route,

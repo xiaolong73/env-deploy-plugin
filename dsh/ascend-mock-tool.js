@@ -1,0 +1,152 @@
+import { randomUUID } from 'node:crypto'
+import { isIPv4 } from 'node:net'
+import { isDeepStrictEqual } from 'node:util'
+import { ascendRoot, validAscendVersion } from './ascend-versions.js'
+
+const string = { type: 'string', minLength: 1 }
+const array = (items) => ({ type: 'array', minItems: 1, items })
+const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false })
+const choice = (...values) => ({ type: 'string', enum: values })
+
+const machineSchema = object({
+  hostname: string,
+  address: string,
+  role: choice('prefill', 'decode', 'colocated', 'support'),
+  nic: string,
+  npuModel: string,
+  npuCount: { type: 'integer', minimum: 0, maximum: 512 },
+})
+
+const planSchema = object({
+  docsVersion: string,
+  section: string,
+  topology: string,
+  image: object({ ref: string, action: choice('pull', 'reuse') }),
+  weights: object({ source: string, revision: string, format: string, path: string, action: choice('download', 'reuse') }),
+  allocations: array(object({ hostname: string, devices: { type: 'array', items: { type: 'integer', minimum: 0 } } })),
+  connections: { type: 'array', items: object({ source: string, target: string, type: choice('http', 'kv', 'control'), protocol: string }) },
+  scripts: array(object({
+    name: string,
+    hosts: array(string),
+    source: string,
+    preview: { ...string, description: '从所选章节改写并绑定目标参数的脚本或配置预览。' },
+  })),
+}, ['docsVersion', 'section', 'topology', 'image', 'weights', 'scripts'])
+
+const previousPhase = { save_plan: 'inspected', prepare: 'planned', deploy: 'prepared', verify: 'deployed' }
+const nextPhase = { save_plan: 'planned', prepare: 'prepared', deploy: 'deployed', verify: 'verified' }
+
+function validatePlan(plan, machines) {
+  const hosts = new Set(machines.map(({ hostname }) => hostname))
+  const docsPrefix = `${ascendRoot}${plan.docsVersion}/`
+  if (!validAscendVersion(plan.docsVersion) || !plan.section.startsWith(docsPrefix) || !plan.section.includes('#')) {
+    throw new Error('请填写已选定的官方文档版本和章节链接。')
+  }
+  if (!/:(?:[\w][\w.-]*)$|@sha256:[a-f0-9]{64}$/i.test(plan.image.ref) || !plan.weights.path.startsWith('/')) {
+    throw new Error('请填写带 Tag 或 Digest 的镜像，以及权重的绝对路径。')
+  }
+  const topology = /^(\d+)P(\d+)D$/i.exec(plan.topology)
+  if (topology && (machines.filter(({ role }) => role === 'prefill').length !== Number(topology[1])
+    || machines.filter(({ role }) => role === 'decode').length !== Number(topology[2]))) {
+    throw new Error('模拟机器的 Prefill 和 Decode 数量与方案拓扑不一致。')
+  }
+  if (plan.scripts.some((script) => script.hosts.some((host) => !hosts.has(host)))) {
+    throw new Error('脚本目标必须来自当前任务的机器清单。')
+  }
+  if (plan.connections?.some(({ source, target }) => !hosts.has(source) || !hosts.has(target) || source === target)) {
+    throw new Error('拓扑连接应指向当前任务中不同的目标机器。')
+  }
+  if (plan.allocations && (new Set(plan.allocations.map(({ hostname }) => hostname)).size !== machines.length
+    || plan.allocations.length !== machines.length || plan.allocations.some(({ hostname, devices }) => {
+      const machine = machines.find((item) => item.hostname === hostname)
+      return !machine || new Set(devices).size !== devices.length || devices.some((device) => device >= machine.npuCount)
+    }))) {
+    throw new Error('请为每台机器填写当前方案分配的 NPU 设备编号。')
+  }
+}
+
+export function registerAscendMockTool(ctx) {
+  const jobs = new Map()
+  return ctx.tools.register({
+    name: 'mock_ascend_deployment',
+    description: '为真实 Agent 提供 vLLM Ascend 演练动作。先 inspect（model、machines），再 save_plan（jobId、plan），随后 prepare、deploy、verify。prepare 和 deploy 各要求 jobId、confirmed。status 返回当前状态与日志。所有机器探测、资源、执行及验证结果均为 MOCK。',
+    parameters: object({
+      action: choice('inspect', 'save_plan', 'prepare', 'deploy', 'verify', 'status'),
+      model: string,
+      machines: array(machineSchema),
+      plan: planSchema,
+      jobId: string,
+      confirmed: { type: 'boolean', description: '仅在用户明确确认当前 prepare 或 deploy 步骤后设为 true。' },
+    }, ['action']),
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }],
+      presentationMeta(_args, job) {
+        const plan = jobs.get(job.jobId)?.plan
+        return { modelDeployment: plan ? { ...job, plan } : job }
+      },
+    },
+    execute({ action, model, machines, plan, jobId, confirmed }) {
+      if (action === 'inspect') {
+        if (!model?.trim() || !machines?.length) throw new Error('inspect 需要模型 ID 和机器清单。')
+        if (new Set(machines.map(({ hostname }) => hostname)).size !== machines.length
+          || new Set(machines.map(({ address }) => address)).size !== machines.length) {
+          throw new Error('机器主机名和地址应各自唯一。')
+        }
+        if (machines.some(({ address, role, npuCount }) => !isIPv4(address) || (role !== 'support' && npuCount < 1))) {
+          throw new Error('请为每台机器填写有效的 IPv4，并为模型节点分配可用 NPU。')
+        }
+        const job = { mode: 'mock', jobId: `mock-${randomUUID()}`, model, machines, phase: 'inspected', evidence: {}, times: { inspect: Date.now() } }
+        job.evidence.inspect = machines.map(({ hostname, npuCount }) => ({
+          hostname, ssh: 'reachable', docker: 'available', npu: npuCount > 0 ? 'healthy' : 'not-applicable',
+        }))
+        jobs.set(job.jobId, { job, plan: undefined })
+        return job
+      }
+
+      const entry = jobs.get(jobId)
+      if (!entry) throw new Error('未找到该模拟任务。请使用 inspect 返回的 jobId。')
+      const { job } = entry
+      if (action === 'status') return job
+      if ((action === 'prepare' || action === 'deploy') && confirmed !== true) {
+        throw new Error('请在对话中取得当前步骤的明确确认。')
+      }
+      if (action === 'save_plan' && entry.plan && !isDeepStrictEqual(plan, entry.plan)) {
+        throw new Error('当前方案已保存。修改方案时请创建新任务并重新确认。')
+      }
+      if (job.evidence[action]) return job
+      if (job.phase !== previousPhase[action]) throw new Error(`当前模拟阶段为 ${job.phase}，无法执行 ${action}。`)
+
+      switch (action) {
+        case 'save_plan':
+          if (!plan) throw new Error('save_plan 需要完整的部署方案。')
+          validatePlan(plan, job.machines)
+          entry.plan = plan
+          job.evidence.save_plan = { section: plan.section, topology: plan.topology, scripts: plan.scripts.length }
+          break
+        case 'prepare':
+          job.evidence.prepare = job.machines.filter(({ role }) => role !== 'support').map(({ hostname }) => ({
+            hostname,
+            image: { ...entry.plan.image, status: 'ready' },
+            weights: { ...entry.plan.weights, status: 'ready' },
+          }))
+          break
+        case 'deploy':
+          job.evidence.deploy = entry.plan.scripts.flatMap(({ name, hosts }, scriptIndex) => hosts.map((hostname) => ({
+            hostname, script: name, scriptIndex, distribution: 'ok', exitCode: 0, stdout: `MOCK ${name}: step completed`,
+          })))
+          break
+        case 'verify':
+          job.evidence.verify = {
+            health: { method: 'GET', path: '/health', statusCode: 200 },
+            inference: { method: 'POST', path: '/v1/chat/completions', statusCode: 200, model: job.model, output: '模拟推理响应。' },
+          }
+          break
+      }
+
+      job.phase = nextPhase[action]
+      job.times[action] = Date.now()
+      return job
+    },
+  })
+}

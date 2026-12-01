@@ -89,7 +89,7 @@ export interface MachineMetrics {
   details: Record<string, string>
 }
 
-export type LogLevel = 'INFO' | 'WARN' | 'ERROR' | 'DEBUG'
+export type LogLevel = 'INFO' | 'WARN' | 'ERROR' | 'DEBUG' | 'CRITICAL'
 export type LogSource = '权重下载' | '镜像拉取' | '脚本分发' | '脚本执行' | '容器' | '模型服务' | '服务验证'
 
 export interface Log {
@@ -98,8 +98,10 @@ export interface Log {
   machineId: string
   componentId?: string
   scriptId?: string
-  level: LogLevel
+  level?: LogLevel
   source: LogSource
+  stream?: 'stdout' | 'stderr'
+  /** Output as received, including process prefixes and continuation lines. */
   message: string
 }
 
@@ -112,9 +114,12 @@ export interface Incident {
   logIds: string[]
 }
 
+export type DeploymentApproval = 'prepare' | 'execute'
+
 export interface DeploymentRuntime {
   status: Status
   statusLabel: string
+  approval?: DeploymentApproval
   elapsed: string
   phases: Phase[]
   artifacts: Artifact[]
@@ -126,6 +131,7 @@ export interface DeploymentRuntime {
 }
 
 export interface Snapshot {
+  mode?: 'skill-mock'
   plan: DeploymentPlan
   runtime: DeploymentRuntime
   metrics: MachineMetrics[]
@@ -137,7 +143,8 @@ export type LogFilter = Partial<{
   machineId: string
   componentId: string
   scriptId: string
-  level: LogLevel
+  level: LogLevel | 'unknown'
+  source: LogSource
 }>
 
 export type Destination =
@@ -151,6 +158,7 @@ export interface AgentRequest {
   logs?: Log[]
 }
 
-export function formatLog(log: Log) {
-  return `[${log.time}] [${log.level}] [${log.machineId}] ${log.message}`
+export function formatLogEvidence(log: Log) {
+  const context = [log.time, log.machineId, log.componentId, log.source, log.stream, log.level].filter(Boolean)
+  return `[${context.join(' · ')}]\n${log.message}`
 }

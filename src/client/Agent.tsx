@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, ArrowUp, Check, ChevronRight, Command, FileText, Plus, Server, Sparkles, TriangleAlert } from 'lucide-react'
 import type { AgentRequest, Destination, Snapshot } from './model'
-import { formatLog } from './model'
+import { formatLogEvidence } from './model'
 
 export interface Message {
   request: AgentRequest
@@ -67,7 +67,7 @@ export function Agent({ snapshot, messages, initialPrompt, send, reset, navigate
         </div>
         {incident && <div className="assistant-message followup">
           <div className="speaker"><span className="mini-avatar"><Sparkles size={13} /></span><strong>部署助手</strong></div>
-          <p>两个 Prefill 实例已就绪。Decode 正在初始化，Mooncake 连接出现超时。</p>
+          <p>Decode 的健康检查已经通过。推理验证中，来自 Prefill 2 的 KV Cache 传输出现超时。</p>
           <button className="chat-incident" onClick={() => navigate({ tab: 'logs', filter: { componentId: incident.componentId } })}>
             <TriangleAlert size={15} /><span>{incident.title}</span><ArrowRight size={14} />
           </button>
@@ -78,7 +78,7 @@ export function Agent({ snapshot, messages, initialPrompt, send, reset, navigate
         <div className="user-message">{request.text}
           {!!request.logs?.length && <details className="attached-logs">
             <summary>附带 {request.logs.length} 条日志</summary>
-            <pre>{request.logs.map(formatLog).join('\n')}</pre>
+            <pre>{request.logs.map(formatLogEvidence).join('\n\n')}</pre>
           </details>}
         </div>
         <div className="assistant-message"><div className="speaker"><span className="mini-avatar"><Sparkles size={13} /></span><strong>部署助手</strong></div><p>{response}</p></div>

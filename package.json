@@ -1,8 +1,8 @@
 {
   "name": "dsh-plugin-model-deployment",
-  "description": "DeepSeek Harness model deployment workbench with mock scenarios",
+  "description": "DeepSeek Harness workbench for vLLM Ascend documentation and deployment scenarios",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.11",
   "type": "module",
   "main": "./dsh/host.js",
   "exports": {
@@ -11,28 +11,48 @@
     "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
-  "files": ["cordis.patch.yml", "dsh", "dist", "locale"],
+  "files": [
+    "cordis.patch.yml",
+    "dsh",
+    "dist",
+    "locale",
+    "skills"
+  ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
-      "inject": ["@deepseek-ai/dsh-client-locale", "@deepseek-ai/dsh-client-ui-sidebar-right"]
+      "inject": [
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
     }
   },
   "scripts": {
     "dev": "vite --host 127.0.0.1",
+    "demo:dsh": "node scripts/launch-demo.mjs",
     "build": "tsc --noEmit && vite build --base ./",
     "preview": "vite preview --host 127.0.0.1",
     "prepack": "npm run build"
   },
   "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
     "@xyflow/react": "^12.10.0",
     "lucide-react": "^0.468.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "@types/react": "^19.2.0",
-    "@types/react-dom": "^19.2.0",
     "typescript": "~5.9.3",
     "vite": "^7.3.6"
-  }
+  },
+  "dependencies": {
+    "cheerio": "^1.2.0"
+  },
+  "bundleDependencies": [
+    "cheerio"
+  ]
 }

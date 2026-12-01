@@ -1,6 +1,19 @@
 import type { ReactNode } from 'react'
 import { Check, ChevronDown, Circle, CircleX, Clock3, LoaderCircle, TriangleAlert } from 'lucide-react'
-import type { Status } from './model'
+import type { DeploymentApproval, Status } from './model'
+
+export const deploymentApprovalCopy: Record<DeploymentApproval, { title: string; detail: string; action: string }> = {
+  prepare: {
+    title: '部署方案待确认',
+    detail: '核对部署方案后，确认准备模型权重和容器镜像。',
+    action: '确认方案与资源准备',
+  },
+  execute: {
+    title: '资源已就绪，等待执行确认',
+    detail: '核对目标机器、NPU 分配和脚本，再授权下发脚本及启动服务。',
+    action: '确认执行部署',
+  },
+}
 
 export const statusText: Record<Status, string> = {
   pending: '待执行', running: '执行中', success: '成功', warning: '需关注', failed: '失败',

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Clipboard, History, Pause, Play, ScrollText, Search, Sparkles, X } from 'lucide-react'
 import type { AgentRequest, Log, LogFilter, Snapshot } from './model'
-import { formatLog } from './model'
+import { formatLogEvidence } from './model'
 import { copyText } from './ui'
 
 function Match({ text, query }: { text: string; query: string }) {
@@ -17,9 +17,8 @@ export function Logs({ snapshot, initialFilter, askAgent }: {
   askAgent: (request: AgentRequest) => void
 }) {
   const [filters, setFilters] = useState({
-    machineId: '', componentId: '', level: '', scriptId: '', ...initialFilter,
+    machineId: '', componentId: '', level: '', scriptId: '', source: '', ...initialFilter,
   })
-  const [source, setSource] = useState('')
   const [query, setQuery] = useState('')
   const [history, setHistory] = useState(false)
   const [following, setFollowing] = useState(true)
@@ -33,12 +32,12 @@ export function Logs({ snapshot, initialFilter, askAgent }: {
     return logs.filter((log) =>
       (!filters.machineId || filters.machineId === log.machineId)
       && (!filters.componentId || filters.componentId === log.componentId)
-      && (!filters.level || filters.level === log.level)
+      && (!filters.level || filters.level === (log.level ?? 'unknown'))
       && (!filters.scriptId || filters.scriptId === log.scriptId)
-      && (!source || source === log.source)
-      && (!search || formatLog(log).toLowerCase().includes(search)),
+      && (!filters.source || filters.source === log.source)
+      && (!search || formatLogEvidence(log).toLowerCase().includes(search)),
     )
-  }, [filters, history, search, snapshot.history, snapshot.logs, source])
+  }, [filters, history, search, snapshot.history, snapshot.logs])
   const selectedLogs = filtered.filter((log) => selected.includes(log.id))
 
   useEffect(() => {
@@ -58,7 +57,7 @@ export function Logs({ snapshot, initialFilter, askAgent }: {
 
   return <div className="tab-content">
     <header className="tab-page-heading">
-      <h2>实时日志</h2>
+      <h2>运行日志</h2>
       <button className={`secondary-button ${history ? 'button-active' : ''}`} aria-pressed={history} onClick={() => {
         setHistory(!history)
         setSelected([])
@@ -80,9 +79,10 @@ export function Logs({ snapshot, initialFilter, askAgent }: {
           </select>
           <select aria-label="按级别筛选" value={filters.level} onChange={(event) => updateFilter('level', event.target.value)}>
             <option value="">全部级别</option>
-            {['INFO', 'WARN', 'ERROR', 'DEBUG'].map((level) => <option key={level}>{level}</option>)}
+            {['INFO', 'WARN', 'ERROR', 'DEBUG', 'CRITICAL'].map((level) => <option key={level}>{level}</option>)}
+            <option value="unknown">未标级别</option>
           </select>
-          <select aria-label="按日志来源筛选" value={source} onChange={(event) => { setSource(event.target.value); setSelected([]); setCopyStatus('') }}>
+          <select aria-label="按日志来源筛选" value={filters.source} onChange={(event) => updateFilter('source', event.target.value)}>
             <option value="">全部来源</option>
             {['权重下载', '镜像拉取', '脚本分发', '脚本执行', '容器', '模型服务', '服务验证'].map((item) => <option key={item}>{item}</option>)}
           </select>
@@ -97,10 +97,10 @@ export function Logs({ snapshot, initialFilter, askAgent }: {
           <button className="text-button" aria-pressed={following} disabled={history} onClick={() => setFollowing(!following)}>{following ? <Pause size={14} /> : <Play size={14} />}{following ? '暂停滚动' : '恢复滚动'}</button>
           <button className="text-button" disabled={!filtered.length} onClick={async () => {
             try {
-              await copyText((selectedLogs.length ? selectedLogs : filtered).map(formatLog).join('\n'))
+              await copyText((selectedLogs.length ? selectedLogs : filtered).map((log) => log.message).join('\n'))
               setCopyStatus('已复制')
             } catch { setCopyStatus('复制失败') }
-          }}>{copyStatus === '已复制' ? <Check size={14} /> : <Clipboard size={14} />}<span aria-live="polite">{copyStatus || '复制日志'}</span></button>
+          }}>{copyStatus === '已复制' ? <Check size={14} /> : <Clipboard size={14} />}<span aria-live="polite">{copyStatus || '复制原文'}</span></button>
           <button className="secondary-button analyze-button" disabled={!selectedLogs.length} onClick={() => askAgent({
             text: `分析选中的 ${selectedLogs.length} 条部署日志`, logs: selectedLogs,
           })}><Sparkles size={14} />交给 Agent 分析</button>
@@ -108,15 +108,19 @@ export function Logs({ snapshot, initialFilter, askAgent }: {
       </div>
       <div className="log-viewport" ref={viewport} tabIndex={0} aria-label="日志记录">
         {filtered.length ? <table className="log-table">
-          <thead><tr><th><span className="sr-only">选择</span></th><th>时间</th><th>级别</th><th>来源</th><th>消息</th></tr></thead>
-          <tbody>{filtered.map((log) => <tr key={log.id} className={`log-${log.level.toLowerCase()} ${selected.includes(log.id) ? 'selected' : ''}`}>
+          <thead><tr><th><span className="sr-only">选择</span></th><th>时间</th><th>级别</th><th>来源</th><th>原始输出</th></tr></thead>
+          <tbody>{filtered.map((log) => <tr key={log.id} className={`log-${log.level?.toLowerCase() ?? 'unknown'} ${selected.includes(log.id) ? 'selected' : ''}`}>
             <td><input type="checkbox" aria-label={rowLabel(log)} checked={selected.includes(log.id)} onChange={(event) => {
               setSelected((items) => event.target.checked ? [...items, log.id] : items.filter((id) => id !== log.id))
               setCopyStatus('')
             }} /></td>
-            <td>{log.time}</td><td><span className="log-level">{log.level}</span></td>
-            <td><span className="log-machine"><Match text={log.machineId} query={search} /></span><small>{plan.components.find((item) => item.id === log.componentId)?.name ?? log.source}</small></td>
-            <td><Match text={log.message} query={search} /></td>
+            <td>{log.time}</td><td><span className="log-level">{log.level ?? '—'}</span></td>
+            <td>
+              <span className="log-machine"><Match text={log.machineId} query={search} /></span>
+              {log.componentId && <small>{plan.components.find((item) => item.id === log.componentId)?.name ?? log.componentId}</small>}
+              <small>{[log.source, log.stream].filter(Boolean).join(' · ')}</small>
+            </td>
+            <td><pre className="log-output"><Match text={log.message} query={search} /></pre></td>
           </tr>)}</tbody>
         </table> : <div className="empty"><Search size={22} />{snapshot.logs.length || history ? '没有符合条件的日志' : '暂无部署日志'}</div>}
       </div>
