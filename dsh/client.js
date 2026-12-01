@@ -108,17 +108,26 @@ window.__ModuleLoader__.load({
             const reference = ctx.sessions.retain(sessionId, { source: 'sidebarView' })
             const events = reference.binding.eventSource
             const update = (initial = false) => {
-              const { entries, change } = events.getSnapshot()
+              const { entries, change, hasMore } = events.getSnapshot()
               if (!initial && change?.kind === 'prepend') return
-              const candidates = initial || !change || change.kind === 'replace' ? entries
+              const replacing = initial || !change || change.kind === 'replace'
+              const candidates = replacing ? entries
                 : change.kind === 'append' ? change.entries
                 : change.kind === 'settle-assistant' && change.entry ? [change.entry] : []
               const job = latestDeployment(candidates)
               const previous = jobs.get(sessionId)
-              if (!job || (previous?.seq ?? -1) >= job.seq) return
-              jobs.set(sessionId, job)
+              if (job) {
+                if (!replacing && (previous?.seq ?? -1) >= job.seq) return
+                jobs.set(sessionId, job)
+              } else {
+                if (!replacing || !previous) return
+                // A paginated window can omit the event that created the cached task.
+                if (hasMore && !entries.some(({ event }) => event && event.seq <= previous.seq)) return
+                jobs.delete(sessionId)
+              }
               for (const listener of listeners) listener()
-              if (Date.now() - job.startedAt < 15000 && (!job.task || previous?.task?.jobId !== job.task.jobId)) {
+              if (job && (previous?.seq ?? -1) < job.seq && Date.now() - job.startedAt < 15000
+                && (!job.task || previous?.task?.jobId !== job.task.jobId)) {
                 requestAnimationFrame(() => {
                   if (watchedId === sessionId && current.getSnapshot().key === sessionId) ctx.sidebarRight.openTab(kind)
                 })

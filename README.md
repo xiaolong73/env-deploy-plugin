@@ -1,6 +1,6 @@
 # DSH 模型部署插件
 
-在 DeepSeek Harness 的会话右侧打开部署工作台。默认场景为「2P1D · 验证中」，node-01 和 node-02 各运行一个 Prefill，node-03 运行 Decode。也可以切换到「单实例 · 待确认」。通过总览、脚本、NPU 监控和日志页面，可以体验演示确认和日志分析，并复制证据到 DSH 对话中。
+在 DeepSeek Harness 的会话右侧打开部署工作台。工作台等待当前会话的部署任务；也可以通过「视图」下拉框主动选择「2P1D · 验证中」或「单实例 · 待确认」演示数据。通过总览、脚本、NPU 监控和日志页面，可以审阅方案、体验演示确认和日志分析，并复制证据到 DSH 对话中。
 
 总览把部署进度放在拓扑图上方。顶部可以在「部署工作台」和「测试工作台」之间切换。测试工作台包含精度测试、性能测试和硬件测试，当前提供结果展示界面。
 
@@ -36,7 +36,7 @@ Agent 会查询官方文档并生成部署方案和脚本。右侧「模型部�
 
 ## 构建与安装
 
-在项目目录执行以下命令，生成 `dsh-plugin-model-deployment-0.1.11.tgz`。打包时会构建并包含前端资源、Skill 和文档解析依赖。
+在项目目录执行以下命令，生成 `dsh-plugin-model-deployment-0.1.12.tgz`。打包时会构建并包含前端资源、Skill 和文档解析依赖。
 
 ```sh
 npm ci
@@ -48,7 +48,7 @@ npm pack
 先用 ⌘Q 退出 DSH Desktop，再将安装包添加到 Desktop profile。macOS 可在项目目录运行：
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.11.tgz --offline
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.12.tgz --offline
 ```
 
 重启 DSH Desktop，展开右侧栏，从「开始」页打开「模型部署」。工作台顶部会显示已加载的插件版本，点击「查询官方方案」即可开始。若 profile 通过链接加载本地工作区，执行 `npm run build` 后完整退出并重开 DSH Desktop 即可。仅关闭窗口或刷新页面会保留原来的插件进程。
@@ -59,7 +59,7 @@ npm pack
 
 ```sh
 dsh --profile model-deployment-demo --from-default-profile web --dump-config
-dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.11.tgz
+dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.12.tgz
 dsh --profile model-deployment-demo
 ```
 

@@ -15,13 +15,14 @@ export const tabs = [
   { id: 'logs', label: '日志', Icon: ScrollText },
 ] as const
 
-export function DeploymentPanel({ snapshot, destination, navigationId, navigate, askAgent, confirm }: {
+export function DeploymentPanel({ snapshot, destination, navigationId, navigate, askAgent, confirm, demoLabel }: {
   snapshot: Snapshot
   destination: Destination
   navigationId: number
   navigate: (destination: Destination) => void
   askAgent: (request: AgentRequest) => void
   confirm?: () => void
+  demoLabel?: string
 }) {
   const scroll = useRef<HTMLDivElement>(null)
   const approval = snapshot.runtime.approval
@@ -48,6 +49,7 @@ export function DeploymentPanel({ snapshot, destination, navigationId, navigate,
     </div>}
     <div className="panel-scroll" ref={scroll} id="deployment-tab-panel" role="tabpanel" aria-labelledby={`tab-${destination.tab}`}>
       <div key={`${snapshot.plan.id}-${destination.tab}-${navigationId}`} className="panel-container">
+        {demoLabel && <p className="deployment-demo-label"><span className="version-chip">{demoLabel}</span></p>}
         {destination.tab === 'overview' && <Overview snapshot={snapshot} navigate={navigate} askAgent={askAgent} confirm={confirm} />}
         {destination.tab === 'scripts' && <Scripts plan={snapshot.plan} executions={snapshot.runtime.scriptExecutions} initialScriptId={destination.scriptId} navigate={navigate} />}
         {destination.tab === 'monitoring' && <Monitoring machines={snapshot.plan.machines} metrics={snapshot.metrics} initialMachineId={destination.machineId} />}

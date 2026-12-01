@@ -27,7 +27,7 @@ function App({ embedded }: { embedded: boolean }) {
   const [job, setJob] = useState<DemoJob | undefined>(() => jobFromLocation(new URLSearchParams(window.location.search)))
   const [official, setOfficial] = useState(initialSection && initialOfficialModel ? { model: initialOfficialModel, version: initialVersion, section: initialSection } : undefined)
   const [officialSelection, setOfficialSelection] = useState(0)
-  const [scenario, setScenario] = useState<Scenario | 'workflow' | 'official'>(official ? 'official' : job ? 'workflow' : 'running')
+  const [scenario, setScenario] = useState<Scenario | 'idle' | 'workflow' | 'official'>(official ? 'official' : job ? 'workflow' : 'idle')
   const [choice, setChoice] = useState<Extract<LookupResult, { status: 'options' }>>()
   const [versionPrompt, setVersionPrompt] = useState<{ request: AgentRequest; model: string }>()
   const [officialRequest, setOfficialRequest] = useState(false)
@@ -35,7 +35,7 @@ function App({ embedded }: { embedded: boolean }) {
   const [now, setNow] = useState(Date.now)
   const [preview, setPreview] = useState<Snapshot>()
   const [messages, setMessages] = useState<Message[]>([])
-  const [showExample, setShowExample] = useState(true)
+  const [showExample, setShowExample] = useState(false)
   const [agentOpen, setAgentOpen] = useState(() => !embedded && !matchMedia('(max-width: 850px)').matches)
   const [workbench, setWorkbench] = useState<'deployment' | 'testing'>('deployment')
   const [navigation, setNavigation] = useState<{ destination: Destination; id: number }>({ destination: { tab: 'overview' }, id: 0 })
@@ -45,10 +45,10 @@ function App({ embedded }: { embedded: boolean }) {
   const analysisDialog = useRef<HTMLDialogElement>(null)
   const lookup = useRef<AbortController>(null)
   const activeJob = scenario === 'workflow' ? job : undefined
+  const example = scenario === 'running' || scenario === 'planned' ? scenarios[scenario].snapshot : undefined
   const currentSkillSnapshot = useMemo(() => skillTask && skillSnapshot(skillTask), [skillTask])
-  const snapshot = currentSkillSnapshot ?? (activeJob ? workflowSnapshot(activeJob, now)
-    : preview ?? scenarios[scenario === 'workflow' || scenario === 'official' ? 'running' : scenario].snapshot)
-  const approvalStep = snapshot.runtime.approval
+  const snapshot = currentSkillSnapshot ?? (activeJob ? workflowSnapshot(activeJob, now) : example && (preview ?? example))
+  const approvalStep = snapshot?.runtime.approval
   const executionReview = approvalStep === 'execute'
 
   useEffect(() => {
@@ -99,7 +99,10 @@ function App({ embedded }: { embedded: boolean }) {
       startOfficialLookup(request, target)
       return
     }
-    const message = { request, response: skillMode ? '复制已选日志，在当前对话中请 Agent 分析。' : demoReply(request, snapshot) }
+    let response = '当前没有部署任务。请先输入部署需求。'
+    if (skillMode) response = '复制已选日志，在当前对话中请 Agent 分析。'
+    else if (snapshot) response = demoReply(request, snapshot)
+    const message = { request, response }
     if (embedded) {
       setAnalysis(message)
       setCopyStatus('')
@@ -112,6 +115,8 @@ function App({ embedded }: { embedded: boolean }) {
 
   function startOfficialLookup(request: AgentRequest, model: string) {
     setWorkbench('deployment')
+    setScenario('idle')
+    setPreview(undefined)
     lookup.current?.abort()
     setLookupStatus('')
     setShowExample(false)
@@ -163,6 +168,7 @@ function App({ embedded }: { embedded: boolean }) {
   }
 
   function confirmPlan() {
+    if (!snapshot) return
     if (activeJob) {
       if (!approvalStep) return
       const confirmedAt = Date.now()
@@ -185,20 +191,36 @@ function App({ embedded }: { embedded: boolean }) {
     }])
   }
 
+  function resetAgent() {
+    lookup.current?.abort()
+    setScenario('idle')
+    setJob(undefined)
+    setOfficial(undefined)
+    setPreview(undefined)
+    setVersionPrompt(undefined)
+    setChoice(undefined)
+    setLookupStatus('')
+    setMessages([])
+    setShowExample(false)
+  }
+
   const scenarioSwitch = <label className="demo-switch" title="切换工作台视图">
-    <FlaskConical size={14} /><span>{scenario === 'official' ? '工作台' : '演示模式'}</span>
-    <select aria-label="切换演示场景" value={scenario} onChange={(event) => {
+    <FlaskConical size={14} /><span>视图</span>
+    <select aria-label="切换工作台视图" value={scenario} onChange={(event) => {
       lookup.current?.abort()
       setLookupStatus('')
       setScenario(event.target.value as typeof scenario)
       setPreview(undefined)
-      setShowExample(event.target.value !== 'workflow' && event.target.value !== 'official')
+      setShowExample(event.target.value === 'running' || event.target.value === 'planned')
       setMessages([])
       navigate({ tab: 'overview' })
     }}>
+      <option value="idle">等待部署任务</option>
       {official && <option value="official">官方部署方案</option>}
-      {Object.entries(scenarios).map(([id, item]) => <option key={id} value={id}>{item.title}</option>)}
-      {job && <option value="workflow">端到端演示</option>}
+      <optgroup label="演示数据">
+        {Object.entries(scenarios).map(([id, item]) => <option key={id} value={id}>{item.title}</option>)}
+        {job && <option value="workflow">端到端演示</option>}
+      </optgroup>
     </select>
   </label>
   const headerActions = <div className="official-entry">
@@ -209,7 +231,7 @@ function App({ embedded }: { embedded: boolean }) {
   const openApproval = () => approval.current?.showModal()
   const analysisEvidence = analysis?.request.logs?.map(formatLogEvidence).join('\n\n')
   const assignedNpus = new Map<string, Set<number>>()
-  for (const component of snapshot.plan.components) {
+  for (const component of snapshot?.plan.components ?? []) {
     for (const placement of component.placements) {
       const devices = assignedNpus.get(placement.machineId) ?? new Set<number>()
       for (const device of placement.devices) devices.add(device)
@@ -235,7 +257,7 @@ function App({ embedded }: { embedded: boolean }) {
     <div className="app-body">
       {agentOpen && <Agent key={scenario} snapshot={snapshot} messages={messages} initialPrompt={showExample
         ? scenario === 'running' ? initialPrompt : '帮我在 node-01 上部署 DeepSeek-V4.1-Flash，使用 vLLM Ascend 单实例部署。'
-        : null} send={askAgent} reset={() => { setMessages([]); setShowExample(false) }}
+        : null} send={askAgent} reset={resetAgent}
         navigate={navigate} confirm={openApproval} />}
       <div className="workbench-shell">
         <div className="workbench-header">
@@ -246,14 +268,21 @@ function App({ embedded }: { embedded: boolean }) {
               <button type="button" id="testing-workbench-link" aria-controls="testing-workbench-view" aria-pressed={workbench === 'testing'}
                 onClick={() => setWorkbench('testing')}><FlaskConical size={15} aria-hidden="true" />测试工作台</button>
             </nav>
-            {workbench === 'deployment' && (skillMode ? <span className="version-chip">Skill 演练 · Mock</span> : embedded && headerActions)}
+            {workbench === 'deployment' && (skillMode ? <span className="version-chip" title={`模型部署插件 v${pluginVersion}`}>Skill 演练 · Mock</span> : embedded && headerActions)}
           </div>
         </div>
         <div className="workbench-view" id="deployment-workbench-view" hidden={workbench !== 'deployment'}>
           {skillMode && !skillTask ? <div className="empty" role="status">正在同步当前会话的部署任务…</div>
             : scenario === 'official' && official ? <OfficialPlan key={officialSelection} {...official} />
-              : <DeploymentPanel snapshot={snapshot} destination={navigation.destination} navigationId={navigation.id} navigate={navigate}
-                askAgent={askAgent} confirm={!skillMode && (embedded || activeJob) ? openApproval : undefined} />}
+              : snapshot ? <DeploymentPanel snapshot={snapshot} destination={navigation.destination} navigationId={navigation.id} navigate={navigate}
+                askAgent={askAgent} confirm={!skillMode && (embedded || activeJob) ? openApproval : undefined}
+                demoLabel={example ? '演示数据' : activeJob ? '模拟部署任务' : undefined} />
+                : <main className="deployment-panel" aria-labelledby="deployment-workbench-link">
+                  <div className="panel-container"><div className="surface empty deployment-empty">
+                    <Workflow size={22} aria-hidden="true" /><strong>暂无部署任务</strong>
+                    <p>{embedded ? '在当前对话中发起部署，或查询官方方案。' : '输入部署需求，或查询官方方案。'}</p>
+                  </div></div>
+                </main>}
         </div>
         <div className="workbench-view" id="testing-workbench-view" hidden={workbench !== 'testing'}>
           <TestingPanel />
@@ -288,7 +317,7 @@ function App({ embedded }: { embedded: boolean }) {
         </footer>
       </form>
     </dialog>}
-    <dialog className="surface approval-dialog" ref={approval} aria-labelledby="approval-title">
+    {snapshot && !skillMode && <dialog className="surface approval-dialog" ref={approval} aria-labelledby="approval-title">
       <form method="dialog" onSubmit={(event) => {
         const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null
         if (submitter?.value === 'confirm') confirmPlan()
@@ -319,7 +348,7 @@ function App({ embedded }: { embedded: boolean }) {
           <button className="primary-button" value="confirm">{executionReview ? '确认并启动部署' : approvalStep === 'prepare' ? '确认并准备资源' : '确认方案'}</button>
         </footer>
       </form>
-    </dialog>
+    </dialog>}
   </div>
 }
 

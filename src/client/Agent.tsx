@@ -9,7 +9,7 @@ export interface Message {
 }
 
 export function Agent({ snapshot, messages, initialPrompt, send, reset, navigate, confirm }: {
-  snapshot: Snapshot
+  snapshot?: Snapshot
   messages: Message[]
   initialPrompt: string | null
   send: (request: AgentRequest) => void
@@ -20,7 +20,7 @@ export function Agent({ snapshot, messages, initialPrompt, send, reset, navigate
   const [draft, setDraft] = useState('')
   const chat = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
-  const incident = snapshot.runtime.incidents[0]
+  const incident = snapshot?.runtime.incidents[0]
 
   useEffect(() => {
     if (messages.length) {
@@ -47,7 +47,7 @@ export function Agent({ snapshot, messages, initialPrompt, send, reset, navigate
       }}><Plus size={19} /></button>
     </header>
     <div className="chat-scroll" ref={chat} role="log" aria-label="Agent 对话">
-      {initialPrompt ? <>
+      {initialPrompt && snapshot ? <>
         <div className="chat-time"><span />12 月 1 日 09:42<span /></div>
         <div className="user-message">{initialPrompt}</div>
         <div className="assistant-message">
@@ -85,10 +85,10 @@ export function Agent({ snapshot, messages, initialPrompt, send, reset, navigate
       </div>)}
     </div>
     <div className="composer-dock">
-      <div className="quick-actions">
+      {snapshot && <div className="quick-actions">
         <button onClick={() => send({ text: '查看当前部署进度' })}>查看部署进度<ArrowRight size={12} /></button>
         <button onClick={() => navigate({ tab: 'scripts' })}>审阅脚本<ArrowRight size={12} /></button>
-      </div>
+      </div>}
       <form className="composer" onSubmit={(event) => { event.preventDefault(); submit() }}>
         <textarea ref={input} aria-label="给部署助手发消息" placeholder="描述你的部署需求…" rows={2} value={draft} onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {

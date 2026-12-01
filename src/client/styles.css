@@ -151,6 +151,9 @@ select { min-height: 32px; max-width: 100%; padding: 0 9px; border: 1px solid va
 .tabs button[aria-selected="true"]::after { position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; border-radius: 2px 2px 0 0; background: var(--accent); content: ""; }
 .panel-scroll { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .panel-container { padding-top: 22px; padding-bottom: 29px; }
+.deployment-empty { text-align: center; color: var(--muted); padding: 18px; }
+.deployment-empty strong { color: var(--text); font-size: 14px; }
+.deployment-demo-label { margin-bottom: 10px; }
 .tab-content { display: grid; align-content: start; gap: 17px; }
 .surface { min-width: 0; border: 1px solid var(--border); border-radius: 11px; background: var(--surface); }
 .summary-heading { min-width: 0; display: flex; align-items: center; gap: 13px; padding: 17px 19px 15px; }
