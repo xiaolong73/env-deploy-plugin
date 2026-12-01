@@ -1,0 +1,58 @@
+import { readFile, readdir } from 'node:fs/promises'
+
+const route = '/model-deployment'
+const dist = new URL('../dist/', import.meta.url)
+const contentTypes = new Map([
+  ['css', 'text/css; charset=utf-8'],
+  ['js', 'text/javascript; charset=utf-8'],
+])
+const headers = {
+  'cache-control': 'no-store',
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'",
+  'referrer-policy': 'no-referrer',
+  'x-content-type-options': 'nosniff',
+}
+
+export const name = 'model-deployment'
+export const inject = ['webServer']
+
+export async function apply(ctx) {
+  const assets = new Map()
+  const entryFiles = [
+    ['index.html', 'text/html; charset=utf-8'],
+    ['favicon.png', 'image/png'],
+  ]
+  try {
+    for (const file of await readdir(new URL('assets/', dist), { withFileTypes: true })) {
+      const type = contentTypes.get(file.name.split('.').pop())
+      if (file.isFile() && type) entryFiles.push([`assets/${file.name}`, type])
+    }
+    await Promise.all(entryFiles.map(async ([file, type]) => {
+      const url = file === 'index.html' ? `${route}/` : `${route}/${file}`
+      assets.set(url, { type, body: await readFile(new URL(file, dist)) })
+    }))
+  } catch (error) {
+    throw new Error('模型部署前端产物加载失败，请先在插件目录运行 npm run build。', { cause: error })
+  }
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'prefix',
+    path: route,
+    // Only assets built from the mock UI are served here.
+    auth: 'anonymous',
+    async resource(request) {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return new Response(null, { status: 405, headers: { ...headers, allow: 'GET, HEAD' } })
+      }
+      const url = new URL(request.url)
+      if (url.pathname === route) {
+        return new Response(null, { status: 308, headers: { ...headers, location: `./model-deployment/${url.search}` } })
+      }
+      const asset = assets.get(url.pathname)
+      if (!asset) return new Response(null, { status: 404, headers })
+      return new Response(request.method === 'HEAD' ? null : asset.body, {
+        headers: { ...headers, 'content-type': asset.type, 'content-length': String(asset.body.length) },
+      })
+    },
+  }))
+}
