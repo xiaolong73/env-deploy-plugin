@@ -7,15 +7,16 @@ const string = { type: 'string', minLength: 1 }
 const array = (items) => ({ type: 'array', minItems: 1, items })
 const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false })
 const choice = (...values) => ({ type: 'string', enum: values })
+const hostName = /^(?=.{1,253}$)[a-z\d](?:[a-z\d_-]*[a-z\d])?(?:\.[a-z\d](?:[a-z\d_-]*[a-z\d])?)*$/i
 
 const machineSchema = object({
   hostname: string,
-  address: string,
-  role: choice('prefill', 'decode', 'colocated', 'support'),
-  nic: string,
-  npuModel: string,
-  npuCount: { type: 'integer', minimum: 0, maximum: 512 },
-})
+  address: { ...string, description: '目标的 IPv4、主机名或 SSH 别名。主机名和别名使用模拟 IPv4。' },
+  role: { ...choice('prefill', 'decode', 'colocated', 'support'), description: '来自已选拓扑的计划角色，默认 colocated。' },
+  nic: { ...string, description: '可选的模拟网卡覆盖值。' },
+  npuModel: { ...string, description: '可选的模拟型号，从官方章节的硬件要求选取。' },
+  npuCount: { type: 'integer', minimum: 0, maximum: 512, description: '可选的模拟设备数量。' },
+}, ['address'])
 
 const planSchema = object({
   docsVersion: string,
@@ -25,6 +26,12 @@ const planSchema = object({
   weights: object({ source: string, revision: string, format: string, path: string, action: choice('download', 'reuse') }),
   allocations: array(object({ hostname: string, devices: { type: 'array', items: { type: 'integer', minimum: 0 } } })),
   connections: { type: 'array', items: object({ source: string, target: string, type: choice('http', 'kv', 'control'), protocol: string }) },
+  review: object({
+    hardware: { ...string, description: '选定章节对物理 NPU、可见设备和角色并行度的要求及差异。' },
+    artifacts: { ...string, description: '各节点制品一致性、挂载和权重完整性中待核对的条件。' },
+    network: { ...string, description: '业务网卡、节点通信、端口或容器冲突中待核对的条件。' },
+    acceptance: { ...string, description: '按官方章节确认的角色启动依赖、就绪条件和验收入口。' },
+  }, []),
   scripts: array(object({
     name: string,
     hosts: array(string),
@@ -35,6 +42,39 @@ const planSchema = object({
 
 const previousPhase = { save_plan: 'inspected', prepare: 'planned', deploy: 'prepared', verify: 'deployed' }
 const nextPhase = { save_plan: 'planned', prepare: 'prepared', deploy: 'deployed', verify: 'verified' }
+
+function inspectMachines(targets) {
+  const addresses = targets.map(({ address }) => address.trim())
+  if (addresses.some((address) => !isIPv4(address) && (!hostName.test(address) || /^\d+(?:\.\d+){3}$/.test(address)))) {
+    throw new Error('请为每台机器填写有效的 IPv4、主机名或 SSH 别名。')
+  }
+  const occupied = new Set(addresses.map((address) => address.toLowerCase()))
+  if (occupied.size !== targets.length) throw new Error('目标地址或主机名应各自唯一。')
+
+  let demoAddress = 10
+  const machines = targets.map((target, index) => {
+    const connectionTarget = addresses[index]
+    const explicitIp = isIPv4(connectionTarget)
+    let address = connectionTarget
+    if (!explicitIp) {
+      while (occupied.has(`192.0.2.${demoAddress}`)) demoAddress++
+      if (demoAddress > 254) throw new Error('模拟 IPv4 已用完，请为剩余目标填写 IPv4。')
+      address = `192.0.2.${demoAddress++}`
+    }
+    const role = target.role ?? 'colocated'
+    const npuCount = target.npuCount ?? (role === 'support' ? 0 : 8)
+    if (role !== 'support' && npuCount < 1) throw new Error('模型节点至少需要一张模拟 NPU。')
+    return {
+      hostname: target.hostname ?? (explicitIp ? `demo-node-${String(index + 1).padStart(2, '0')}` : connectionTarget),
+      target: connectionTarget, address, role, nic: target.nic ?? 'eth0',
+      npuModel: target.npuModel ?? (npuCount ? 'Ascend A3' : '无'), npuCount,
+    }
+  })
+  if (new Set(machines.map(({ hostname }) => hostname.toLowerCase())).size !== machines.length) {
+    throw new Error('机器主机名应各自唯一。')
+  }
+  return machines
+}
 
 function validatePlan(plan, machines) {
   const hosts = new Set(machines.map(({ hostname }) => hostname))
@@ -69,7 +109,7 @@ export function registerAscendMockTool(ctx) {
   const jobs = new Map()
   return ctx.tools.register({
     name: 'mock_ascend_deployment',
-    description: '为真实 Agent 提供 vLLM Ascend 演练动作。先 inspect（model、machines），再 save_plan（jobId、plan），随后 prepare、deploy、verify。prepare 和 deploy 各要求 jobId、confirmed。status 返回当前状态与日志。所有机器探测、资源、执行及验证结果均为 MOCK。',
+    description: '为真实 Agent 提供 vLLM Ascend 演练动作。inspect 接收 model 和 machines，每个目标只需 address，返回模拟主机名、IPv4、网卡和 NPU。然后依次调用 save_plan、prepare、deploy、verify。prepare 和 deploy 各要求 jobId、confirmed。status 返回当前状态与日志。演练不接受 SSH 凭据，探测与执行结果均为 MOCK。',
     parameters: object({
       action: choice('inspect', 'save_plan', 'prepare', 'deploy', 'verify', 'status'),
       model: string,
@@ -89,15 +129,9 @@ export function registerAscendMockTool(ctx) {
     execute({ action, model, machines, plan, jobId, confirmed }) {
       if (action === 'inspect') {
         if (!model?.trim() || !machines?.length) throw new Error('inspect 需要模型 ID 和机器清单。')
-        if (new Set(machines.map(({ hostname }) => hostname)).size !== machines.length
-          || new Set(machines.map(({ address }) => address)).size !== machines.length) {
-          throw new Error('机器主机名和地址应各自唯一。')
-        }
-        if (machines.some(({ address, role, npuCount }) => !isIPv4(address) || (role !== 'support' && npuCount < 1))) {
-          throw new Error('请为每台机器填写有效的 IPv4，并为模型节点分配可用 NPU。')
-        }
-        const job = { mode: 'mock', jobId: `mock-${randomUUID()}`, model, machines, phase: 'inspected', evidence: {}, times: { inspect: Date.now() } }
-        job.evidence.inspect = machines.map(({ hostname, npuCount }) => ({
+        const inspected = inspectMachines(machines)
+        const job = { mode: 'mock', jobId: `mock-${randomUUID()}`, model, machines: inspected, phase: 'inspected', evidence: {}, times: { inspect: Date.now() } }
+        job.evidence.inspect = inspected.map(({ hostname, npuCount }) => ({
           hostname, ssh: 'reachable', docker: 'available', npu: npuCount > 0 ? 'healthy' : 'not-applicable',
         }))
         jobs.set(job.jobId, { job, plan: undefined })

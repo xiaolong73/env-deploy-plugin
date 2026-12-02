@@ -12,6 +12,7 @@ import type { AgentRequest, Destination, Snapshot } from './model'
 import { formatLogEvidence } from './model'
 import { copyText } from './ui'
 import { deploymentModel, deploymentReply, deploymentTopology, simulationRequested } from '../../dsh/demo-intent.js'
+import { kvTimeoutCase } from '../../dsh/demo-log-evidence.js'
 import { approveJob, jobFinished, jobFromLocation, workflowSnapshot, type DemoJob } from './workflow'
 import { skillSnapshot, type SkillTask } from './skill-workflow'
 import './styles.css'
@@ -39,7 +40,7 @@ function App({ embedded }: { embedded: boolean }) {
   const [agentOpen, setAgentOpen] = useState(() => !embedded && !matchMedia('(max-width: 850px)').matches)
   const [workbench, setWorkbench] = useState<'deployment' | 'testing'>('deployment')
   const [navigation, setNavigation] = useState<{ destination: Destination; id: number }>({ destination: { tab: 'overview' }, id: 0 })
-  const [analysis, setAnalysis] = useState<Message>()
+  const [analysis, setAnalysis] = useState<Message & { skillRequest: string }>()
   const [copyStatus, setCopyStatus] = useState('')
   const approval = useRef<HTMLDialogElement>(null)
   const analysisDialog = useRef<HTMLDialogElement>(null)
@@ -100,11 +101,20 @@ function App({ embedded }: { embedded: boolean }) {
       return
     }
     let response = '当前没有部署任务。请先输入部署需求。'
-    if (skillMode) response = '复制已选日志，在当前对话中请 Agent 分析。'
+    if (skillMode) response = '复制分析请求，在当前对话中让日志诊断 Skill 查看证据。'
     else if (snapshot) response = demoReply(request, snapshot)
     const message = { request, response }
     if (embedded) {
-      setAnalysis(message)
+      const demoCase = snapshot?.plan.id === kvTimeoutCase.taskId && request.logs?.some((log) => log.requestId)
+        ? `演示案例 ${kvTimeoutCase.id}` : undefined
+      const skillRequest = [
+        '使用 vllm-ascend-log-diagnosis Skill 分析以下部署日志。',
+        request.text,
+        snapshot && `任务 ID ${snapshot.plan.id} · 证据来自工作台的 Mock 日志`,
+        demoCase,
+        request.logs?.map(formatLogEvidence).join('\n\n'),
+      ].filter(Boolean).join('\n\n')
+      setAnalysis({ ...message, skillRequest })
       setCopyStatus('')
       analysisDialog.current?.showModal()
     } else {
@@ -307,12 +317,12 @@ function App({ embedded }: { embedded: boolean }) {
         <footer>
           {analysis && <button type="button" className="secondary-button" onClick={async () => {
             try {
-              await copyText([analysis.request.text, analysisEvidence].filter(Boolean).join('\n\n'))
+              await copyText(analysis.skillRequest)
               setCopyStatus('已复制')
             } catch {
               setCopyStatus('复制失败')
             }
-          }}><Clipboard size={14} /><span aria-live="polite">{copyStatus || '复制分析请求'}</span></button>}
+          }}><Clipboard size={14} /><span aria-live="polite">{copyStatus || '复制 Skill 分析请求'}</span></button>}
           <button className="primary-button" autoFocus>完成</button>
         </footer>
       </form>

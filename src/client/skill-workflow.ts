@@ -1,4 +1,4 @@
-import type { Artifact, Connection, Log, Phase, ScriptExecution, Snapshot, Status } from './model'
+import type { Artifact, Connection, DeploymentReviewItem, Log, Phase, ScriptExecution, Snapshot, Status } from './model'
 
 const roles = { prefill: 'Prefill', decode: 'Decode', colocated: '共置推理', support: '配套服务' }
 const stages = ['inspect', 'save_plan', 'prepare', 'deploy', 'verify'] as const
@@ -26,7 +26,7 @@ export interface SkillTask {
   jobId: string
   model: string
   phase: keyof typeof phaseLabels
-  machines: { hostname: string; address: string; role: keyof typeof roles; nic: string; npuModel: string; npuCount: number }[]
+  machines: { hostname: string; address: string; target?: string; role: keyof typeof roles; nic: string; npuModel: string; npuCount: number }[]
   plan?: {
     docsVersion: string
     section: string
@@ -35,6 +35,7 @@ export interface SkillTask {
     weights: Weights
     allocations?: { hostname: string; devices: number[] }[]
     connections?: Omit<Connection, 'id'>[]
+    review?: { hardware?: string; artifacts?: string; network?: string; acceptance?: string }
     scripts: { name: string; hosts: string[]; source: string; preview: string }[]
   }
   times: Partial<Record<typeof stages[number], number>>
@@ -55,6 +56,43 @@ const stamp = (time?: number) => time === undefined ? '—' : new Date(time).toL
 const npuIds = (count: number) => Array.from({ length: count }, (_, index) => index)
 const imageAction = (image: Image) => image.action === 'pull' ? '拉取' : '复用'
 const weightAction = (weights: Weights) => weights.action === 'download' ? '下载' : '复用'
+
+function deploymentReview(task: SkillTask, plan: NonNullable<SkillTask['plan']>, allocations: Map<string, number[]>): DeploymentReviewItem[] {
+  const { machines, evidence } = task
+  const prepared = Boolean(evidence.prepare)
+  const verification = evidence.verify
+  return [
+    {
+      id: 'hardware', title: '硬件与并行度', status: 'pending', statusLabel: 'Mock 探测',
+      details: machines.map(({ hostname, role, npuModel, npuCount }) => {
+        const assigned = allocations.get(hostname)?.length ?? (role === 'support' ? 0 : npuCount)
+        return `${hostname} · ${roles[role]} · ${npuModel} · ${npuCount} 个可用设备 / 计划分配 ${assigned} 个`
+      }),
+      note: plan.review?.hardware,
+    },
+    {
+      id: 'artifacts', title: '镜像与权重', status: prepared ? 'success' : 'pending', statusLabel: prepared ? 'Mock 已就绪' : '待准备',
+      details: [`${imageAction(plan.image)}镜像 ${plan.image.ref}`, `${weightAction(plan.weights)}权重 ${plan.weights.format} · ${plan.weights.path}`],
+      note: plan.review?.artifacts ?? '实际制品的版本、挂载及权重完整性待核实。',
+    },
+    {
+      id: 'network', title: '网卡与节点互联', status: 'pending', statusLabel: '待实测',
+      details: [
+        ...machines.map(({ hostname, address, nic }) => `${hostname} · ${address} · ${nic}`),
+        ...(plan.connections ?? []).map(({ source, target, protocol }) => `${source} → ${target} · ${protocol}`),
+      ],
+      note: plan.review?.network ?? '实际网卡选择、端口占用及节点间通信待核实。',
+    },
+    {
+      id: 'acceptance', title: '启动与验收', status: verification ? 'success' : 'pending', statusLabel: verification ? 'Mock 验证完成' : '待验证',
+      details: verification ? [
+        `${verification.health.method} ${verification.health.path} · HTTP ${verification.health.statusCode}`,
+        `${verification.inference.method} ${verification.inference.path} · HTTP ${verification.inference.statusCode}`,
+      ] : ['按选定官方章节核对后端就绪，再通过方案指定的入口发起推理请求。'],
+      note: plan.review?.acceptance,
+    },
+  ]
+}
 
 export function skillSnapshot(task: SkillTask): Snapshot {
   const { plan, evidence, phase, times } = task
@@ -115,6 +153,7 @@ export function skillSnapshot(task: SkillTask): Snapshot {
   const seconds = Math.round((Math.max(...Object.values(times)) - (times.inspect ?? 0)) / 1000)
   return {
     mode: 'skill-mock',
+    review: plan && deploymentReview(task, plan, allocations),
     plan: {
       id: task.jobId, model: task.model, version: plan?.docsVersion ?? '待生成', revision: plan?.weights.revision ?? '—',
       framework: 'vLLM Ascend', mode: plan?.topology ?? '待生成', connector: null, machines, components, connections, scripts,
@@ -130,11 +169,16 @@ export function skillSnapshot(task: SkillTask): Snapshot {
       verification: verification ? `模拟健康检查 HTTP ${verification.health.statusCode}，推理请求 HTTP ${verification.inference.statusCode}。${verification.inference.output}`
         : '等待模拟验证。',
     },
-    metrics: machines.map(({ id, npuCount }) => ({
-      machineId: id, collectedAt: stamp(times.inspect), status: 'current',
-      devices: npuIds(npuCount).map((index) => ({ id: index, health: inspection.get(id)?.npu === 'healthy' ? 'healthy' : 'unknown',
+    metrics: task.machines.map(({ hostname, target, nic, npuCount }) => ({
+      machineId: hostname, collectedAt: stamp(times.inspect), status: 'current',
+      devices: npuIds(npuCount).map((index) => ({ id: index, health: inspection.get(hostname)?.npu === 'healthy' ? 'healthy' : 'unknown',
         utilization: null, memoryUsed: null, memoryTotal: null, temperature: null, power: null })),
-      details: { 'SSH（模拟）': inspection.get(id)?.ssh ?? '未知', 'Docker（模拟）': inspection.get(id)?.docker ?? '未知' },
+      details: {
+        ...(target ? { '连接目标': target } : {}),
+        '网卡（模拟）': nic,
+        'SSH（模拟）': inspection.get(hostname)?.ssh ?? '未知',
+        'Docker（模拟）': inspection.get(hostname)?.docker ?? '未知',
+      },
     })),
     logs, history: [],
   }

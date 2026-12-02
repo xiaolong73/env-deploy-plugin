@@ -1,5 +1,6 @@
 import type { AgentRequest, Component, Log, LogLevel, Machine, MachineMetrics, Phase, Script, Snapshot } from './model'
 import { communitySources } from '../../dsh/community-sources.js'
+import { kvTimeoutCase } from '../../dsh/demo-log-evidence.js'
 
 export const initialPrompt = '用 vLLM Ascend 在 node-01、node-02 和 node-03 上部署 DeepSeek-V4.1-Flash，采用 2P1D + Mooncake。'
 
@@ -121,7 +122,7 @@ function vllmLog(
 
 const sample: Snapshot = {
   plan: {
-    id: 'deploy-20261201-01', version: 'v1.3', model: 'DeepSeek-V4.1-Flash', revision: 'demo',
+    id: kvTimeoutCase.taskId, version: 'v1.3', model: 'DeepSeek-V4.1-Flash', revision: 'demo',
     framework: 'vLLM Ascend', mode: '2P1D', connector: 'Mooncake', machines, components, scripts,
     connections: [
       { id: 'http-p1', source: 'proxy', target: 'prefill-1', type: 'http', protocol: 'HTTP' },
@@ -182,22 +183,7 @@ const sample: Snapshot = {
       id: 'log-api', time: '09:49:03.011', machineId: 'node-03', level: 'INFO', componentId: 'decode',
       message: 'Application startup complete.',
     }, 'APIServer pid=2807', 'on.py:62'),
-    vllmLog({
-      id: 'log-health', time: '09:49:06.238', machineId: 'node-03', level: 'INFO', componentId: 'decode',
-      message: '10.0.1.11:55218 - "GET /health HTTP/1.1" 200 OK',
-    }, 'APIServer pid=2807', 'httptools_impl.py:485'),
-    { id: 'log-probe-ok', time: '09:49:11.150', machineId: 'node-01', source: '服务验证', level: 'INFO', scriptId: 'verify', componentId: 'proxy', message: 'Inference probe via Prefill 1 returned HTTP 200.' },
-    vllmLog({
-      id: 'log-kv-error', time: '09:49:36.108', machineId: 'node-03', level: 'ERROR', componentId: 'decode',
-      message: [
-        'Failed to transfer KV cache for request cmpl-check-02: timeout waiting for 10.0.1.12:30300',
-        'Traceback (most recent call last):',
-        '  File "/vllm-workspace/vllm-ascend/vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake_connector.py", line 751, in _handle_request',
-        '    self._transfer_kv_cache_all_groups(req_meta)',
-        'TimeoutError: timed out waiting for remote KV metadata',
-      ].join('\n'),
-    }, 'Worker_TP0 pid=2861', 'mooncake_connector.py:760'),
-    { id: 'log-probe-error', time: '09:49:42.311', machineId: 'node-01', level: 'ERROR', source: '服务验证', scriptId: 'verify', componentId: 'proxy', stream: 'stderr', message: 'curl: (28) Operation timed out after 30001 milliseconds with 0 bytes received' },
+    ...kvTimeoutCase.logs,
   ],
   history: [
     { id: 'history-1', time: '09:42:04.120', machineId: 'node-01', level: 'INFO', source: '脚本执行', scriptId: 'prepare', message: 'Deployment request parsed and 3 targets resolved.' },

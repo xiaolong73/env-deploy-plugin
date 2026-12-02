@@ -1,4 +1,4 @@
-import { ArrowDownRight, ArrowRight, ArrowUpRight, Box, CheckCircle2, Clock3, FileCode2, HardDrive, Layers3, ListChecks, Sparkles, TriangleAlert } from 'lucide-react'
+import { ArrowDownRight, ArrowRight, ArrowUpRight, Box, CheckCircle2, ChevronDown, ClipboardCheck, Clock3, FileCode2, HardDrive, Layers3, ListChecks, Sparkles, TriangleAlert } from 'lucide-react'
 import type { AgentRequest, Destination, Snapshot } from './model'
 import { Badge, deploymentApprovalCopy, Disclosure, Meter, StatusIcon, statusText } from './ui'
 import { Topology } from './Topology'
@@ -53,6 +53,21 @@ export function Overview({ snapshot, navigate, askAgent, confirm }: {
       <div><strong>模拟推理验证通过</strong><p>{runtime.verification}</p></div>
       <button className="secondary-button" onClick={() => navigate({ tab: 'logs', filter: { source: '服务验证' } })}>查看验证日志 <ArrowRight size={14} /></button>
     </div>}
+
+    {snapshot.review && <section className="surface" aria-labelledby="deployment-review-title">
+      <header className="card-header">
+        <div className="card-title"><ClipboardCheck size={18} aria-hidden="true" /><h3 id="deployment-review-title">部署预检</h3></div>
+      </header>
+      <div className="deployment-review-items">
+        {snapshot.review.map(({ id, title, status, statusLabel, details, note }) => <details key={id}>
+          <summary><strong>{title}</strong><Badge status={status}>{statusLabel}</Badge><ChevronDown size={15} aria-hidden="true" /></summary>
+          <div className="deployment-review-detail">
+            <ul>{details.map((line, index) => <li key={index}>{line}</li>)}</ul>
+            {note && <p>{note}</p>}
+          </div>
+        </details>)}
+      </div>
+    </section>}
 
     <section className="surface progress-card" aria-labelledby="progress-title">
       <header className="card-header">

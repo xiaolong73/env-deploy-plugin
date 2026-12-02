@@ -4,6 +4,8 @@ import { registerDemoProvider } from './demo-provider.js'
 import { officialResponse } from './ascend-docs.js'
 import { registerAscendTool } from './ascend-tool.js'
 import { registerAscendMockTool } from './ascend-mock-tool.js'
+import { registerAscendLogTool } from './ascend-log-tool.js'
+import { registerScriptDeliveryTool } from './script-delivery.js'
 
 const route = '/model-deployment'
 const dist = new URL('../dist/', import.meta.url)
@@ -40,18 +42,26 @@ export async function apply(ctx) {
     throw new Error('模型部署前端产物加载失败，请先在插件目录运行 npm run build。', { cause: error })
   }
 
-  const skillFile = new URL('../skills/vllm-ascend-deployment/SKILL.md', import.meta.url)
-  const skill = await readFile(skillFile, 'utf8')
-  const [, metadata, content] = skill.split(/^---\r?$/m)
-  ctx.effect(() => ctx.skills.register({
-    name: 'vllm-ascend-deployment',
-    description: metadata.match(/^description: (.+)$/m)[1],
-    content: content.trim(),
-    path: fileURLToPath(skillFile),
-    source: 'runtime',
-  }))
+  for (const name of ['vllm-ascend-deployment', 'vllm-ascend-log-diagnosis']) {
+    const skillDirectory = new URL(`../skills/${name}/`, import.meta.url)
+    const skillFile = new URL('SKILL.md', skillDirectory)
+    const skill = await readFile(skillFile, 'utf8')
+    const [, metadata, content] = skill.split(/^---\r?$/m)
+    ctx.effect(() => ctx.skills.register({
+      name,
+      description: metadata.match(/^description: (.+)$/m)[1],
+      content: content.trim(),
+      path: fileURLToPath(skillFile),
+      resourceBase: { kind: 'directory', path: fileURLToPath(skillDirectory) },
+      source: 'runtime',
+    }))
+  }
   registerAscendTool(ctx)
   ctx.effect(() => registerAscendMockTool(ctx))
+  ctx.effect(() => registerAscendLogTool(ctx))
+  ctx.inject(['approval'], (deliveryCtx) => {
+    deliveryCtx.effect(() => registerScriptDeliveryTool(deliveryCtx))
+  })
   ctx.effect(() => registerDemoProvider(ctx))
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/official`, auth: 'required', resource: officialResponse }))
   ctx.effect(() => ctx.webServer.register({

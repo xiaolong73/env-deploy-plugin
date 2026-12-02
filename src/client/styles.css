@@ -223,6 +223,16 @@ select { min-height: 32px; max-width: 100%; padding: 0 9px; border: 1px solid va
 .overview-aside { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 275px), 1fr)); gap: 13px; align-items: start; }
 .completion { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .completion b { color: var(--blue); font-size: 13px; }
+.deployment-review-items { padding: 0 15px 8px; }
+.deployment-review-items details { border-top: 1px solid var(--border); }
+.deployment-review-items summary { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; min-height: 37px; padding-block: 5px; list-style: none; color: var(--soft); font-size: 12px; }
+.deployment-review-items summary::-webkit-details-marker { display: none; }
+.deployment-review-items summary:hover { color: var(--text); }
+.deployment-review-items summary > svg { color: var(--quiet); }
+.deployment-review-items details[open] summary > svg { transform: rotate(180deg); }
+.deployment-review-detail { padding: 0 0 9px; overflow-wrap: anywhere; color: var(--muted); font-size: 11px; }
+.deployment-review-detail ul { padding-left: 17px; }
+.deployment-review-detail p { margin-top: 5px; }
 .progress-content { padding: 0 15px 11px; }
 .meter { width: 100%; height: 5px; overflow: hidden; background: #e9ecf2; border-radius: 10px; }
 .meter span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }

@@ -66,6 +66,9 @@ const adapter = {
     if (options.purpose) return yield* reply('模型部署助手')
     const turnStart = messages.findLastIndex((entry) => entry.role === 'user' && (entry.source?.kind === 'user' || entry.source === undefined))
     const text = messageText(messages[turnStart])
+    if (/\bvllm-ascend-log-diagnosis\b/i.test(text)) {
+      return yield* reply('请在模型选择器中切换到支持工具调用的模型，再发送同一条请求，以使用日志诊断 Skill。')
+    }
     const target = deploymentModel(text)
     if (!target) {
       return yield* reply(/社区|文档|资料|issues?|releases?/i.test(text)

@@ -98,6 +98,7 @@ export interface Log {
   machineId: string
   componentId?: string
   scriptId?: string
+  requestId?: string
   level?: LogLevel
   source: LogSource
   stream?: 'stdout' | 'stderr'
@@ -134,9 +135,19 @@ export interface Snapshot {
   mode?: 'skill-mock'
   plan: DeploymentPlan
   runtime: DeploymentRuntime
+  review?: DeploymentReviewItem[]
   metrics: MachineMetrics[]
   logs: Log[]
   history: Log[]
+}
+
+export interface DeploymentReviewItem {
+  id: string
+  title: string
+  status: Status
+  statusLabel: string
+  details: string[]
+  note?: string
 }
 
 export type LogFilter = Partial<{
@@ -159,6 +170,7 @@ export interface AgentRequest {
 }
 
 export function formatLogEvidence(log: Log) {
-  const context = [log.time, log.machineId, log.componentId, log.source, log.stream, log.level].filter(Boolean)
+  const context = [log.time, log.machineId, log.componentId, log.scriptId, log.source, log.stream, log.level,
+    log.requestId && `请求 ${log.requestId}`].filter(Boolean)
   return `[${context.join(' · ')}]\n${log.message}`
 }

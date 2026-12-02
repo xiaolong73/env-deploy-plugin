@@ -30,13 +30,29 @@
 
 Agent 会查询官方文档并生成部署方案和脚本。右侧「模型部署」随当前任务更新拓扑、脚本、资源状态和验证日志。准备资源和下发启动分别在对话中确认。探测、准备、执行和推理验证通过 `mock_ascend_deployment` 返回模拟结果。任务进度可用 Agent 返回的任务 ID 在同一 DSH 进程中查询。
 
+机器探测只需目标 IPv4、主机名或 SSH 别名，演练可使用示例地址。探测工具返回模拟的主机名、IPv4、网卡和 NPU 信息，账号和密码无需提供。上面的官方部署方案页面仍支持手工填入机器配置并导出脚本。
+
+裸机 Docker 方案使用[部署审阅参考](skills/vllm-ascend-deployment/references/bare-metal-review.md)核对设备、制品、网络和验收条件。Agent 保存方案后，右侧总览的「部署预检」会显示当前任务的四项检查，标明模拟结果和待实测内容。
+
 ## 工作台模拟部署演示
 
 在对话里发送「帮我模拟部署 DeepSeek-V4.1-Flash 模型」，可以体验三台机器的 2P1D 拓扑、日志、资源准备和执行部署两次确认，以及模拟推理验证。独立预览的对话框也支持这条演示指令。
 
+## 日志诊断演练
+
+在 DSH 会话中选择支持工具调用的模型，可以直接发送下面这句。
+
+> 使用 vllm-ascend-log-diagnosis Skill 演示 KV Cache 传输超时。先查 Decode，再按同一请求 ID 补查 Prefill 的日志，给出已确认的问题、待核实的原因和复验步骤。
+
+也可从右侧「视图」选择「2P1D · 验证中」，在「日志」选中证据，点「交给 Agent 分析」并复制 Skill 分析请求到对话。查询工具还提供 NPU 显存不足和镜像访问被拒绝的 Mock 案例。用户提供的真实日志可直接用于分析。
+
+## 普通 Linux 服务器的脚本交付验收
+
+在已有 SSH 密钥或 SSH agent 配置、主机密钥已受信任的环境中，选择支持工具调用的 DSH 模型，发送「使用 vllm-ascend-deployment Skill 给 SSH 目标 `my-linux-test` 做脚本交付验收」。目标需支持 SFTP 并允许新建交付目录。Agent 会先展示脚本和本地语法检查结果。通过 DSH 确认后，工具真实上传并回读校验，返回目录和 SHA-256。这一步仅验证文件交付。
+
 ## 构建与安装
 
-在项目目录执行以下命令，生成 `dsh-plugin-model-deployment-0.1.13.tgz`。安装包包含前端、Skill 和已编译的官方文档解析模块，可离线安装。
+在项目目录执行以下命令，生成 `dsh-plugin-model-deployment-0.1.18.tgz`。安装包包含前端、Skill 和已编译的官方文档解析模块，可离线安装。
 
 ```sh
 npm ci
@@ -48,7 +64,7 @@ npm pack
 先用 ⌘Q 退出 DSH Desktop，再将安装包添加到 Desktop profile。macOS 可在项目目录运行：
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.13.tgz --offline
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.18.tgz --offline
 ```
 
 重启 DSH Desktop，展开右侧栏，从「开始」页打开「模型部署」。工作台顶部会显示已加载的插件版本，点击「查询官方方案」即可开始。若 profile 通过链接加载本地工作区，执行 `npm run build` 后完整退出并重开 DSH Desktop 即可。仅关闭窗口或刷新页面会保留原来的插件进程。
@@ -59,7 +75,7 @@ npm pack
 
 ```sh
 dsh --profile model-deployment-demo --from-default-profile web --dump-config
-dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.13.tgz --offline
+dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.18.tgz --offline
 dsh --profile model-deployment-demo
 ```
 
