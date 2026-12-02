@@ -39,10 +39,12 @@ export function Disclosure({ children, title, id, meta }: { children: ReactNode;
   </details>
 }
 
-export function Meter({ value, color = 'blue' }: { value: number | null; color?: 'green' | 'blue' | 'amber' }) {
+export function Meter({ value, color = 'blue', label = '占用比例' }: {
+  value: number | null; color?: 'green' | 'blue' | 'amber'; label?: string
+}) {
   return <div
     className={`meter meter-${color}`}
-    {...(value == null ? { 'aria-hidden': true as const } : { role: 'progressbar', 'aria-label': '占用比例', 'aria-valuenow': value })}
+    {...(value == null ? { 'aria-hidden': true as const } : { role: 'progressbar', 'aria-label': label, 'aria-valuenow': value })}
   >
     {value != null && <span style={{ width: `${Math.min(100, Math.max(0, value))}%` }} />}
   </div>

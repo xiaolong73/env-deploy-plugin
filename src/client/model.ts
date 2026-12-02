@@ -1,5 +1,4 @@
 export type Status = 'pending' | 'running' | 'success' | 'warning' | 'failed' | 'approval' | 'skipped' | 'cancelled'
-export type Tab = 'overview' | 'scripts' | 'monitoring' | 'logs'
 
 export interface Machine {
   id: string
@@ -26,7 +25,19 @@ export interface Connection {
   protocol: string
 }
 
-export interface Script {
+export interface ScriptLocation {
+  // Historical task snapshots can omit their execution location.
+  runIn?: 'host' | 'container'
+  container?: string
+}
+
+export function scriptLocationLabel({ runIn, container }: ScriptLocation) {
+  if (runIn === 'host') return '宿主机'
+  if (runIn === 'container') return container ? `容器 ${container}` : '容器（名称未记录）'
+  return '执行位置未记录'
+}
+
+export interface Script extends ScriptLocation {
   id: string
   name: string
   componentId?: string
@@ -160,9 +171,12 @@ export type LogFilter = Partial<{
 
 export type Destination =
   | { tab: 'overview'; section?: string }
+  | { tab: 'machines' }
   | { tab: 'scripts'; scriptId?: string }
   | { tab: 'monitoring'; machineId?: string }
   | { tab: 'logs'; filter?: LogFilter }
+
+export type Tab = Destination['tab']
 
 export interface AgentRequest {
   text: string

@@ -1,12 +1,12 @@
 # DSH 模型部署插件
 
-在 DeepSeek Harness 的会话右侧打开部署工作台。工作台等待当前会话的部署任务；也可以通过「视图」下拉框主动选择「2P1D · 验证中」或「单实例 · 待确认」演示数据。通过总览、脚本、NPU 监控和日志页面，可以审阅方案、体验演示确认和日志分析，并复制证据到 DSH 对话中。
+在 DeepSeek Harness 的会话右侧打开部署工作台，可以切换「总览」「机器」「脚本」「监控」和「日志」。可通过「视图」下拉框主动选择「2P1D · 验证中」或「单实例 · 待确认」演示数据。工作台支持审阅方案、体验演示确认和日志分析，并复制证据到 DSH 对话中。
 
 总览把部署进度放在拓扑图上方。顶部可以在「部署工作台」和「测试工作台」之间切换。测试工作台包含精度测试、性能测试和硬件测试，当前提供结果展示界面。
 
 运行日志保留模拟 vLLM 输出的进程前缀和多行堆栈，并显示宿主、组件、来源及 stdout 或 stderr。
 
-## 查询官方部署方案
+## 在 DSH 对话中查询官方部署方案
 
 在项目目录运行 `npm run demo:dsh`，会用隔离的 DSH Web 配置启动「模型部署助手」。在安装了插件的 DSH Desktop 中，也可在会话底部的模型选择器中选择它。
 
@@ -20,7 +20,7 @@
 
 可以在请求中指定拓扑，例如 `2P1D`。如果该模型教程没有这一拓扑，会在选择卡片里提示并列出官方备选。
 
-运行 DSH 或 `npm run dev` 的机器需要能访问官方文档站。安装插件后，其他 DSH Agent 也可以调用 `vllm-ascend-deployment` Skill 和 `lookup_ascend_deployment` 工具。官方方案的命令用于审阅与复制，机器探测及部署执行另行处理。
+运行 DSH 的机器需要能访问官方文档站。安装插件后，其他 DSH Agent 也可以调用 `vllm-ascend-deployment` Skill 和 `lookup_ascend_deployment` 工具。官方方案的命令用于审阅与复制，机器探测及部署执行另行处理。
 
 ## Skill 驱动的部署演练
 
@@ -29,6 +29,8 @@
 > 使用 vllm-ascend-deployment skill 演练部署 DeepSeek-V4.1-Flash。参考 vLLM Ascend v0.30.0 的 1P1D A3 官方方案，机器和资源参数可以用演示值。
 
 Agent 会查询官方文档并生成部署方案和脚本。右侧「模型部署」随当前任务更新拓扑、脚本、资源状态和验证日志。准备资源和下发启动分别在对话中确认。探测、准备、执行和推理验证通过 `mock_ascend_deployment` 返回模拟结果。任务进度可用 Agent 返回的任务 ID 在同一 DSH 进程中查询。
+
+可以在对话中逐个指定脚本的执行位置，例如「`prepare.sh` 在 `node-01` 的宿主机上运行，`start-prefill.sh` 在同一台机器的 `vllm-prefill` 容器里运行」。方案用 `hosts` 指定目标机器，用 `runIn: host` 或 `runIn: container` 指定执行位置，容器脚本还需填写 `container` 名称。右侧「脚本」和模拟执行日志会显示这些信息。
 
 机器探测只需目标 IPv4、主机名或 SSH 别名，演练可使用示例地址。探测工具返回模拟的主机名、IPv4、网卡和 NPU 信息，账号和密码无需提供。上面的官方部署方案页面仍支持手工填入机器配置并导出脚本。
 
@@ -50,9 +52,13 @@ Agent 会查询官方文档并生成部署方案和脚本。右侧「模型部�
 
 在已有 SSH 密钥或 SSH agent 配置、主机密钥已受信任的环境中，选择支持工具调用的 DSH 模型，发送「使用 vllm-ascend-deployment Skill 给 SSH 目标 `my-linux-test` 做脚本交付验收」。目标需支持 SFTP 并允许新建交付目录。Agent 会先展示脚本和本地语法检查结果。通过 DSH 确认后，工具真实上传并回读校验，返回目录和 SHA-256。这一步仅验证文件交付。
 
+右侧「部署进度」会同步语法检查、DSH 审批、SFTP 上传与回读结果。在「脚本分发详情」中可以核对 SSH 目标、远端目录、文件大小和 SHA-256。仅做脚本分发验收时，服务启动与推理验证显示为「未执行」。
+
+也可发送「使用 vllm-ascend-deployment Skill 登记机器 `my-linux-test`，地址 `192.0.2.10`，SSH 用户 `ops`，SSH 端口 `2222`」，再到右侧「机器」页签查看。只填已知字段即可，密码和私钥不属于机器清单。
+
 ## 构建与安装
 
-在项目目录执行以下命令，生成 `dsh-plugin-model-deployment-0.1.18.tgz`。安装包包含前端、Skill 和已编译的官方文档解析模块，可离线安装。
+在项目目录执行以下命令，生成 `dsh-plugin-model-deployment-0.1.21.tgz`。安装包包含前端、Skill 和已编译的官方文档解析模块，可离线安装。
 
 ```sh
 npm ci
@@ -64,10 +70,10 @@ npm pack
 先用 ⌘Q 退出 DSH Desktop，再将安装包添加到 Desktop profile。macOS 可在项目目录运行：
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.18.tgz --offline
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.21.tgz --offline
 ```
 
-重启 DSH Desktop，展开右侧栏，从「开始」页打开「模型部署」。工作台顶部会显示已加载的插件版本，点击「查询官方方案」即可开始。若 profile 通过链接加载本地工作区，执行 `npm run build` 后完整退出并重开 DSH Desktop 即可。仅关闭窗口或刷新页面会保留原来的插件进程。
+重启 DSH Desktop，展开右侧栏，从「开始」页打开「模型部署」。工作台顶部会显示已加载的插件版本。在 DSH 对话中发起部署后，可在右侧跟踪进度。若 profile 通过链接加载本地工作区，执行 `npm run build` 后完整退出并重开 DSH Desktop 即可。仅关闭窗口或刷新页面会保留原来的插件进程。
 
 ### DSH Web
 
@@ -75,7 +81,7 @@ npm pack
 
 ```sh
 dsh --profile model-deployment-demo --from-default-profile web --dump-config
-dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.18.tgz --offline
+dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.21.tgz --offline
 dsh --profile model-deployment-demo
 ```
 

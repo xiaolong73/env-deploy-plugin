@@ -1,4 +1,4 @@
-import type { AgentRequest, Component, Log, LogLevel, Machine, MachineMetrics, Phase, Script, Snapshot } from './model'
+import type { AgentRequest, Component, Log, LogLevel, Machine, MachineMetrics, Phase, Script, ScriptLocation, Snapshot } from './model'
 import { communitySources } from '../../dsh/community-sources.js'
 import { kvTimeoutCase } from '../../dsh/demo-log-evidence.js'
 
@@ -50,21 +50,21 @@ exec vllm serve "$MODEL_PATH" \\
 
 function makeScript(
   id: string, name: string, machineIds: string[],
-  body: string, componentId?: string, previousBody?: string,
+  location: ScriptLocation, body: string, componentId?: string, previousBody?: string,
 ): Script {
   return {
-    id, name, machineIds, componentId,
+    id, name, machineIds, componentId, ...location,
     versions: previousBody ? [{ id: 'v2', body }, { id: 'v1', body: previousBody }] : [{ id: 'v1', body }],
   }
 }
 
 const scripts: Script[] = [
-  makeScript('prepare', 'prepare.sh', machines.map((machine) => machine.id), '#!/usr/bin/env bash\n# 检查部署环境\nset -euo pipefail\n\ntest -d /models\ndocker --version\nnpu-smi info\n'),
-  makeScript('prefill-1', 'prefill-1.sh', ['node-01'], scriptBody('Prefill 1', 8100, 8, 'kv_producer'), 'prefill-1'),
-  makeScript('prefill-2', 'prefill-2.sh', ['node-02'], scriptBody('Prefill 2', 8100, 8, 'kv_producer'), 'prefill-2'),
-  makeScript('decode', 'decode.sh', ['node-03'], scriptBody('Decode', 8200, 8, 'kv_consumer'), 'decode', scriptBody('Decode', 8200, 4, 'kv_consumer')),
-  makeScript('proxy', 'proxy.sh', ['node-01'], '#!/usr/bin/env bash\n# 输出 2P1D 演示路由\nset -euo pipefail\n\necho "Proxy endpoint: http://127.0.0.1:8000"\necho "Prefill endpoints: http://10.0.1.11:8100, http://10.0.1.12:8100"\necho "Decode endpoint: http://10.0.1.13:8200"\n', 'proxy'),
-  makeScript('verify', 'verify.sh', ['node-01'], `#!/usr/bin/env bash
+  makeScript('prepare', 'prepare.sh', machines.map((machine) => machine.id), { runIn: 'host' }, '#!/usr/bin/env bash\n# 检查部署环境\nset -euo pipefail\n\ntest -d /models\ndocker --version\nnpu-smi info\n'),
+  makeScript('prefill-1', 'prefill-1.sh', ['node-01'], { runIn: 'container', container: 'prefill-1' }, scriptBody('Prefill 1', 8100, 8, 'kv_producer'), 'prefill-1'),
+  makeScript('prefill-2', 'prefill-2.sh', ['node-02'], { runIn: 'container', container: 'prefill-2' }, scriptBody('Prefill 2', 8100, 8, 'kv_producer'), 'prefill-2'),
+  makeScript('decode', 'decode.sh', ['node-03'], { runIn: 'container', container: 'decode' }, scriptBody('Decode', 8200, 8, 'kv_consumer'), 'decode', scriptBody('Decode', 8200, 4, 'kv_consumer')),
+  makeScript('proxy', 'proxy.sh', ['node-01'], { runIn: 'container', container: 'proxy' }, '#!/usr/bin/env bash\n# 输出 2P1D 演示路由\nset -euo pipefail\n\necho "Proxy endpoint: http://127.0.0.1:8000"\necho "Prefill endpoints: http://10.0.1.11:8100, http://10.0.1.12:8100"\necho "Decode endpoint: http://10.0.1.13:8200"\n', 'proxy'),
+  makeScript('verify', 'verify.sh', ['node-01'], { runIn: 'host' }, `#!/usr/bin/env bash
 # 确认服务就绪并发起演示推理请求
 set -euo pipefail
 
@@ -164,11 +164,11 @@ const sample: Snapshot = {
   },
   metrics,
   logs: [
-    { id: 'log-1', time: '09:47:52.104', machineId: 'node-01', level: 'INFO', source: '脚本执行', scriptId: 'prepare', stream: 'stdout', message: 'Environment check passed: Docker and 8 Ascend 910B devices detected.' },
+    { id: 'log-1', time: '09:47:52.104', machineId: 'node-01', level: 'INFO', source: '脚本执行', scriptId: 'prepare', stream: 'stdout', message: '[宿主机] Environment check passed: Docker and 8 Ascend 910B devices detected.' },
     { id: 'log-2', time: '09:48:01.015', machineId: 'node-01', level: 'INFO', source: '脚本分发', scriptId: 'prefill-1', componentId: 'prefill-1', message: 'Transferred prefill-1.sh to /opt/deployment/scripts/prefill-1.sh' },
     { id: 'log-12', time: '09:48:01.132', machineId: 'node-02', level: 'INFO', source: '脚本分发', scriptId: 'prefill-2', componentId: 'prefill-2', message: 'Transferred prefill-2.sh to /opt/deployment/scripts/prefill-2.sh' },
     { id: 'log-3', time: '09:48:01.273', machineId: 'node-03', level: 'INFO', source: '脚本分发', scriptId: 'decode', componentId: 'decode', message: 'Transferred decode.sh to /opt/deployment/scripts/decode.sh' },
-    { id: 'log-launch', time: '09:48:02.502', machineId: 'node-03', level: 'INFO', source: '脚本执行', scriptId: 'decode', componentId: 'decode', message: 'Started decode.sh on node-03.' },
+    { id: 'log-launch', time: '09:48:02.502', machineId: 'node-03', level: 'INFO', source: '脚本执行', scriptId: 'decode', componentId: 'decode', message: '[容器 decode] Started decode.sh on node-03.' },
     { id: 'log-proxy', time: '09:48:04.821', machineId: 'node-01', level: 'INFO', source: '模型服务', componentId: 'proxy', stream: 'stderr', message: 'INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)' },
     vllmLog({
       id: 'log-engine', time: '09:48:06.142', machineId: 'node-03', level: 'INFO', componentId: 'decode',
@@ -205,7 +205,7 @@ export const scenarios = {
       plan: {
         ...sample.plan, id: 'deploy-20261201-02', version: 'v1.0', mode: '单实例', connector: null,
         machines: [machines[0]], components: [singleComponent], connections: [],
-        scripts: [makeScript('inference', 'inference.sh', ['node-01'], scriptBody('Inference', 8000, 8), 'inference')],
+        scripts: [makeScript('inference', 'inference.sh', ['node-01'], { runIn: 'container', container: 'inference' }, scriptBody('Inference', 8000, 8), 'inference')],
         parameters: { '模型权重目录': '/models/DeepSeek-V4.1-Flash', '容器镜像': 'vllm-ascend:demo', 'Tensor Parallel': '8' },
       },
       runtime: {

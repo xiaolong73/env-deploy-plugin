@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ArrowRight, Check, ChevronRight, Clipboard, FileCode2, ScrollText } from 'lucide-react'
-import type { DeploymentPlan, Destination, ScriptExecution } from './model'
+import { scriptLocationLabel, type DeploymentPlan, type Destination, type ScriptExecution } from './model'
 import { Badge, copyText } from './ui'
 
 function HighlightedLine({ line }: { line: string }) {
@@ -43,14 +43,15 @@ export function Scripts({ plan, executions, initialScriptId, navigate }: {
             setCopyStatus('')
           }}>
             <span><FileCode2 size={16} /><b className="mono">{item.name}</b><ChevronRight size={13} /></span>
-            <small>{component?.name ?? '环境准备'} · {item.machineIds.join('、')}</small>
+            <small>{component ? `${component.name} · ` : ''}{item.machineIds.join('、')}</small>
+            <small>{scriptLocationLabel(item)}</small>
             <span className="script-item-badges"><Badge status={status?.distributed ? 'success' : 'pending'}>{status?.distributed ? '已分发' : '待分发'}</Badge><Badge status={status?.status ?? 'pending'} /></span>
           </button>
         })}
       </aside>
       <div className="code-workspace">
         <header className="code-header">
-          <div><h3 className="mono">{script.name}</h3><small>{script.machineIds.join('、')} · Bash</small></div>
+          <div><h3 className="mono">{script.name}</h3><small>{script.machineIds.join('、')} · {scriptLocationLabel(script)} · Bash</small></div>
           <div className="code-actions">
             <label className="sr-only" htmlFor="script-version">脚本版本</label>
             <select id="script-version" value={version.id} onChange={(event) => {

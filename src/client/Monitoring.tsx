@@ -64,6 +64,6 @@ export function Monitoring({ machines, metrics, initialMachineId }: {
         </Disclosure>
         <Disclosure title="NPU 历史趋势"><p className="muted">暂无历史样本</p></Disclosure>
       </div>
-    </> : <div className="surface empty"><Server size={24} />暂无目标机器</div>}
+    </> : <div className="surface empty"><Server size={24} />暂无监控数据</div>}
   </div>
 }

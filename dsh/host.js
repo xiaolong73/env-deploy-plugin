@@ -6,6 +6,7 @@ import { registerAscendTool } from './ascend-tool.js'
 import { registerAscendMockTool } from './ascend-mock-tool.js'
 import { registerAscendLogTool } from './ascend-log-tool.js'
 import { registerScriptDeliveryTool } from './script-delivery.js'
+import { registerMachineInfoTool } from './machine-info.js'
 
 const route = '/model-deployment'
 const dist = new URL('../dist/', import.meta.url)
@@ -59,6 +60,7 @@ export async function apply(ctx) {
   registerAscendTool(ctx)
   ctx.effect(() => registerAscendMockTool(ctx))
   ctx.effect(() => registerAscendLogTool(ctx))
+  ctx.effect(() => registerMachineInfoTool(ctx))
   ctx.inject(['approval'], (deliveryCtx) => {
     deliveryCtx.effect(() => registerScriptDeliveryTool(deliveryCtx))
   })

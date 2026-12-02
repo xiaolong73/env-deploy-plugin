@@ -1,4 +1,5 @@
-import type { Artifact, Connection, DeploymentReviewItem, Log, Phase, ScriptExecution, Snapshot, Status } from './model'
+import { scriptLocationLabel } from './model'
+import type { Artifact, Connection, DeploymentReviewItem, Log, Phase, ScriptExecution, ScriptLocation, Snapshot, Status } from './model'
 
 const roles = { prefill: 'Prefill', decode: 'Decode', colocated: '共置推理', support: '配套服务' }
 const stages = ['inspect', 'save_plan', 'prepare', 'deploy', 'verify'] as const
@@ -36,14 +37,14 @@ export interface SkillTask {
     allocations?: { hostname: string; devices: number[] }[]
     connections?: Omit<Connection, 'id'>[]
     review?: { hardware?: string; artifacts?: string; network?: string; acceptance?: string }
-    scripts: { name: string; hosts: string[]; source: string; preview: string }[]
+    scripts: (ScriptLocation & { name: string; hosts: string[]; source: string; preview: string })[]
   }
   times: Partial<Record<typeof stages[number], number>>
   evidence: {
     inspect: { hostname: string; ssh: string; docker: string; npu: string }[]
     save_plan?: { section: string; topology: string; scripts: number }
     prepare?: { hostname: string; image: Image; weights: Weights }[]
-    deploy?: { hostname: string; script: string; scriptIndex: number; exitCode: number; stdout: string }[]
+    deploy?: (ScriptLocation & { hostname: string; script: string; scriptIndex: number; exitCode: number; stdout: string })[]
     verify?: {
       health: { method: string; path: string; statusCode: number }
       inference: { method: string; path: string; statusCode: number; model: string; output: string }
@@ -110,6 +111,7 @@ export function skillSnapshot(task: SkillTask): Snapshot {
   const connections = (plan?.connections ?? []).map((connection, index) => ({ ...connection, id: `connection-${index + 1}` }))
   const scripts = (plan?.scripts ?? []).map((script, index) => ({
     id: scriptId(index), name: script.name, machineIds: script.hosts,
+    runIn: script.runIn, container: script.container,
     versions: [{ id: 'v1', body: script.preview }],
   }))
   const logs: Log[] = []
@@ -120,8 +122,9 @@ export function skillSnapshot(task: SkillTask): Snapshot {
   }
   for (const [index, row] of (evidence.deploy ?? []).entries()) {
     const common = { machineId: row.hostname, componentId: row.hostname, scriptId: scriptId(row.scriptIndex), time: stamp(times.deploy), level: 'INFO' as const }
+    const message = row.runIn ? `[${scriptLocationLabel(row)}] ${row.stdout}` : row.stdout
     logs.push({ ...common, id: `transfer-${index}`, source: '脚本分发', message: `模拟下发 ${row.script}` },
-      { ...common, id: `script-${index}`, source: '脚本执行', stream: 'stdout', message: row.stdout })
+      { ...common, id: `script-${index}`, source: '脚本执行', stream: 'stdout', message })
   }
   const verification = evidence.verify
   if (verification) {

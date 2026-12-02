@@ -1,17 +1,19 @@
-import { ArrowDownRight, ArrowRight, ArrowUpRight, Box, CheckCircle2, ChevronDown, ClipboardCheck, Clock3, FileCode2, HardDrive, Layers3, ListChecks, Sparkles, TriangleAlert } from 'lucide-react'
+import { ArrowDownRight, ArrowRight, ArrowUpRight, Box, CheckCircle2, ChevronDown, ClipboardCheck, Clock3, FileCode2, HardDrive, Layers3, Sparkles, TriangleAlert } from 'lucide-react'
 import type { AgentRequest, Destination, Snapshot } from './model'
-import { Badge, deploymentApprovalCopy, Disclosure, Meter, StatusIcon, statusText } from './ui'
+import { Badge, deploymentApprovalCopy, Disclosure, Meter } from './ui'
+import { DeploymentProgress } from './DeploymentProgress'
+import { TargetMachines, type SessionOperationsData } from './SessionOperations'
 import { Topology } from './Topology'
 
-export function Overview({ snapshot, navigate, askAgent, confirm }: {
+export function Overview({ snapshot, navigate, askAgent, confirm, operations }: {
   snapshot: Snapshot
   navigate: (destination: Destination) => void
   askAgent: (request: AgentRequest) => void
   confirm?: () => void
+  operations?: SessionOperationsData
 }) {
   const { plan, runtime } = snapshot
   const skillMode = snapshot.mode === 'skill-mock'
-  const completed = runtime.phases.filter((phase) => phase.status === 'success').length
   const stats = [
     ['推理框架', plan.framework],
     ['部署方式', [plan.mode, plan.connector].filter(Boolean).join(' + ')],
@@ -38,6 +40,8 @@ export function Overview({ snapshot, navigate, askAgent, confirm }: {
         </div>)}
       </dl>
     </section>
+
+    {operations && <TargetMachines {...operations} />}
 
     {runtime.status === 'approval' && <div className="review-banner surface">
       <div><strong>{approval.title}</strong><p>{skillMode ? '请在当前对话中完成本阶段确认。' : approval.detail}</p></div>
@@ -69,24 +73,7 @@ export function Overview({ snapshot, navigate, askAgent, confirm }: {
       </div>
     </section>}
 
-    <section className="surface progress-card" aria-labelledby="progress-title">
-      <header className="card-header">
-        <div className="card-title"><ListChecks size={18} /><h3 id="progress-title">部署进度</h3></div>
-        <span className="completion"><b>{completed}</b> / {runtime.phases.length} 阶段完成</span>
-      </header>
-      <div className="progress-content">
-        <Meter value={runtime.phases.length ? 100 * completed / runtime.phases.length : null} />
-        <ol className="phase-list">
-          {runtime.phases.map((phase) => <li key={phase.id} className={`phase phase-${phase.status}`}>
-            <StatusIcon status={phase.status} />
-            <span>{phase.name}
-              <small>{phase.status === 'success' && phase.detail ? phase.detail : statusText[phase.status]}</small>
-              {(phase.status === 'running' || phase.status === 'approval') && phase.detail && <small>{phase.detail}</small>}
-            </span>
-          </li>)}
-        </ol>
-      </div>
-    </section>
+    <DeploymentProgress phases={runtime.phases} operations={operations} />
 
     <Topology plan={plan} runtime={runtime} navigate={navigate} />
 

@@ -8,6 +8,7 @@ const array = (items) => ({ type: 'array', minItems: 1, items })
 const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false })
 const choice = (...values) => ({ type: 'string', enum: values })
 const hostName = /^(?=.{1,253}$)[a-z\d](?:[a-z\d_-]*[a-z\d])?(?:\.[a-z\d](?:[a-z\d_-]*[a-z\d])?)*$/i
+const containerName = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
 
 const machineSchema = object({
   hostname: string,
@@ -35,9 +36,11 @@ const planSchema = object({
   scripts: array(object({
     name: string,
     hosts: array(string),
+    runIn: { ...choice('host', 'container'), description: '在 hosts 指定的机器上运行脚本的位置。host 是目标宿主机，container 是目标机器上的 Docker 容器。' },
+    container: { ...string, pattern: containerName.source, description: 'runIn 为 container 时必填，填写该脚本在每台目标机器上使用的 Docker 容器名称。' },
     source: string,
     preview: { ...string, description: '从所选章节改写并绑定目标参数的脚本或配置预览。' },
-  })),
+  }, ['name', 'hosts', 'runIn', 'source', 'preview'])),
 }, ['docsVersion', 'section', 'topology', 'image', 'weights', 'scripts'])
 
 const previousPhase = { save_plan: 'inspected', prepare: 'planned', deploy: 'prepared', verify: 'deployed' }
@@ -90,8 +93,19 @@ function validatePlan(plan, machines) {
     || machines.filter(({ role }) => role === 'decode').length !== Number(topology[2]))) {
     throw new Error('模拟机器的 Prefill 和 Decode 数量与方案拓扑不一致。')
   }
-  if (plan.scripts.some((script) => script.hosts.some((host) => !hosts.has(host)))) {
-    throw new Error('脚本目标必须来自当前任务的机器清单。')
+  for (const script of plan.scripts) {
+    if (script.hosts.some((host) => !hosts.has(host))) {
+      throw new Error(`脚本 ${script.name} 的目标必须来自当前任务的机器清单。`)
+    }
+    if (script.runIn !== 'host' && script.runIn !== 'container') {
+      throw new Error(`请为脚本 ${script.name} 指定执行位置 host 或 container。`)
+    }
+    if (script.runIn === 'container' && (typeof script.container !== 'string' || !containerName.test(script.container))) {
+      throw new Error(`脚本 ${script.name} 需要有效的 Docker 容器名称。`)
+    }
+    if (script.runIn === 'host' && script.container !== undefined) {
+      throw new Error(`脚本 ${script.name} 在宿主机上运行，需移除容器名称。`)
+    }
   }
   if (plan.connections?.some(({ source, target }) => !hosts.has(source) || !hosts.has(target) || source === target)) {
     throw new Error('拓扑连接应指向当前任务中不同的目标机器。')
@@ -166,8 +180,9 @@ export function registerAscendMockTool(ctx) {
           }))
           break
         case 'deploy':
-          job.evidence.deploy = entry.plan.scripts.flatMap(({ name, hosts }, scriptIndex) => hosts.map((hostname) => ({
-            hostname, script: name, scriptIndex, distribution: 'ok', exitCode: 0, stdout: `MOCK ${name}: step completed`,
+          job.evidence.deploy = entry.plan.scripts.flatMap(({ name, hosts, runIn, container }, scriptIndex) => hosts.map((hostname) => ({
+            hostname, script: name, scriptIndex, runIn, ...(runIn === 'container' ? { container } : {}),
+            distribution: 'ok', exitCode: 0, stdout: `MOCK ${name}: step completed`,
           })))
           break
         case 'verify':

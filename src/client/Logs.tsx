@@ -11,8 +11,10 @@ function Match({ text, query }: { text: string; query: string }) {
   return <>{text.slice(0, index)}<mark>{text.slice(index, index + query.length)}</mark>{text.slice(index + query.length)}</>
 }
 
+const emptyLogs: Log[] = []
+
 export function Logs({ snapshot, initialFilter, askAgent }: {
-  snapshot: Snapshot
+  snapshot?: Snapshot
   initialFilter?: LogFilter
   askAgent: (request: AgentRequest) => void
 }) {
@@ -25,10 +27,12 @@ export function Logs({ snapshot, initialFilter, askAgent }: {
   const [selected, setSelected] = useState<string[]>([])
   const [copyStatus, setCopyStatus] = useState('')
   const viewport = useRef<HTMLDivElement>(null)
-  const { plan } = snapshot
+  const plan = snapshot?.plan
+  const currentLogs = snapshot?.logs ?? emptyLogs
+  const pastLogs = snapshot?.history ?? emptyLogs
   const search = query.trim().toLowerCase()
   const filtered = useMemo(() => {
-    const logs = history ? [...snapshot.history, ...snapshot.logs] : snapshot.logs
+    const logs = history ? [...pastLogs, ...currentLogs] : currentLogs
     return logs.filter((log) =>
       (!filters.machineId || filters.machineId === log.machineId)
       && (!filters.componentId || filters.componentId === log.componentId)
@@ -37,7 +41,7 @@ export function Logs({ snapshot, initialFilter, askAgent }: {
       && (!filters.source || filters.source === log.source)
       && (!search || formatLogEvidence(log).toLowerCase().includes(search)),
     )
-  }, [filters, history, search, snapshot.history, snapshot.logs])
+  }, [filters, history, search, pastLogs, currentLogs])
   const selectedLogs = filtered.filter((log) => selected.includes(log.id))
 
   useEffect(() => {
@@ -71,11 +75,11 @@ export function Logs({ snapshot, initialFilter, askAgent }: {
           <label className="search-input"><Search size={16} /><input type="search" aria-label="搜索日志" placeholder="搜索日志关键词…" value={query} onChange={(event) => { setQuery(event.target.value); setSelected([]); setCopyStatus('') }} /></label>
           <select aria-label="按机器筛选" value={filters.machineId} onChange={(event) => updateFilter('machineId', event.target.value)}>
             <option value="">全部机器</option>
-            {plan.machines.map((machine) => <option key={machine.id} value={machine.id}>{machine.hostname}</option>)}
+            {plan?.machines.map((machine) => <option key={machine.id} value={machine.id}>{machine.hostname}</option>)}
           </select>
           <select aria-label="按组件筛选" value={filters.componentId} onChange={(event) => updateFilter('componentId', event.target.value)}>
             <option value="">全部组件</option>
-            {plan.components.map((component) => <option key={component.id} value={component.id}>{component.name}</option>)}
+            {plan?.components.map((component) => <option key={component.id} value={component.id}>{component.name}</option>)}
           </select>
           <select aria-label="按级别筛选" value={filters.level} onChange={(event) => updateFilter('level', event.target.value)}>
             <option value="">全部级别</option>
@@ -88,7 +92,7 @@ export function Logs({ snapshot, initialFilter, askAgent }: {
           </select>
         </div>
         {filters.scriptId && <button className="filter-tag" onClick={() => updateFilter('scriptId', '')}>
-          {plan.scripts.find((script) => script.id === filters.scriptId)?.name ?? filters.scriptId}<X size={13} />
+          {plan?.scripts.find((script) => script.id === filters.scriptId)?.name ?? filters.scriptId}<X size={13} />
         </button>}
       </div>
       <div className="log-toolbar">
@@ -117,12 +121,12 @@ export function Logs({ snapshot, initialFilter, askAgent }: {
             <td>{log.time}</td><td><span className="log-level">{log.level ?? '—'}</span></td>
             <td>
               <span className="log-machine"><Match text={log.machineId} query={search} /></span>
-              {log.componentId && <small>{plan.components.find((item) => item.id === log.componentId)?.name ?? log.componentId}</small>}
+              {log.componentId && <small>{plan?.components.find((item) => item.id === log.componentId)?.name ?? log.componentId}</small>}
               <small>{[log.source, log.stream].filter(Boolean).join(' · ')}</small>
             </td>
             <td><pre className="log-output"><Match text={log.message} query={search} /></pre></td>
           </tr>)}</tbody>
-        </table> : <div className="empty"><Search size={22} />{snapshot.logs.length || history ? '没有符合条件的日志' : '暂无部署日志'}</div>}
+        </table> : <div className="empty"><Search size={22} />{currentLogs.length || history ? '没有符合条件的日志' : '暂无部署日志'}</div>}
       </div>
     </section>
   </div>

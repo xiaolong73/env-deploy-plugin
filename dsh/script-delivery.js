@@ -87,6 +87,7 @@ export function registerScriptDeliveryTool(ctx) {
     output: {
       schema: { type: 'object', additionalProperties: true },
       render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }],
+      presentationMeta: (_args, result) => ({ modelDeploymentDelivery: result }),
     },
     timeoutMs: 180_000,
     async execute({ action, target, files, deliveryId }, exec) {
@@ -122,14 +123,18 @@ export function registerScriptDeliveryTool(ctx) {
           agent, callId, signal, toolName,
           reason: `通过 SFTP 上传 ${entry.record.files.map(({ name }) => name).join('、')} 到 ${entry.record.target} 的 SFTP 起始目录下 ${entry.record.directory}，并回读校验。`,
         })
-        if (approval !== 'allowed-once') return { ...entry.record, approval }
+        if (approval !== 'allowed-once') {
+          entry.record = { ...entry.record, approval }
+          return entry.record
+        }
+        const { approval: _previousApproval, ...approvedRecord } = entry.record
         signal?.throwIfAborted()
         try {
-          entry.record = await uploadAndVerify(entry.record, entry.scripts, signal)
+          entry.record = await uploadAndVerify(approvedRecord, entry.scripts, signal)
         } catch (error) {
           const detail = error.code === 'ENOENT' ? 'DSH 运行环境中需要 OpenSSH SFTP 客户端。'
             : error.stderr?.trim().slice(-1500) || error.message
-          entry.record = { ...entry.record, status: 'failed', error: detail }
+          entry.record = { ...approvedRecord, status: 'failed', error: detail }
         }
         return entry.record
       } finally {
