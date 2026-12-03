@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 import { isIPv4 } from 'node:net'
 import { isDeepStrictEqual } from 'node:util'
 import { ascendRoot, validAscendVersion } from './ascend-versions.js'
-import { validateBashScripts } from './bash-syntax.js'
 
 const string = { type: 'string', minLength: 1 }
 const array = (items) => ({ type: 'array', minItems: 1, items })
@@ -124,7 +123,7 @@ export function registerAscendMockTool(ctx) {
   const jobs = new Map()
   return ctx.tools.register({
     name: 'mock_ascend_deployment',
-    description: '为真实 Agent 提供 vLLM Ascend 演练动作。inspect 接收 model 和 machines，每个目标只需 address，返回模拟主机名、IPv4、网卡和 NPU。然后依次调用 save_plan、prepare、deploy、verify。save_plan 对 .sh 文件做本地 Bash 语法检查。prepare 和 deploy 各要求 jobId、confirmed。status 返回当前状态与日志。演练不接受 SSH 凭据，探测与执行结果均为 MOCK。',
+    description: '为真实 Agent 提供 vLLM Ascend 演练动作。inspect 接收 model 和 machines，每个目标只需 address，返回模拟主机名、IPv4、网卡和 NPU。然后依次调用 save_plan、prepare、deploy、verify。prepare 和 deploy 各要求 jobId、confirmed。status 返回当前状态与日志。演练不接受 SSH 凭据，探测与执行结果均为 MOCK。',
     parameters: object({
       action: choice('inspect', 'save_plan', 'prepare', 'deploy', 'verify', 'status'),
       model: string,
@@ -141,7 +140,7 @@ export function registerAscendMockTool(ctx) {
         return { modelDeployment: plan ? { ...job, plan } : job }
       },
     },
-    async execute({ action, model, machines, plan, jobId, confirmed }, { signal } = {}) {
+    execute({ action, model, machines, plan, jobId, confirmed }) {
       if (action === 'inspect') {
         if (!model?.trim() || !machines?.length) throw new Error('inspect 需要模型 ID 和机器清单。')
         const inspected = inspectMachines(machines)
@@ -160,13 +159,6 @@ export function registerAscendMockTool(ctx) {
       if ((action === 'prepare' || action === 'deploy') && confirmed !== true) {
         throw new Error('请在对话中取得当前步骤的明确确认。')
       }
-      if (action === 'save_plan' && !entry.plan) {
-        if (!plan) throw new Error('save_plan 需要完整的部署方案。')
-        validatePlan(plan, job.machines)
-        const shellScripts = plan.scripts.filter(({ name }) => /\.sh$/i.test(name))
-          .map(({ name, preview }) => ({ name, body: preview }))
-        await validateBashScripts(shellScripts, signal)
-      }
       if (action === 'save_plan' && entry.plan && !isDeepStrictEqual(plan, entry.plan)) {
         throw new Error('当前方案已保存。修改方案时请创建新任务并重新确认。')
       }
@@ -175,6 +167,8 @@ export function registerAscendMockTool(ctx) {
 
       switch (action) {
         case 'save_plan':
+          if (!plan) throw new Error('save_plan 需要完整的部署方案。')
+          validatePlan(plan, job.machines)
           entry.plan = plan
           job.evidence.save_plan = { section: plan.section, topology: plan.topology, scripts: plan.scripts.length }
           break

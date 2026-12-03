@@ -10,17 +10,35 @@ window.__ModuleLoader__.load({
       en: { title: 'Model deployment', description: 'View target machines, script delivery, deployment topology, NPU metrics, and logs' },
     }
 
-    function latestDeployment(entries, official = false) {
+    function toolPayload(data, calls, toolName, metaKey) {
+      const meta = data.meta?.[metaKey]
+      if (meta) return meta
+      const { message } = data
+      if (calls.get(message.toolCallId)?.name !== toolName || message.content?.length !== 1
+        || message.content[0].type !== 'text') return
+      try {
+        return JSON.parse(message.content[0].text)
+      } catch {
+        // Ignore incomplete or incompatible tool output.
+      }
+    }
+
+    function latestDeployment(entries, calls, official = false) {
       for (let index = entries.length - 1; index >= 0; index--) {
         const event = entries[index].event
         if (event?.type === 'tool/result' && !event.data.message.isError) {
-          const task = event.data.meta?.modelDeployment
-          if (!official && task?.mode === 'mock' && task.jobId && task.model) {
-            return { seq: event.seq, startedAt: event.time, task }
-          }
-          const selected = event.data.meta?.modelDeploymentSection
-          if (official && selected?.model && selected.version && selected.section) {
-            return { seq: event.seq, startedAt: event.time, model: selected.model, version: selected.version, section: selected.section }
+          if (official) {
+            const lookup = toolPayload(event.data, calls, 'lookup_ascend_deployment', 'modelDeploymentSection')
+            const section = lookup?.section ?? (lookup?.status === 'selected' && lookup.selected?.id)
+            if (section && lookup.model && lookup.version) {
+              return { seq: event.seq, startedAt: event.time, model: lookup.model, version: lookup.version, section }
+            }
+          } else {
+            const task = toolPayload(event.data, calls, 'mock_ascend_deployment', 'modelDeployment')
+            if (task?.mode === 'mock' && task.jobId && task.model && Array.isArray(task.machines)
+              && Array.isArray(task.evidence?.inspect) && task.times) {
+              return { seq: event.seq, startedAt: event.time, task }
+            }
           }
         }
         // Restore the workbench for historical sessions created by the retired demo model.
@@ -34,40 +52,52 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function legacyDelivery(message, entries) {
-      if (message?.content?.length !== 1 || message.content[0].type !== 'text'
-        || !message.content[0].text.startsWith('{"mode":"real","status":')) return
-      // v0.1.18 returned the record as tool output before it carried presentation metadata.
-      const call = entries.find(({ event }) => event?.type === 'tool/call'
-        && event.data.callId === message.toolCallId)
-      if (call?.event.data.name !== 'ascend_script_delivery') return
-      try {
-        return JSON.parse(message.content[0].text)
-      } catch {
-        // Ignore incomplete or incompatible historical output.
+    function restorePlan(job, previous, entries, calls) {
+      if (!job?.task?.evidence.save_plan || job.task.plan) return job
+      const task = job.task
+      let plan = previous?.task?.jobId === task.jobId ? previous.task.plan : undefined
+      for (let index = entries.length - 1; !plan && index >= 0; index--) {
+        const event = entries[index].event
+        if (event?.type !== 'tool/result' || event.data.message.isError || event.seq > job.seq) continue
+        const call = calls.get(event.data.message.toolCallId)
+        if (call?.name !== 'mock_ascend_deployment') continue
+        const result = toolPayload(event.data, calls, 'mock_ascend_deployment', 'modelDeployment')
+        if (result?.jobId !== task.jobId || !result.evidence?.save_plan) continue
+        try {
+          const args = JSON.parse(call.arguments)
+          if (args.action === 'save_plan' && args.jobId === task.jobId) plan = args.plan
+        } catch {
+          // Ignore malformed historical arguments.
+        }
       }
+      return plan ? { ...job, task: { ...task, plan } } : job
     }
 
-    function latestOperations(entries, windowEntries) {
+    function latestOperations(entries, calls) {
       let machines
       let delivery
-      for (let index = entries.length - 1; index >= 0 && (!machines || !delivery); index--) {
+      let scripts
+      for (let index = entries.length - 1; index >= 0 && (!machines || !delivery || !scripts); index--) {
         const event = entries[index].event
         if (event?.type !== 'tool/result' || event.data.message.isError) continue
-        const { meta, message } = event.data
-        const machineList = meta?.modelDeploymentMachines
+        const machineList = !machines && toolPayload(event.data, calls, 'record_ascend_machines', 'modelDeploymentMachines')
         if (!machines && machineList?.source === 'user' && machineList.machines?.length) {
           machines = { seq: event.seq, startedAt: event.time, items: machineList.machines }
         }
+        const preview = !scripts && toolPayload(event.data, calls, 'record_ascend_scripts', 'modelDeploymentScripts')
+        if (Array.isArray(preview?.files) && preview.files.length
+          && preview.files.every((file) => typeof file?.path === 'string' && typeof file.body === 'string')) {
+          scripts = { seq: event.seq, files: preview.files }
+        }
         if (!delivery) {
-          const record = meta?.modelDeploymentDelivery ?? legacyDelivery(message, windowEntries)
+          const record = toolPayload(event.data, calls, 'ascend_script_delivery', 'modelDeploymentDelivery')
           if (record?.mode === 'real' && record.deliveryId && record.target && record.files?.length
             && ['awaiting-transfer', 'verified', 'failed'].includes(record.status)) {
             delivery = { seq: event.seq, startedAt: event.time, record }
           }
         }
       }
-      return { machines, delivery }
+      return { machines, delivery, scripts }
     }
 
     function deliveryProgress(entries, delivery) {
@@ -107,7 +137,7 @@ window.__ModuleLoader__.load({
 
         function Panel({ t, sessionId }) {
           const state = useSyncExternalStore(subscribe, () => sessions.get(sessionId))
-          const { job, official, machines, delivery, progress } = state ?? {}
+          const { job, official, machines, delivery, scripts, progress } = state ?? {}
           const frame = useRef(null)
           useEffect(() => {
             const origin = window.location.origin
@@ -120,6 +150,7 @@ window.__ModuleLoader__.load({
                 demo: job && !job.task ? { key: `${sessionId}/${job.seq}`, model: job.model, startedAt: job.startedAt } : undefined,
                 machines: machines?.items,
                 delivery: delivery?.record,
+                scripts: scripts?.files,
                 progress,
               }, origin)
             }
@@ -130,7 +161,7 @@ window.__ModuleLoader__.load({
             window.addEventListener('message', onReady)
             send()
             return () => window.removeEventListener('message', onReady)
-          }, [sessionId, job, official, machines, delivery, progress])
+          }, [sessionId, job, official, machines, delivery, scripts, progress])
 
           return createElement('iframe', {
             key: sessionId,
@@ -173,22 +204,29 @@ window.__ModuleLoader__.load({
               const { entries, change, hasMore } = events.getSnapshot()
               const replacing = initial || !change || change.kind === 'replace'
               const candidates = replacing ? entries
-                : change.kind === 'append' || change.kind === 'prepend' ? change.entries
-                : change.kind === 'settle-assistant' && change.entry ? [change.entry] : []
+                : change.kind === 'append' ? change.entries
+                : change.kind === 'settle-assistant' && change.entry ? [change.entry] : entries
+              const calls = new Map()
+              for (const { event } of entries) {
+                if (event?.type === 'tool/call') calls.set(event.data.callId, event.data)
+              }
               const previous = sessions.get(sessionId) ?? {}
               function merge(candidate, before) {
                 if (candidate) return replacing || (before?.seq ?? -1) < candidate.seq ? candidate : before
                 // A paginated window can omit the event that created the cached task.
                 if (!replacing || !before || (hasMore && !entries.some(({ event }) => event && event.seq <= before.seq))) return before
               }
-              const operations = latestOperations(change?.kind === 'prepend' ? entries : candidates, entries)
-              const job = merge(change?.kind === 'prepend' && !initial ? undefined : latestDeployment(candidates), previous.job)
-              const official = merge(change?.kind === 'prepend' && !initial ? undefined : latestDeployment(candidates, true), previous.official)
+              const operations = latestOperations(candidates, calls)
+              const latestJob = merge(latestDeployment(candidates, calls), previous.job)
+              const job = restorePlan(latestJob, previous.job, entries, calls)
+              const official = merge(latestDeployment(candidates, calls, true), previous.official)
               const machines = merge(operations.machines, previous.machines)
               const delivery = merge(operations.delivery, previous.delivery)
+              const scripts = merge(operations.scripts, previous.scripts)
               const progress = deliveryProgress(entries, delivery)
-              if (job === previous.job && official === previous.official && machines === previous.machines && delivery === previous.delivery && progress === previous.progress) return
-              if (job || official || machines || delivery) sessions.set(sessionId, { job, official, machines, delivery, progress })
+              if (job === previous.job && official === previous.official && machines === previous.machines
+                && delivery === previous.delivery && scripts === previous.scripts && progress === previous.progress) return
+              if (job || official || machines || delivery || scripts) sessions.set(sessionId, { job, official, machines, delivery, scripts, progress })
               else sessions.delete(sessionId)
               for (const listener of listeners) listener()
             }

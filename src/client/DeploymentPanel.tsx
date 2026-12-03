@@ -30,6 +30,10 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
 }) {
   const scroll = useRef<HTMLDivElement>(null)
   const view = snapshot ?? emptySnapshot
+  const localScripts = operations?.scripts?.map(({ path, body }) => ({
+    id: `local:${path}`, name: path.split('/').at(-1) ?? path, localPath: path, machineIds: [],
+    versions: [{ id: '本地文件', body }],
+  })) ?? []
   useEffect(() => {
     const element = scroll.current
     if (!element) return
@@ -56,7 +60,7 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
         <Fragment key={navigationId}>
           {destination.tab === 'machines' && <Machines operations={operations} snapshot={snapshot} />}
           {destination.tab === 'scripts' && <div className="tab-content">
-            <Scripts plan={view.plan} executions={view.runtime.scriptExecutions} initialScriptId={destination.scriptId} navigate={navigate} />
+            <Scripts plan={view.plan} localScripts={localScripts} executions={view.runtime.scriptExecutions} initialScriptId={destination.scriptId} navigate={navigate} />
             <section className="surface" aria-label="分发文件">
               <header className="card-header"><h3>分发文件</h3></header>
               {operations?.delivery ? <DistributionFiles files={operations.delivery.files} /> : <p className="slot-empty">暂无交付记录</p>}

@@ -97,9 +97,9 @@ test('方案校验连接指向不同目标机器', () => {
   }), machines()), /不同的目标机器/)
 })
 
-test('保存演练方案时拒绝 Bash 语法错误，可修改后重试', async () => {
+test('保存演练方案保留待审阅的脚本原文', () => {
   const tool = registerAscendMockTool({ tools: { register: (definition) => definition } })
-  const { jobId } = await tool.execute({
+  const { jobId } = tool.execute({
     action: 'inspect', model: 'demo', machines: [
       { address: '10.0.0.1', role: 'prefill' },
       { address: '10.0.0.2', role: 'decode' },
@@ -110,10 +110,8 @@ test('保存演练方案时拒绝 Bash 语法错误，可修改后重试', async
     action: 'save_plan', jobId,
     plan: { ...validPlan, scripts: [{ ...validPlan.scripts[0], preview }] },
   })
-  await assert.rejects(save('if true; then\n'), /prepare\.sh 语法检查失败/)
-  const pending = await tool.execute({ action: 'status', jobId })
-  assert.equal(pending.phase, 'inspected')
-  assert.equal(pending.evidence.save_plan, undefined)
-  const saved = await save(validPlan.scripts[0].preview)
+  const draft = 'if true; then\n'
+  const saved = save(draft)
   assert.equal(saved.phase, 'planned')
+  assert.equal(tool.output.presentationMeta({}, saved).modelDeployment.plan.scripts[0].preview, draft)
 })

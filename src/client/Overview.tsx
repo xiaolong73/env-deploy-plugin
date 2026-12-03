@@ -74,7 +74,7 @@ export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, c
           <p>{awaitingApproval ? (skillMode ? '请在当前对话中完成本阶段确认。' : approval.detail) : '当前没有待处理的审批。'}</p>
         </div>
         <div className="review-actions">
-          <button className="secondary-button" disabled={!plan.scripts.length} onClick={() => navigate({ tab: 'scripts' })}>审阅脚本 <ArrowRight size={14} /></button>
+          <button className="secondary-button" disabled={!plan.scripts.length && !operations?.scripts?.length} onClick={() => navigate({ tab: 'scripts' })}>审阅脚本 <ArrowRight size={14} /></button>
           <button className="secondary-button" onClick={() => navigate({ tab: 'overview', section: 'plan-references' })}>参考文档</button>
           <button className="primary-button" disabled={!awaitingApproval || !confirm} onClick={confirm}>确认当前阶段</button>
         </div>

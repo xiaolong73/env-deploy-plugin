@@ -4,7 +4,6 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { validateBashScripts } from './bash-syntax.js'
 
 const run = promisify(execFile)
 const toolName = 'ascend_script_delivery'
@@ -53,7 +52,7 @@ export function registerScriptDeliveryTool(ctx) {
   const deliveries = new Map()
   return ctx.tools.register({
     name: toolName,
-    description: '普通 Linux 服务器的真实脚本交付验收。prepare 本地检查并固定待交付的 Bash 脚本；transfer 经 DSH 确认后通过 SFTP 上传并回读校验；status 查看交付结果。交付范围仅包含文件。',
+    description: '普通 Linux 服务器的真实脚本交付验收。prepare 固定待交付的 Bash 脚本并计算摘要；transfer 经 DSH 确认后通过 SFTP 上传并回读校验；status 查看交付结果。交付范围仅包含文件。',
     parameters: {
       type: 'object', required: ['action'], additionalProperties: false,
       properties: {
@@ -85,7 +84,6 @@ export function registerScriptDeliveryTool(ctx) {
           throw new Error('请提供文件名唯一且内容非空的 .sh 脚本。文件名仅用字母、数字、点、下划线或中划线。')
         }
         const scripts = files.map(({ name, body }) => ({ name, body: body.replace(/\r\n/g, '\n') }))
-        await validateBashScripts(scripts, signal)
         const id = randomUUID()
         const directory = `dsh-script-delivery-${id}`
         const record = {

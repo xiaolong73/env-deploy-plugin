@@ -40,6 +40,7 @@ export function scriptLocationLabel({ runIn, container }: ScriptLocation) {
 export interface Script extends ScriptLocation {
   id: string
   name: string
+  localPath?: string
   componentId?: string
   machineIds: string[]
   versions: { id: string; body: string }[]

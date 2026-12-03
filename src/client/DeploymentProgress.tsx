@@ -45,7 +45,6 @@ function DistributionDetails({ delivery, progress }: {
 
   return <>
     <dl className="detail-grid">
-      <div><dt>Bash 语法检查</dt><dd>{delivery ? '已通过' : '—'}</dd></div>
       <div><dt>DSH 审批</dt><dd>{delivery ? approvalText : '—'}</dd></div>
       <div><dt>SFTP 上传与回读</dt><dd>{delivery ? transferText : '—'}</dd></div>
       <div><dt>SSH 目标</dt><dd className="mono">{target ?? '—'}</dd></div>

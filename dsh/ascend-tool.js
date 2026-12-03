@@ -1,8 +1,6 @@
-import { lookupDeployment } from './ascend-docs.js'
-
 export const lookupToolName = 'lookup_ascend_deployment'
 
-export function registerAscendTool(ctx) {
+export function registerAscendTool(ctx, lookupDeployment) {
   return ctx.tools.register({
     name: lookupToolName,
     description: '查阅用户选定版本的 vLLM Ascend 中文官方文档。返回部署章节、代码与配置，以及镜像和权重候选。',

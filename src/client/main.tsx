@@ -56,10 +56,10 @@ function App({ embedded }: { embedded: boolean }) {
     const receive = (event: MessageEvent) => {
       if (event.origin !== origin || event.source !== window.parent) return
       if (event.data?.type !== 'model-deployment:session') return
-      const { task, official, demo, machines, delivery, progress } = event.data
+      const { task, official, demo, machines, delivery, scripts, progress } = event.data
       setSkillTask(task)
       setOfficial(official)
-      setOperations({ machines, delivery, progress })
+      setOperations({ machines, delivery, scripts, progress })
       setJob((previous) => {
         if (!demo || previous?.key === demo.key) return demo ? previous : undefined
         return jobFromLocation(new URLSearchParams({ job: demo.key, model: demo.model, startedAt: String(demo.startedAt) }))

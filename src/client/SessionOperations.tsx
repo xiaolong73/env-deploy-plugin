@@ -26,6 +26,7 @@ interface ScriptDelivery {
 export interface SessionOperationsData {
   machines?: TargetMachine[]
   delivery?: ScriptDelivery
+  scripts?: { path: string; body: string }[]
   progress?: 'approving' | 'transferring' | 'denied'
 }
 

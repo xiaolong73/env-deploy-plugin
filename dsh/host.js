@@ -1,11 +1,12 @@
 import { readFile, readdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { officialResponse } from './ascend-docs.js'
+import { loadAscendDocs } from './ascend-docs.js'
 import { registerAscendTool } from './ascend-tool.js'
 import { registerAscendMockTool } from './ascend-mock-tool.js'
 import { registerAscendLogTool } from './ascend-log-tool.js'
 import { registerScriptDeliveryTool } from './script-delivery.js'
 import { registerMachineInfoTool } from './machine-info.js'
+import { registerScriptPreviewTool } from './script-preview.js'
 
 const route = '/model-deployment'
 const dist = new URL('../dist/', import.meta.url)
@@ -24,6 +25,7 @@ export const name = 'model-deployment'
 export const inject = ['webServer', 'skills', 'tools']
 
 export async function apply(ctx) {
+  const { lookupDeployment, officialResponse } = await loadAscendDocs()
   const assets = new Map()
   const entryFiles = [
     ['index.html', 'text/html; charset=utf-8'],
@@ -39,7 +41,7 @@ export async function apply(ctx) {
       assets.set(url, { type, body: await readFile(new URL(file, dist)) })
     }))
   } catch (error) {
-    throw new Error('模型部署前端产物加载失败，请先在插件目录运行 npm run build。', { cause: error })
+    throw new Error('模型部署前端产物加载失败。请安装 npm pack 生成的 .tgz。若通过本地链接加载插件，请在源码目录运行 npm run build。', { cause: error })
   }
 
   for (const name of ['vllm-ascend-deployment', 'vllm-ascend-log-diagnosis']) {
@@ -56,10 +58,11 @@ export async function apply(ctx) {
       source: 'runtime',
     }))
   }
-  registerAscendTool(ctx)
+  registerAscendTool(ctx, lookupDeployment)
   ctx.effect(() => registerAscendMockTool(ctx))
   ctx.effect(() => registerAscendLogTool(ctx))
   ctx.effect(() => registerMachineInfoTool(ctx))
+  ctx.effect(() => registerScriptPreviewTool(ctx))
   ctx.inject(['approval'], (deliveryCtx) => {
     deliveryCtx.effect(() => registerScriptDeliveryTool(deliveryCtx))
   })

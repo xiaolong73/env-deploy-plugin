@@ -2,6 +2,8 @@
 
 在 DeepSeek Harness 的会话右侧打开部署工作台，可以切换「总览」「机器」「脚本」「监控」和「日志」。可通过「视图」下拉框主动选择「2P1D · 验证中」或「单实例 · 待确认」演示数据。工作台支持审阅方案、体验演示确认和日志分析，并复制证据到 DSH 对话中。
 
+Agent 将脚本和配置保存到工作区后，可通过 `record_ascend_scripts` 同步文件路径和正文，在右侧「脚本」页审阅。
+
 总览从上到下固定显示任务摘要、五阶段进度、拓扑、官方部署方案、确认与预检、异常与资源，以及参数、参考文档、历史事件和验证结果。真实脚本交付记录在进度卡内单独展开。运行事件只更新这些区域的数据，空项显示待采集或暂无记录；页签、筛选和展开状态由用户控制。顶部可以在「部署工作台」和「测试工作台」之间切换。测试工作台包含精度测试、性能测试和硬件测试，当前提供结果展示界面。
 
 页面顺序、固定字段和数据更新规则见[右侧工作台结构](docs/workbench-layout.md)。
@@ -50,30 +52,34 @@ Agent 会查询官方文档并生成部署方案和脚本。右侧「模型部�
 
 ## 普通 Linux 服务器的脚本交付验收
 
-在已有 SSH 密钥或 SSH agent 配置、主机密钥已受信任的环境中，选择支持工具调用的 DSH 模型，发送「使用 vllm-ascend-deployment Skill 给 SSH 目标 `my-linux-test` 做脚本交付验收」。目标需支持 SFTP 并允许新建交付目录。Agent 会先展示脚本和本地语法检查结果。通过 DSH 确认后，工具真实上传并回读校验，返回目录和 SHA-256。这一步仅验证文件交付。
+在已有 SSH 密钥或 SSH agent 配置、主机密钥已受信任的环境中，选择支持工具调用的 DSH 模型，发送「使用 vllm-ascend-deployment Skill 给 SSH 目标 `my-linux-test` 做脚本交付验收」。目标需支持 SFTP 并允许新建交付目录。Agent 会先展示脚本、交付目录和 SHA-256。通过 DSH 确认后，工具真实上传并回读校验，返回目录和 SHA-256。这一步仅验证文件交付。
 
-右侧「部署进度」会同步语法检查、DSH 审批、SFTP 上传与回读结果。在「真实脚本交付」中可以核对 SSH 目标、远端目录、文件大小和 SHA-256。仅做脚本分发验收时，服务启动与推理验证显示为「未执行」。
+右侧「部署进度」会同步 DSH 审批、SFTP 上传与回读结果。在「真实脚本交付」中可以核对 SSH 目标、远端目录、文件大小和 SHA-256。仅做脚本分发验收时，服务启动与推理验证显示为「未执行」。
 
 也可发送「使用 vllm-ascend-deployment Skill 登记机器 `my-linux-test`，地址 `192.0.2.10`，SSH 用户 `ops`，SSH 端口 `2222`」，再到右侧「机器」页签查看。只填已知字段即可，密码和私钥不属于机器清单。
 
 ## 构建与安装
 
-在项目目录执行以下命令，生成 `dsh-plugin-model-deployment-0.1.22.tgz`。安装包包含前端、Skill 和已编译的官方文档解析模块，可离线安装。
+通过 Git 分发时，先克隆仓库或下载源码，然后在源码目录使用 Node.js 22.17 或更高版本执行以下命令。Git 源码不含构建目录 `dist/`。`npm pack` 会先构建，再生成 `dsh-plugin-model-deployment-0.1.23.tgz`。
 
 ```sh
 npm ci
 npm pack
 ```
 
+把生成的 `.tgz` 发给安装者即可。安装包包含前端、Skill 和官方文档解析模块，DSH 可离线安装。若已从 Git 地址或未构建的源码目录添加插件，并遇到 `ERR_MODULE_NOT_FOUND` 和 `ascend-docs.js`，请用下面的 `.tgz` 安装命令替换原安装。
+
 ### DSH Desktop
 
 先用 ⌘Q 退出 DSH Desktop，再将安装包添加到 Desktop profile。macOS 可在项目目录运行：
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.22.tgz --offline
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.23.tgz --offline
 ```
 
 重启 DSH Desktop，展开右侧栏，从「开始」页打开「模型部署」。工作台顶部会显示已加载的插件版本。在 DSH 对话中发起部署后，可在右侧跟踪进度。若 profile 通过链接加载本地工作区，执行 `npm run build` 后完整退出并重开 DSH Desktop 即可。仅关闭窗口或刷新页面会保留原来的插件进程。
+
+若插件管理页显示「包元信息错误」及 `ENOENT … scandir`，查看报错最后的完整目录。路径指向插件的 `locale/` 时，确认当前 profile 安装的是完整的 `.tgz`，并核对重启后显示的版本。仍有错误时，保留完整路径、DSH 版本和实际安装命令，便于区分安装目录与源码链接。
 
 ### DSH Web
 
@@ -81,7 +87,7 @@ npm pack
 
 ```sh
 dsh --profile model-deployment-demo --from-default-profile web --dump-config
-dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.22.tgz --offline
+dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.23.tgz --offline
 dsh --profile model-deployment-demo
 ```
 
