@@ -21,10 +21,10 @@ function run(command, args, options = {}) {
   if (result.status !== 0) process.exit(result.status ?? 1)
 }
 
-if (!existsSync(archive)) run('npm', ['pack'])
+run('npm', ['pack'])
 run(cli, ['--profile', profile, '--from-default-profile', 'web', '--dump-config'], { stdio: ['inherit', 'ignore', 'inherit'] })
 run(cli, ['plugin', '--profile', profile, 'add', archive, '--offline'])
 console.log(`模型部署插件 v${version}`)
-console.log('查询官方方案：帮我部署 DeepSeek-V4.1-Flash 模型')
+console.log('在 DSH 中选择支持工具调用的模型，即可查询官方部署方案。')
 console.log('模拟部署流程：帮我模拟部署 DeepSeek-V4.1-Flash 模型')
-run(cli, ['--profile', profile, '--patch', join(root, 'dsh/demo-profile.yml'), ...process.argv.slice(2)], { cwd: workspace })
+run(cli, ['--profile', profile, ...process.argv.slice(2)], { cwd: workspace })

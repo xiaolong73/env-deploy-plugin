@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { validateBashScripts } from './bash-syntax.js'
 
 const run = promisify(execFile)
 const toolName = 'ascend_script_delivery'
@@ -18,23 +19,6 @@ async function withTempDirectory(use) {
   } finally {
     await rm(cwd, { recursive: true, force: true })
   }
-}
-
-async function validateScripts(files, signal) {
-  await withTempDirectory(async (cwd) => {
-    for (const { name, body } of files) {
-      await writeFile(join(cwd, name), body, { mode: 0o600 })
-      try {
-        await run('bash', ['--noprofile', '--norc', '-n', name], {
-          cwd, signal, timeout: 10_000, env: { ...process.env, BASH_ENV: '' },
-        })
-      } catch (error) {
-        signal?.throwIfAborted()
-        if (error.code === 'ENOENT') throw new Error('DSH 运行环境中需要 Bash 做语法检查。')
-        throw new Error(`脚本 ${name} 语法检查失败。${error.stderr?.trim().slice(0, 1000) ?? ''}`)
-      }
-    }
-  })
 }
 
 function remotePath(stdout, directory) {
@@ -101,7 +85,7 @@ export function registerScriptDeliveryTool(ctx) {
           throw new Error('请提供文件名唯一且内容非空的 .sh 脚本。文件名仅用字母、数字、点、下划线或中划线。')
         }
         const scripts = files.map(({ name, body }) => ({ name, body: body.replace(/\r\n/g, '\n') }))
-        await validateScripts(scripts, signal)
+        await validateBashScripts(scripts, signal)
         const id = randomUUID()
         const directory = `dsh-script-delivery-${id}`
         const record = {

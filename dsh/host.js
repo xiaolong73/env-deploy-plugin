@@ -1,6 +1,5 @@
 import { readFile, readdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { registerDemoProvider } from './demo-provider.js'
 import { officialResponse } from './ascend-docs.js'
 import { registerAscendTool } from './ascend-tool.js'
 import { registerAscendMockTool } from './ascend-mock-tool.js'
@@ -22,7 +21,7 @@ const headers = {
 }
 
 export const name = 'model-deployment'
-export const inject = ['webServer', 'llm', 'skills', 'tools']
+export const inject = ['webServer', 'skills', 'tools']
 
 export async function apply(ctx) {
   const assets = new Map()
@@ -64,7 +63,6 @@ export async function apply(ctx) {
   ctx.inject(['approval'], (deliveryCtx) => {
     deliveryCtx.effect(() => registerScriptDeliveryTool(deliveryCtx))
   })
-  ctx.effect(() => registerDemoProvider(ctx))
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/official`, auth: 'required', resource: officialResponse }))
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',

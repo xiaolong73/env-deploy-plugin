@@ -12,53 +12,58 @@ function distributionStatus(delivery: NonNullable<SessionOperationsData['deliver
   return { status: 'pending', detail: '待分发' } as const
 }
 
-function recordedPhases(operations: SessionOperationsData): Phase[] {
-  const { delivery, progress } = operations
-  return [
-    { id: 'targets', name: '目标机器', status: 'success', detail: operations.machines?.length ? '已登记' : '已指定' },
-    { id: 'plan', name: '方案确认', status: 'pending', detail: '暂无确认记录' },
-    { id: 'resources', name: '资源准备', status: 'pending', detail: '暂无准备记录' },
-    { id: 'scripts', name: '脚本生成与检查', status: delivery ? 'success' : 'pending', detail: delivery ? 'Bash 语法通过' : '待生成' },
-    { id: 'distribution', name: '脚本分发', ...(delivery ? distributionStatus(delivery, progress) : { status: 'pending', detail: '待分发' }) },
-    { id: 'start', name: '服务启动', status: 'pending', detail: '未执行' },
-    { id: 'verify', name: '推理验证', status: 'pending', detail: '未执行' },
-  ]
+// Keep the same rows for an empty session, a rehearsal and a real file delivery.
+const stages = [
+  { id: 'inspect', name: '目标机器与环境', taskIds: ['inspect', 'environment'] },
+  { id: 'plan', name: '部署方案', taskIds: ['save_plan', 'plan'] },
+  { id: 'prepare', name: '资源准备', taskIds: ['prepare', 'resources'] },
+  { id: 'deploy', name: '分发与启动', taskIds: ['deploy', 'execute'] },
+  { id: 'verify', name: '推理验证', taskIds: ['verify'] },
+]
+
+function displayPhases(phases: Phase[], operations: SessionOperationsData): Phase[] {
+  return stages.map(({ id, name, taskIds }) => {
+    const task = phases.find((phase) => taskIds.includes(phase.id))
+    if (task) return { ...task, id, name }
+    const targetKnown = operations.machines?.length || operations.delivery
+    const detail = id === 'inspect' && targetKnown ? '已指定目标，待探测' : '暂无记录'
+    return { id, name, status: 'pending', detail }
+  })
 }
 
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium', hour12: false })
 
-function DistributionDetails({ delivery, progress, rehearsal }: {
-  delivery: NonNullable<SessionOperationsData['delivery']>
+function DistributionDetails({ delivery, progress }: {
+  delivery?: SessionOperationsData['delivery']
   progress: SessionOperationsData['progress']
-  rehearsal: boolean
 }) {
-  const { status, destination, target, files, verifiedAt, deliveryId, error } = delivery
-  const distribution = distributionStatus(delivery, progress)
+  const { status, destination, target, files = [], verifiedAt, deliveryId, error } = delivery ?? {}
+  const distribution = delivery && distributionStatus(delivery, progress)
   const approved = status === 'verified' || status === 'failed' || progress === 'transferring'
-  const approvalText = approved ? '已批准' : distribution.status === 'cancelled' ? '未批准' : progress === 'approving' ? '等待审批' : '待发起'
+  const approvalText = approved ? '已批准' : distribution?.status === 'cancelled' ? '未批准' : progress === 'approving' ? '等待审批' : '待发起'
   const transferText = status === 'verified' ? 'SHA-256 一致' : status === 'failed' ? '失败' : approved ? '进行中' : '待上传'
 
-  return <details className="deployment-stage-detail" open>
-    <summary><strong>{rehearsal ? '本会话真实脚本分发' : '脚本分发详情'}</strong>
-      {rehearsal && <span role="status"><Badge status={distribution.status}>{distribution.detail}</Badge></span>}
-    </summary>
+  return <>
     <dl className="detail-grid">
-      <div><dt>DSH 审批</dt><dd>{approvalText}</dd></div>
-      <div><dt>SFTP 上传与回读</dt><dd>{transferText}</dd></div>
-      <div><dt>SSH 目标</dt><dd className="mono">{target}</dd></div>
-      <div><dt>{status === 'verified' ? '远端目录' : '计划交付目录'}</dt><dd className="mono">{destination}</dd></div>
-      <div><dt>交付 ID</dt><dd className="mono">{deliveryId}</dd></div>
-      {verifiedAt && <div><dt>校验时间</dt><dd><time dateTime={verifiedAt}>{timeFormat.format(new Date(verifiedAt))}</time></dd></div>}
+      <div><dt>Bash 语法检查</dt><dd>{delivery ? '已通过' : '—'}</dd></div>
+      <div><dt>DSH 审批</dt><dd>{delivery ? approvalText : '—'}</dd></div>
+      <div><dt>SFTP 上传与回读</dt><dd>{delivery ? transferText : '—'}</dd></div>
+      <div><dt>SSH 目标</dt><dd className="mono">{target ?? '—'}</dd></div>
+      <div><dt>交付目录</dt><dd className="mono">{destination ?? '—'}</dd></div>
+      <div><dt>交付 ID</dt><dd className="mono">{deliveryId ?? '—'}</dd></div>
+      <div><dt>校验时间</dt><dd>{verifiedAt ? <time dateTime={verifiedAt}>{timeFormat.format(new Date(verifiedAt))}</time> : '—'}</dd></div>
     </dl>
     {progress === 'approving' && <p className="delivery-note">请在当前对话的 DSH 审批卡片上确认。</p>}
     {error && <p className="delivery-error">{error}</p>}
     <DistributionFiles files={files} />
-  </details>
+  </>
 }
 
-export function DeploymentProgress({ phases, operations }: { phases?: Phase[]; operations?: SessionOperationsData }) {
-  const steps = phases ?? (operations && (operations.machines?.length || operations.delivery) ? recordedPhases(operations) : undefined)
-  if (!steps) return null
+export function DeploymentProgress({ phases = [], operations = {} }: {
+  phases?: Phase[]; operations?: SessionOperationsData
+}) {
+  const steps = displayPhases(phases, operations)
+  const deliveryState = operations.delivery && distributionStatus(operations.delivery, operations.progress)
   const completed = steps.filter(({ status }) => status === 'success').length
 
   return <section className="surface progress-card" aria-labelledby="progress-title">
@@ -72,14 +77,18 @@ export function DeploymentProgress({ phases, operations }: { phases?: Phase[]; o
         {steps.map(({ id, name, status, detail }) => <li key={id} className={`phase phase-${status}`}>
           <StatusIcon status={status} />
           <span>{name}
-            <small role={id === 'distribution' ? 'status' : undefined}>
-              {!phases || status === 'success' ? detail ?? statusText[status] : statusText[status]}
+            <small title={detail ?? statusText[status]}>
+              {detail ?? statusText[status]}
             </small>
-            {phases && (status === 'running' || status === 'approval') && detail && <small>{detail}</small>}
           </span>
         </li>)}
       </ol>
-      {operations?.delivery && <DistributionDetails delivery={operations.delivery} progress={operations.progress} rehearsal={Boolean(phases)} />}
+      <details className="deployment-stage-detail">
+        <summary><strong>真实脚本交付</strong>
+          <Badge status={deliveryState?.status ?? 'pending'}>{deliveryState?.detail ?? '暂无记录'}</Badge>
+        </summary>
+        <DistributionDetails delivery={operations.delivery} progress={operations.progress} />
+      </details>
     </div>
   </section>
 }

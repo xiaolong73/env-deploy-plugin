@@ -12,16 +12,6 @@ export function deploymentReply(model) {
 }
 
 /** @param {string} text */
-export function deploymentTopology(text) {
-  return text.match(/\b\d+\s*p\s*\d+\s*d\b/i)?.[0].replace(/\s+/g, '').toUpperCase()
-}
-
-/** @param {string} text */
 export function simulationRequested(text) {
   return /(?:模拟|演示)(?:一下)?\s*部署|\bmock\s+deploy\b/i.test(text)
-}
-
-/** @param {string} model @param {{ title: string, url: string }} option */
-export function officialReply(model, option) {
-  return `已选定「${model}」的官方部署方案。\n\n[${option.title}](${option.url})\n\n请在右侧「模型部署」填写目标机器的 IPv4、角色、NPU 和网卡，再分别确认容器镜像与模型权重。`
 }

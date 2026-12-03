@@ -15,8 +15,7 @@ import { deploymentModel, deploymentReply, simulationRequested } from '../../dsh
 import { kvTimeoutCase } from '../../dsh/demo-log-evidence.js'
 import { approveJob, jobFinished, jobFromLocation, workflowSnapshot, type DemoJob } from './workflow'
 import { skillSnapshot, type SkillTask } from './skill-workflow'
-import { DeploymentProgress } from './DeploymentProgress'
-import { TargetMachines, type SessionOperationsData } from './SessionOperations'
+import type { SessionOperationsData } from './SessionOperations'
 import './styles.css'
 
 const locationParams = new URLSearchParams(window.location.search)
@@ -25,13 +24,12 @@ const initialOfficialModel = locationParams.get('model')
 const initialVersion = locationParams.get('version') ?? officialVersions[0]
 
 function App({ embedded }: { embedded: boolean }) {
-  const skillMode = embedded && locationParams.get('skill') === '1'
   const [skillTask, setSkillTask] = useState<SkillTask>()
   const [operations, setOperations] = useState<SessionOperationsData>()
   const [job, setJob] = useState<DemoJob | undefined>(() => jobFromLocation(new URLSearchParams(window.location.search)))
-  const official = embedded && initialSection && initialOfficialModel
-    ? { model: initialOfficialModel, version: initialVersion, section: initialSection } : undefined
-  const [scenario, setScenario] = useState<Scenario | 'idle' | 'workflow' | 'official'>(official ? 'official' : job ? 'workflow' : 'idle')
+  const [official, setOfficial] = useState(() => embedded && initialSection && initialOfficialModel
+    ? { model: initialOfficialModel, version: initialVersion, section: initialSection } : undefined)
+  const [scenario, setScenario] = useState<Scenario | 'idle' | 'workflow'>(!embedded && job ? 'workflow' : 'idle')
   const [now, setNow] = useState(Date.now)
   const [preview, setPreview] = useState<Snapshot>()
   const [messages, setMessages] = useState<Message[]>([])
@@ -43,10 +41,12 @@ function App({ embedded }: { embedded: boolean }) {
   const [copyStatus, setCopyStatus] = useState('')
   const approval = useRef<HTMLDialogElement>(null)
   const analysisDialog = useRef<HTMLDialogElement>(null)
-  const activeJob = scenario === 'workflow' ? job : undefined
+  const sessionView = embedded && scenario === 'idle'
+  const skillMode = sessionView && Boolean(skillTask)
+  const activeJob = scenario === 'workflow' || (sessionView && !skillMode) ? job : undefined
   const example = scenario === 'running' || scenario === 'planned' ? scenarios[scenario].snapshot : undefined
   const currentSkillSnapshot = useMemo(() => skillTask && skillSnapshot(skillTask), [skillTask])
-  const snapshot = currentSkillSnapshot ?? (activeJob ? workflowSnapshot(activeJob, now) : example && (preview ?? example))
+  const snapshot = skillMode ? currentSkillSnapshot : (activeJob ? workflowSnapshot(activeJob, now) : example && (preview ?? example))
   const approvalStep = snapshot?.runtime.approval
   const executionReview = approvalStep === 'execute'
 
@@ -55,16 +55,25 @@ function App({ embedded }: { embedded: boolean }) {
     const origin = window.location.origin
     const receive = (event: MessageEvent) => {
       if (event.origin !== origin || event.source !== window.parent) return
-      if (event.data?.type === 'model-deployment:task' && skillMode) setSkillTask(event.data.task)
-      if (event.data?.type === 'model-deployment:operations') setOperations(event.data)
+      if (event.data?.type !== 'model-deployment:session') return
+      const { task, official, demo, machines, delivery, progress } = event.data
+      setSkillTask(task)
+      setOfficial(official)
+      setOperations({ machines, delivery, progress })
+      setJob((previous) => {
+        if (!demo || previous?.key === demo.key) return demo ? previous : undefined
+        return jobFromLocation(new URLSearchParams({ job: demo.key, model: demo.model, startedAt: String(demo.startedAt) }))
+      })
     }
     window.addEventListener('message', receive)
     window.parent.postMessage({ type: 'model-deployment:ready' }, origin)
     return () => window.removeEventListener('message', receive)
-  }, [embedded, skillMode])
+  }, [embedded])
 
   useEffect(() => {
-    if (!activeJob || jobFinished(activeJob, Date.now())) return
+    if (!activeJob) return
+    setNow(Date.now())
+    if (jobFinished(activeJob, Date.now())) return
     const timer = window.setInterval(() => {
       const tick = Date.now()
       setNow(tick)
@@ -157,11 +166,10 @@ function App({ embedded }: { embedded: boolean }) {
       setMessages([])
       navigate({ tab: 'overview' })
     }}>
-      <option value="idle">等待部署任务</option>
-      {official && <option value="official">官方部署方案</option>}
+      <option value="idle">{embedded ? '当前会话' : '等待部署任务'}</option>
       <optgroup label="演示数据">
         {Object.entries(scenarios).map(([id, item]) => <option key={id} value={id}>{item.title}</option>)}
-        {job && <option value="workflow">端到端演示</option>}
+        {!embedded && <option value="workflow" disabled={!job}>端到端演示</option>}
       </optgroup>
     </select>
   </label>
@@ -180,16 +188,9 @@ function App({ embedded }: { embedded: boolean }) {
     }
   }
   const npuCount = [...assignedNpus.values()].reduce((count, devices) => count + devices.size, 0)
-  const sessionOperations = operations && (operations.machines?.length || operations.delivery) ? <div className="tab-content">
-    <TargetMachines {...operations} />
-    <DeploymentProgress operations={operations} />
-  </div> : undefined
-  const selectedPlan = scenario === 'official' && official ? <OfficialPlan {...official} sessionOperations={sessionOperations} /> : undefined
-  const overview = skillMode && !skillTask ? <div className="empty" role="status">正在同步当前会话的部署任务…</div>
-    : !snapshot ? sessionOperations ?? <div className="surface empty deployment-empty">
-      <Workflow size={22} aria-hidden="true" /><strong>暂无部署任务</strong>
-      <p>{embedded ? '在当前对话中发起部署。' : '在对话框中发起模拟部署。'}</p>
-    </div> : undefined
+  const selectedPlan = sessionView && official
+    ? <OfficialPlan key={JSON.stringify([official.model, official.version, official.section])} {...official} />
+    : undefined
 
   return <div className={`app ${embedded ? 'app-embedded' : agentOpen ? 'with-agent' : 'without-agent'}`}>
     {!embedded && <header className="app-bar">
@@ -218,13 +219,13 @@ function App({ embedded }: { embedded: boolean }) {
               <button type="button" id="testing-workbench-link" aria-controls="testing-workbench-view" aria-pressed={workbench === 'testing'}
                 onClick={() => setWorkbench('testing')}><FlaskConical size={15} aria-hidden="true" />测试工作台</button>
             </nav>
-            {workbench === 'deployment' && (skillMode ? <span className="version-chip" title={`模型部署插件 v${pluginVersion}`}>Skill 演练 · Mock</span> : embedded && headerActions)}
+            {embedded && headerActions}
           </div>
         </div>
         <div className="workbench-view" id="deployment-workbench-view" hidden={workbench !== 'deployment'}>
-          <DeploymentPanel snapshot={snapshot} selectedPlan={selectedPlan} overview={overview} destination={navigation.destination} navigationId={navigation.id} navigate={navigate}
+          <DeploymentPanel snapshot={snapshot} selectedPlan={selectedPlan} destination={navigation.destination} navigationId={navigation.id} navigate={navigate}
             askAgent={askAgent} confirm={!skillMode && (embedded || activeJob) ? openApproval : undefined}
-            demoLabel={example ? '演示数据' : activeJob ? '模拟部署任务' : undefined} operations={operations} />
+            source={skillMode ? 'Skill 演练 · Mock' : example || activeJob ? '演示数据' : '当前会话'} operations={sessionView ? operations : undefined} />
         </div>
         <div className="workbench-view" id="testing-workbench-view" hidden={workbench !== 'testing'}>
           <TestingPanel />

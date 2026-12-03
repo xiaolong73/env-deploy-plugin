@@ -54,7 +54,10 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
     && selected.length > 0 && fields.every((field) => validEnvironmentValue(field, values[field.key] ?? ''))
   const prepared = step === 'review' ? selected.map((snippet) => ({ ...snippet, text: prepareSnippet(snippet, values) })) : []
 
+  const previousStep = useRef(step)
   useEffect(() => {
+    if (previousStep.current === step) return
+    previousStep.current = step
     heading.current?.focus()
   }, [step])
 

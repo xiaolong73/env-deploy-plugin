@@ -257,13 +257,16 @@ select { min-height: 32px; max-width: 100%; padding: 0 9px; border: 1px solid va
 .meter span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 .meter-green span { background: var(--green); }
 .meter-amber span { background: var(--amber); }
-.phase-list { display: flex; flex-wrap: wrap; gap: 9px 14px; margin-top: 11px; padding: 0; list-style: none; }
-.phase { display: flex; flex: 1 1 104px; align-items: flex-start; gap: 6px; min-height: 32px; padding-block: 2px; font-size: 12px; color: var(--soft); }
+.phase-list { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 9px 14px; margin-top: 11px; padding: 0; list-style: none; }
+.phase { display: flex; align-items: flex-start; gap: 6px; min-height: 42px; padding-block: 2px; font-size: 12px; color: var(--soft); }
 .phase > span:nth-child(2) { min-width: 0; }
-.phase small { display: block; margin-top: 2px; color: var(--quiet); font-size: 10px; }
+.phase small { display: block; margin-top: 2px; overflow: hidden; color: var(--quiet); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .phase-running small { color: var(--blue); }
 .phase-approval small { color: var(--amber); }
 .phase-pending { color: var(--quiet); }
+@media (max-width: 570px) {
+  .phase-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .status-icon { display: grid; flex: none; place-items: center; width: 21px; height: 21px; color: var(--tone); background: var(--tone-bg); border: 1px solid var(--tone-line); border-radius: 50%; }
 .status-icon.tone-running svg { animation: phase-spin 2.7s linear infinite; }
 @keyframes phase-spin { to { rotate: 360deg; } }
@@ -547,3 +550,5 @@ mark { padding: 0 1px; border-radius: 2px; background: #ffe8a8; color: #533309; 
 @media (max-width: 599px) {
   .app-bar .workbench-actions { display: none; }
 }
+
+.slot-empty { margin: 0; padding: 12px 16px; color: var(--muted); font-size: 13px; }

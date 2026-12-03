@@ -2,7 +2,7 @@
   "name": "dsh-plugin-model-deployment",
   "description": "DeepSeek Harness workbench for vLLM Ascend documentation and deployment scenarios",
   "private": true,
-  "version": "0.1.21",
+  "version": "0.1.22",
   "type": "module",
   "main": "./dsh/host.js",
   "exports": {
@@ -15,6 +15,7 @@
     "cordis.patch.yml",
     "dsh",
     "dist",
+    "docs",
     "locale",
     "skills"
   ],
@@ -34,6 +35,8 @@
   },
   "scripts": {
     "dev": "vite --host 127.0.0.1",
+    "test": "node --test test/contract.test.js test/task-store.test.js test/task-service.test.js test/ascend-mock-validation.test.js",
+    "check": "tsc --noEmit && npm test",
     "demo:dsh": "node scripts/launch-demo.mjs",
     "build": "tsc --noEmit && vite build --base ./ && npm run build:host",
     "build:host": "node scripts/build-host.mjs",

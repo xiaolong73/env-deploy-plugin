@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, ArrowUpRight, Clipboard, FileCode2 } from 'lucide-react'
 import { DeploymentPreparation } from './DeploymentPreparation'
 import type { DeploymentSnippet } from './deployment-preparation'
@@ -92,8 +92,8 @@ function deploymentSnippets(sections: Section[]): DeploymentSnippet[] {
   })
 }
 
-export function OfficialPlan({ model, section, version, sessionOperations }: {
-  model: string; section: string; version: string; sessionOperations?: ReactNode
+export function OfficialPlan({ model, section, version }: {
+  model: string; section: string; version: string
 }) {
   const [result, setResult] = useState<PlanResult>()
   const [error, setError] = useState('')
@@ -114,7 +114,6 @@ export function OfficialPlan({ model, section, version, sessionOperations }: {
   const hardwareNotes = result?.status === 'selected' ? result.setup.filter(({ title }) => /硬件|前提条件|prerequisites/i.test(title)) : []
   return <section className="official-plan" aria-labelledby="official-title">
     <header className="tab-page-heading"><h2 id="official-title">官方部署方案</h2></header>
-    {sessionOperations}
     {error ? <article className="surface official-summary" role="alert"><p>{error}</p>
       <button type="button" className="secondary-button" onClick={() => { setError(''); setAttempt(attempt + 1) }}>重新读取</button>
     </article> : !result ? <p role="status">正在读取「{model}」的官方方案…</p>

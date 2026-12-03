@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { isIPv4 } from 'node:net'
 import { isDeepStrictEqual } from 'node:util'
 import { ascendRoot, validAscendVersion } from './ascend-versions.js'
+import { validateBashScripts } from './bash-syntax.js'
 
 const string = { type: 'string', minLength: 1 }
 const array = (items) => ({ type: 'array', minItems: 1, items })
@@ -39,14 +40,14 @@ const planSchema = object({
     runIn: { ...choice('host', 'container'), description: '在 hosts 指定的机器上运行脚本的位置。host 是目标宿主机，container 是目标机器上的 Docker 容器。' },
     container: { ...string, pattern: containerName.source, description: 'runIn 为 container 时必填，填写该脚本在每台目标机器上使用的 Docker 容器名称。' },
     source: string,
-    preview: { ...string, description: '从所选章节改写并绑定目标参数的脚本或配置预览。' },
+    preview: { ...string, description: '从所选章节改写并绑定目标参数的脚本或配置原文。Bash 脚本使用 .sh 后缀。' },
   }, ['name', 'hosts', 'runIn', 'source', 'preview'])),
 }, ['docsVersion', 'section', 'topology', 'image', 'weights', 'scripts'])
 
 const previousPhase = { save_plan: 'inspected', prepare: 'planned', deploy: 'prepared', verify: 'deployed' }
 const nextPhase = { save_plan: 'planned', prepare: 'prepared', deploy: 'deployed', verify: 'verified' }
 
-function inspectMachines(targets) {
+export function inspectMachines(targets) {
   const addresses = targets.map(({ address }) => address.trim())
   if (addresses.some((address) => !isIPv4(address) && (!hostName.test(address) || /^\d+(?:\.\d+){3}$/.test(address)))) {
     throw new Error('请为每台机器填写有效的 IPv4、主机名或 SSH 别名。')
@@ -79,7 +80,7 @@ function inspectMachines(targets) {
   return machines
 }
 
-function validatePlan(plan, machines) {
+export function validatePlan(plan, machines) {
   const hosts = new Set(machines.map(({ hostname }) => hostname))
   const docsPrefix = `${ascendRoot}${plan.docsVersion}/`
   if (!validAscendVersion(plan.docsVersion) || !plan.section.startsWith(docsPrefix) || !plan.section.includes('#')) {
@@ -123,7 +124,7 @@ export function registerAscendMockTool(ctx) {
   const jobs = new Map()
   return ctx.tools.register({
     name: 'mock_ascend_deployment',
-    description: '为真实 Agent 提供 vLLM Ascend 演练动作。inspect 接收 model 和 machines，每个目标只需 address，返回模拟主机名、IPv4、网卡和 NPU。然后依次调用 save_plan、prepare、deploy、verify。prepare 和 deploy 各要求 jobId、confirmed。status 返回当前状态与日志。演练不接受 SSH 凭据，探测与执行结果均为 MOCK。',
+    description: '为真实 Agent 提供 vLLM Ascend 演练动作。inspect 接收 model 和 machines，每个目标只需 address，返回模拟主机名、IPv4、网卡和 NPU。然后依次调用 save_plan、prepare、deploy、verify。save_plan 对 .sh 文件做本地 Bash 语法检查。prepare 和 deploy 各要求 jobId、confirmed。status 返回当前状态与日志。演练不接受 SSH 凭据，探测与执行结果均为 MOCK。',
     parameters: object({
       action: choice('inspect', 'save_plan', 'prepare', 'deploy', 'verify', 'status'),
       model: string,
@@ -140,7 +141,7 @@ export function registerAscendMockTool(ctx) {
         return { modelDeployment: plan ? { ...job, plan } : job }
       },
     },
-    execute({ action, model, machines, plan, jobId, confirmed }) {
+    async execute({ action, model, machines, plan, jobId, confirmed }, { signal } = {}) {
       if (action === 'inspect') {
         if (!model?.trim() || !machines?.length) throw new Error('inspect 需要模型 ID 和机器清单。')
         const inspected = inspectMachines(machines)
@@ -159,6 +160,13 @@ export function registerAscendMockTool(ctx) {
       if ((action === 'prepare' || action === 'deploy') && confirmed !== true) {
         throw new Error('请在对话中取得当前步骤的明确确认。')
       }
+      if (action === 'save_plan' && !entry.plan) {
+        if (!plan) throw new Error('save_plan 需要完整的部署方案。')
+        validatePlan(plan, job.machines)
+        const shellScripts = plan.scripts.filter(({ name }) => /\.sh$/i.test(name))
+          .map(({ name, preview }) => ({ name, body: preview }))
+        await validateBashScripts(shellScripts, signal)
+      }
       if (action === 'save_plan' && entry.plan && !isDeepStrictEqual(plan, entry.plan)) {
         throw new Error('当前方案已保存。修改方案时请创建新任务并重新确认。')
       }
@@ -167,8 +175,6 @@ export function registerAscendMockTool(ctx) {
 
       switch (action) {
         case 'save_plan':
-          if (!plan) throw new Error('save_plan 需要完整的部署方案。')
-          validatePlan(plan, job.machines)
           entry.plan = plan
           job.evidence.save_plan = { section: plan.section, topology: plan.topology, scripts: plan.scripts.length }
           break

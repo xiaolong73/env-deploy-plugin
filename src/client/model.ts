@@ -152,6 +152,20 @@ export interface Snapshot {
   history: Log[]
 }
 
+// Display values for a session that has not received a deployment snapshot yet.
+export const emptySnapshot: Snapshot = {
+  plan: {
+    id: '', model: '', version: '', revision: '', framework: '', mode: '', connector: null,
+    machines: [], components: [], connections: [], scripts: [], parameters: {}, sources: [],
+  },
+  runtime: {
+    status: 'pending', statusLabel: '待部署', elapsed: '', phases: [], artifacts: [],
+    scriptExecutions: {}, componentStatuses: {}, connectionStatuses: {}, incidents: [],
+    verification: '暂无验证结果',
+  },
+  metrics: [], logs: [], history: [],
+}
+
 export interface DeploymentReviewItem {
   id: string
   title: string

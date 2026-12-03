@@ -20,6 +20,9 @@ export function registerAscendTool(ctx) {
     output: {
       schema: { type: 'object', additionalProperties: true },
       render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }],
+      presentationMeta: (_args, result) => result.status === 'selected'
+        ? { modelDeploymentSection: { model: result.model, version: result.version, section: result.selected.id } }
+        : {},
     },
     timeoutMs: 35_000,
     async execute(args, { signal }) {

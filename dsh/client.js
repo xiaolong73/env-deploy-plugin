@@ -10,22 +10,27 @@ window.__ModuleLoader__.load({
       en: { title: 'Model deployment', description: 'View target machines, script delivery, deployment topology, NPU metrics, and logs' },
     }
 
-    function latestDeployment(entries) {
+    function latestDeployment(entries, official = false) {
       for (let index = entries.length - 1; index >= 0; index--) {
         const event = entries[index].event
         if (event?.type === 'tool/result' && !event.data.message.isError) {
           const task = event.data.meta?.modelDeployment
-          if (task?.mode === 'mock' && task.jobId && task.model) {
+          if (!official && task?.mode === 'mock' && task.jobId && task.model) {
             return { seq: event.seq, startedAt: event.time, task }
           }
+          const selected = event.data.meta?.modelDeploymentSection
+          if (official && selected?.model && selected.version && selected.section) {
+            return { seq: event.seq, startedAt: event.time, model: selected.model, version: selected.version, section: selected.section }
+          }
         }
+        // Restore the workbench for historical sessions created by the retired demo model.
         const message = event?.type === 'assistant/message' && event.data.message
         if (message?.source?.provider !== 'model-deployment-demo') continue
         const text = message.content.filter((part) => part.type === 'text').map((part) => part.text).join('')
         const match = text.match(/^已创建「([A-Za-z0-9][A-Za-z0-9._/+\-]{0,95})」的模拟部署任务。/)
-        if (match) return { seq: event.seq, model: match[1], startedAt: event.time }
-        const official = text.match(/^已选定「([A-Za-z0-9][A-Za-z0-9._/+\-]{0,95})」的官方部署方案。\s+\[[^\n]+\]\(https:\/\/docs\.vllm\.ai\/projects\/ascend\/zh-cn\/(v\d+\.\d+\.\d+(?:rc\d+)?)\/tutorials\/models\/[\w.\-]+\.html#([\w.%\-]+)\)/)
-        if (official) return { seq: event.seq, model: official[1], version: official[2], section: official[3], startedAt: event.time }
+        if (!official && match) return { seq: event.seq, model: match[1], startedAt: event.time }
+        const section = text.match(/^已选定「([A-Za-z0-9][A-Za-z0-9._/+\-]{0,95})」的官方部署方案。\s+\[[^\n]+\]\(https:\/\/docs\.vllm\.ai\/projects\/ascend\/zh-cn\/(v\d+\.\d+\.\d+(?:rc\d+)?)\/tutorials\/models\/[\w.\-]+\.html#([\w.%\-]+)\)/)
+        if (official && section) return { seq: event.seq, model: section[1], version: section[2], section: section[3], startedAt: event.time }
       }
     }
 
@@ -102,16 +107,17 @@ window.__ModuleLoader__.load({
 
         function Panel({ t, sessionId }) {
           const state = useSyncExternalStore(subscribe, () => sessions.get(sessionId))
-          const { job, machines, delivery, progress } = state ?? {}
+          const { job, official, machines, delivery, progress } = state ?? {}
           const frame = useRef(null)
-          const task = job?.task
           useEffect(() => {
             const origin = window.location.origin
             const send = () => {
               const target = frame.current?.contentWindow
-              if (task) target?.postMessage({ type: 'model-deployment:task', task }, origin)
               target?.postMessage({
-                type: 'model-deployment:operations',
+                type: 'model-deployment:session',
+                task: job?.task,
+                official,
+                demo: job && !job.task ? { key: `${sessionId}/${job.seq}`, model: job.model, startedAt: job.startedAt } : undefined,
                 machines: machines?.items,
                 delivery: delivery?.record,
                 progress,
@@ -124,27 +130,13 @@ window.__ModuleLoader__.load({
             window.addEventListener('message', onReady)
             send()
             return () => window.removeEventListener('message', onReady)
-          }, [sessionId, job, task, machines, delivery, progress])
+          }, [sessionId, job, official, machines, delivery, progress])
 
-          const query = new URLSearchParams({ embedded: '1' })
-          if (task) {
-            query.set('skill', '1')
-          } else if (job) {
-            query.set('model', job.model)
-            if (job.section) {
-              query.set('official', job.section)
-              query.set('version', job.version)
-              query.set('selection', String(job.seq))
-            } else {
-              query.set('job', `${sessionId}/${job.seq}`)
-              query.set('startedAt', String(job.startedAt))
-            }
-          }
           return createElement('iframe', {
             key: sessionId,
             ref: frame,
             title: t('title'),
-            src: `./model-deployment/?${query}`,
+            src: './model-deployment/?embedded=1',
             style: { display: 'block', width: '100%', height: '100%', minHeight: 0, flex: '1 1 0', border: 0, background: '#fff' },
           })
         }
@@ -191,23 +183,14 @@ window.__ModuleLoader__.load({
               }
               const operations = latestOperations(change?.kind === 'prepend' ? entries : candidates, entries)
               const job = merge(change?.kind === 'prepend' && !initial ? undefined : latestDeployment(candidates), previous.job)
+              const official = merge(change?.kind === 'prepend' && !initial ? undefined : latestDeployment(candidates, true), previous.official)
               const machines = merge(operations.machines, previous.machines)
               const delivery = merge(operations.delivery, previous.delivery)
               const progress = deliveryProgress(entries, delivery)
-              if (job === previous.job && machines === previous.machines && delivery === previous.delivery && progress === previous.progress) return
-              if (job || machines || delivery) sessions.set(sessionId, { job, machines, delivery, progress })
+              if (job === previous.job && official === previous.official && machines === previous.machines && delivery === previous.delivery && progress === previous.progress) return
+              if (job || official || machines || delivery) sessions.set(sessionId, { job, official, machines, delivery, progress })
               else sessions.delete(sessionId)
               for (const listener of listeners) listener()
-              const newJob = job && (previous.job?.seq ?? -1) < job.seq
-                && (!job.task || previous.job?.task?.jobId !== job.task.jobId) && job
-              const newDelivery = delivery && (previous.delivery?.seq ?? -1) < delivery.seq
-                && previous.delivery?.record.deliveryId !== delivery.record.deliveryId && delivery
-              const firstMachines = machines && !previous.machines && machines
-              if (change?.kind !== 'prepend' && [newJob, newDelivery, firstMachines].some((item) => item && Date.now() - item.startedAt < 15000)) {
-                requestAnimationFrame(() => {
-                  if (watchedId === sessionId && current.getSnapshot().key === sessionId) ctx.sidebarRight.openTab(kind)
-                })
-              }
             }
             const unsubscribe = events.subscribe(update)
             releaseSession = () => { unsubscribe(); reference.release() }

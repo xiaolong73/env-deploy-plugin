@@ -1,4 +1,0 @@
-- id: agent-default-model
-  config:
-    provider: model-deployment-demo
-    model: deployment-demo
