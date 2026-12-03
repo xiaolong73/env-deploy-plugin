@@ -1,6 +1,8 @@
 import { timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
+import { isIP } from 'node:net'
 import { TASK_CONTRACT_VERSION } from './contract.js'
+import { createLogCollectors, validateSources } from './log-watch.js'
 
 const defaultLimit = 1024 * 1024
 
@@ -56,11 +58,12 @@ function statusFor(error) {
  * resident deployment service: DSH tools and the workbench read the same task.
  * @param {{ store: ReturnType<typeof import('./task-store.js').openTaskStore>, token?: string, host?: string, logger?: Pick<Console, 'warn'> }} options
  */
-export function createTaskService({ store, token = process.env.DSH_DEPLOY_TOKEN, host = '127.0.0.1', logger = console } = {}) {
+export function createTaskService({ store, token = process.env.DSH_DEPLOY_TOKEN, host = '127.0.0.1', logger = console, launchLogProcess } = {}) {
   if (!store) throw new Error('任务服务需要 openTaskStore 创建的存储。')
   if (!token && !loopback(host)) throw new Error('绑定非回环地址时必须设置 DSH_DEPLOY_TOKEN。')
   if (!token) logger.warn?.('任务服务未设置 DSH_DEPLOY_TOKEN，仅接受本机请求。')
 
+  const collectors = createLogCollectors(store, launchLogProcess)
   const server = createServer(async (request, response) => {
     try {
       const url = new URL(request.url ?? '/', 'http://localhost')
@@ -68,12 +71,27 @@ export function createTaskService({ store, token = process.env.DSH_DEPLOY_TOKEN,
       if (!authorized(request, token)) return send(response, 401, { error: '缺少有效的访问令牌。' })
 
       const segments = url.pathname.split('/').filter(Boolean)
+      const logEndpoint = url.pathname === '/log-watches' || ['log-view', 'stop-log-watch'].includes(segments[2]) || (segments[2] === 'logs' && request.method === 'GET')
+      if (logEndpoint && !token) {
+        const host = new URL(`http://${request.headers.host}`).hostname.replace(/^\[|\]$/g, '')
+        if ((host !== 'localhost' && !(isIP(host) && loopback(host))) || request.headers.origin) {
+          return send(response, 403, { error: '请通过本机任务服务或配置访问令牌。' })
+        }
+      }
+      if (url.pathname === '/log-watches' && request.method === 'POST') {
+        const { model, owner, sources: input } = await readJson(request)
+        if (typeof owner !== 'string' || !owner.trim()) throw new Error('日志任务需要会话 ID。')
+        const sources = validateSources(input)
+        const task = store.createTask({ model, mode: 'real', logWatch: { owner, sources } })
+        collectors.start({ taskId: task.id, sources })
+        return send(response, 201, store.logView(task.id, owner))
+      }
       if (segments[0] !== 'tasks') return send(response, 404, { error: '未知接口。' })
 
       if (segments.length === 1) {
         if (request.method !== 'POST') return send(response, 405, { error: '请使用 POST 创建任务。' })
         const body = await readJson(request)
-        const task = store.createTask(body)
+        const task = store.createTask({ ...body, logWatch: undefined })
         return send(response, 201, { contractVersion: TASK_CONTRACT_VERSION, task })
       }
 
@@ -95,10 +113,25 @@ export function createTaskService({ store, token = process.env.DSH_DEPLOY_TOKEN,
       }
 
       if (segments.length !== 3) return send(response, 404, { error: '未知接口。' })
+      if (segments[2] === 'logs' && request.method === 'GET') {
+        const params = url.searchParams
+        const number = (key) => params.has(key) ? Number(params.get(key)) : undefined
+        return send(response, 200, store.readLogRecords(id, request.headers['x-log-view'] ?? '', {
+          after: number('after'), before: number('before'), limit: number('limit'),
+          machineId: params.get('machineId'), requestId: params.get('requestId'),
+        }))
+      }
       if (request.method !== 'POST') return send(response, 405, { error: '请使用 POST。' })
       const action = segments[2]
       const body = await readJson(request)
       switch (action) {
+        case 'log-view':
+          return send(response, 200, store.logView(id, body.owner))
+        case 'stop-log-watch': {
+          const view = store.stopLogWatch(id, body.owner)
+          collectors.stop(id)
+          return send(response, 200, view)
+        }
         case 'plan': {
           const { plan, expectedVersion } = body
           if (!Number.isInteger(expectedVersion)) {
@@ -144,12 +177,14 @@ export function createTaskService({ store, token = process.env.DSH_DEPLOY_TOKEN,
             reject(new Error('绑定到非回环地址时必须设置 DSH_DEPLOY_TOKEN。'))
             return
           }
+          for (const watch of store.activeLogWatches()) collectors.start(watch)
           bound = { host: listenHost, port: typeof address === 'object' && address ? address.port : port }
           resolve({ ...bound, url: `http://${listenHost}:${bound.port}` })
         })
       })
     },
     close() {
+      collectors.close()
       return new Promise((resolve, reject) => {
         server.close((error) => error ? reject(error) : resolve())
         server.closeAllConnections?.()

@@ -139,3 +139,9 @@
 - `dsh/task-store.js` 与 `dsh/task-service.js` 已提供契约、持久化、乐观锁、事件游标和测试；`dsh/task-service-cli.js` 可独立启动服务。
 - `mock_ascend_deployment` 仍以进程内存保存演练任务；`ascend_script_delivery` 的交付记录也仍在内存中。按实施计划，阶段 1 起把工具写入统一到服务，接线前工作台继续读取会话事件。
 - 真实任务与演示任务使用同一契约，但以 `mode` 区分，不共享存储记录。
+
+## 实时日志视图
+
+`POST /log-watches` 接收模型名、DSH 会话标识 `owner` 和 SSH 日志来源数组，创建真实日志任务。常驻服务启动时恢复活动采集。每个来源包含 `target`、`machineId`、`componentId`、`kind` 和 `name`。采集器把正文追加到任务的 `logs/indexed/output.log`，在同一个 SQLite 写事务中登记字节范围、来源、事件序号及可用的远端续读位置。
+
+同一会话可以通过 `POST /tasks/:id/log-view` 打开任务，使用 `POST /tasks/:id/stop-log-watch` 停止该任务的采集。工作台通过宿主的认证路由读取 `GET /tasks/:id/logs`，请求携带该任务的 `X-Log-View`。省略游标时返回最近记录，`after` 从指定序号之后顺读，`before` 向前翻页。每页按序号升序返回 `logs`、`first`、`cursor`、`hasMore` 和采集状态 `active`。可选 `machineId` 和 `requestId` 会在分页前过滤。旧版 `POST /tasks/:id/logs` 继续归档无结构的文件片段。

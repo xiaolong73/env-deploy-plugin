@@ -42,6 +42,22 @@ Agent 会查询官方文档并生成部署方案和脚本。右侧「模型部�
 
 在独立预览的对话框里发送「帮我模拟部署 DeepSeek-V4.1-Flash 模型」，可以体验三台机器的 2P1D 拓扑、日志、资源准备和执行部署两次确认，以及模拟推理验证。DSH 会话使用上面的 Skill 演练流程。
 
+## 多机实时日志
+
+在具有目标节点 SSH 配置和已知主机密钥的控制机上启动任务服务，并在安装本插件的 DSH 会话中打开「模型部署 → 当前会话 → 日志」。
+
+```sh
+node dsh/task-service-cli.js --data ./deployments
+```
+
+DSH 默认连接本机 4319 端口。服务在其他地址时，为 DSH 进程配置 `DSH_DEPLOY_SERVICE_URL`。服务设置了 `DSH_DEPLOY_TOKEN` 时，DSH 进程使用相同的令牌。
+
+> 帮我实时查看 Qwen 部署日志。SSH 别名 node-01 的 prefill 组件使用容器 vllm-prefill，node-02 的 decode 组件使用容器 vllm-decode。
+
+确认采集后，工作台会在「全部机器」中按时间交错显示两台机器的输出。选择机器、组件或搜索请求 ID 可以缩小范围。也可指定 systemd unit 或宿主机上的绝对 .log 路径。启动脚本把 stdout/stderr 重定向到文件时，指定实际文件。首次跟读最多取每个来源最近 100 条。文件断线后从文件末尾继续，缺口会显示在采集日志里。
+
+工作台按秒刷新，近期视图最多显示 1000 条，历史视图可向前翻页。选中记录后点「交给 Agent 分析」，复制分析请求到当前对话。关闭页面后采集继续。可在原会话发送「停止日志任务 TASK_ID 的采集」或「打开日志任务 TASK_ID」查看已归档记录。
+
 ## 日志诊断演练
 
 在 DSH 会话中选择支持工具调用的模型，可以直接发送下面这句。
@@ -60,7 +76,7 @@ Agent 会查询官方文档并生成部署方案和脚本。右侧「模型部�
 
 ## 构建与安装
 
-通过 Git 分发时，先克隆仓库或下载源码，然后在源码目录使用 Node.js 22.17 或更高版本执行以下命令。Git 源码不含构建目录 `dist/`。`npm pack` 会先构建，再生成 `dsh-plugin-model-deployment-0.1.23.tgz`。
+通过 Git 分发时，先克隆仓库或下载源码，然后在源码目录使用 Node.js 22.17 或更高版本执行以下命令。Git 源码不含构建目录 `dist/`。`npm pack` 会先构建，再生成 `dsh-plugin-model-deployment-0.1.24.tgz`。
 
 ```sh
 npm ci
@@ -74,7 +90,7 @@ npm pack
 先用 ⌘Q 退出 DSH Desktop，再将安装包添加到 Desktop profile。macOS 可在项目目录运行：
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.23.tgz --offline
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.24.tgz --offline
 ```
 
 重启 DSH Desktop，展开右侧栏，从「开始」页打开「模型部署」。工作台顶部会显示已加载的插件版本。在 DSH 对话中发起部署后，可在右侧跟踪进度。若 profile 通过链接加载本地工作区，执行 `npm run build` 后完整退出并重开 DSH Desktop 即可。仅关闭窗口或刷新页面会保留原来的插件进程。
@@ -87,7 +103,7 @@ npm pack
 
 ```sh
 dsh --profile model-deployment-demo --from-default-profile web --dump-config
-dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.23.tgz --offline
+dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.24.tgz --offline
 dsh --profile model-deployment-demo
 ```
 

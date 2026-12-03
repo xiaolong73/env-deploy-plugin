@@ -7,6 +7,7 @@ import { registerAscendLogTool } from './ascend-log-tool.js'
 import { registerScriptDeliveryTool } from './script-delivery.js'
 import { registerMachineInfoTool } from './machine-info.js'
 import { registerScriptPreviewTool } from './script-preview.js'
+import { liveLogResponse, registerLogWatchTool, registerRealLogQuery } from './live-log-tools.js'
 
 const route = '/model-deployment'
 const dist = new URL('../dist/', import.meta.url)
@@ -63,7 +64,10 @@ export async function apply(ctx) {
   ctx.effect(() => registerAscendLogTool(ctx))
   ctx.effect(() => registerMachineInfoTool(ctx))
   ctx.effect(() => registerScriptPreviewTool(ctx))
+  ctx.effect(() => registerRealLogQuery(ctx))
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/logs`, auth: 'required', resource: liveLogResponse }))
   ctx.inject(['approval'], (deliveryCtx) => {
+    deliveryCtx.effect(() => registerLogWatchTool(deliveryCtx))
     deliveryCtx.effect(() => registerScriptDeliveryTool(deliveryCtx))
   })
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/official`, auth: 'required', resource: officialResponse }))

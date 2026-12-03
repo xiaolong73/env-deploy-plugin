@@ -24,6 +24,7 @@ interface ScriptDelivery {
 }
 
 export interface SessionOperationsData {
+  logView?: import('./use-live-logs').LiveLogView
   machines?: TargetMachine[]
   delivery?: ScriptDelivery
   scripts?: { path: string; body: string }[]

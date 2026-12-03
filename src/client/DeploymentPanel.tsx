@@ -67,7 +67,7 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
             </section>
           </div>}
           {destination.tab === 'monitoring' && <Monitoring machines={snapshot?.plan.machines ?? []} metrics={snapshot?.metrics ?? []} initialMachineId={destination.machineId} />}
-          {destination.tab === 'logs' && <Logs snapshot={snapshot} initialFilter={destination.filter} askAgent={askAgent} />}
+          {destination.tab === 'logs' && <Logs key={operations?.logView?.taskId ?? snapshot?.plan.id} liveView={operations?.logView} snapshot={snapshot} initialFilter={destination.filter} askAgent={askAgent} />}
         </Fragment>
       </div>
     </div>

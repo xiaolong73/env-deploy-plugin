@@ -56,10 +56,10 @@ function App({ embedded }: { embedded: boolean }) {
     const receive = (event: MessageEvent) => {
       if (event.origin !== origin || event.source !== window.parent) return
       if (event.data?.type !== 'model-deployment:session') return
-      const { task, official, demo, machines, delivery, scripts, progress } = event.data
+      const { task, official, demo, machines, delivery, scripts, progress, logView } = event.data
       setSkillTask(task)
       setOfficial(official)
-      setOperations({ machines, delivery, scripts, progress })
+      setOperations({ machines, delivery, scripts, progress, logView })
       setJob((previous) => {
         if (!demo || previous?.key === demo.key) return demo ? previous : undefined
         return jobFromLocation(new URLSearchParams({ job: demo.key, model: demo.model, startedAt: String(demo.startedAt) }))
@@ -103,16 +103,16 @@ function App({ embedded }: { embedded: boolean }) {
     }
     let response = '当前没有部署任务。请先输入部署需求。'
     if (target) response = '此预览支持模拟部署。可在 DSH 对话中使用部署 Skill 查阅官方文档。'
-    else if (skillMode) response = '复制分析请求，在当前对话中让日志诊断 Skill 查看证据。'
+    else if (skillMode || request.realTaskId) response = '复制分析请求，在当前对话中让日志诊断 Skill 查看证据。'
     else if (snapshot) response = demoReply(request, snapshot)
     const message = { request, response }
     if (embedded) {
-      const demoCase = snapshot?.plan.id === kvTimeoutCase.taskId && request.logs?.some((log) => log.requestId)
+      const demoCase = !request.realTaskId && snapshot?.plan.id === kvTimeoutCase.taskId && request.logs?.some((log) => log.requestId)
         ? `演示案例 ${kvTimeoutCase.id}` : undefined
       const skillRequest = [
         '使用 vllm-ascend-log-diagnosis Skill 分析以下部署日志。',
         request.text,
-        snapshot && `任务 ID ${snapshot.plan.id} · 证据来自工作台的 Mock 日志`,
+        request.realTaskId ? `真实日志任务 ${request.realTaskId} · 选中记录 ${request.logs?.map((row) => row.id).join(", ")}。可用 get_deployment_logs 补查。` : snapshot && `任务 ID ${snapshot.plan.id} · 证据来自工作台的 Mock 日志`,
         demoCase,
         request.logs?.map(formatLogEvidence).join('\n\n'),
       ].filter(Boolean).join('\n\n')
@@ -235,7 +235,7 @@ function App({ embedded }: { embedded: boolean }) {
     {embedded && <dialog className="surface approval-dialog analysis-dialog" ref={analysisDialog} aria-labelledby="analysis-title">
       <form method="dialog">
         <span className="summary-icon"><Sparkles size={21} /></span>
-        <h2 id="analysis-title">{skillMode ? '部署日志证据' : '演示日志分析'}</h2>
+        <h2 id="analysis-title">{skillMode || analysis?.request.realTaskId ? '部署日志证据' : '演示日志分析'}</h2>
         <p>{analysis?.response}</p>
         {analysisEvidence && <details>
           <summary>查看 {analysis?.request.logs?.length} 条日志证据</summary>

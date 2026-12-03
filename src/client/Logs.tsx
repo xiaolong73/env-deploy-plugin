@@ -3,6 +3,7 @@ import { Check, Clipboard, History, Pause, Play, ScrollText, Search, Sparkles, X
 import type { AgentRequest, Log, LogFilter, Snapshot } from './model'
 import { formatLogEvidence } from './model'
 import { copyText } from './ui'
+import { useLiveLogs, type LiveLogView } from './use-live-logs'
 
 function Match({ text, query }: { text: string; query: string }) {
   if (!query) return text
@@ -13,7 +14,8 @@ function Match({ text, query }: { text: string; query: string }) {
 
 const emptyLogs: Log[] = []
 
-export function Logs({ snapshot, initialFilter, askAgent }: {
+export function Logs({ snapshot, initialFilter, askAgent, liveView }: {
+  liveView?: LiveLogView
   snapshot?: Snapshot
   initialFilter?: LogFilter
   askAgent: (request: AgentRequest) => void
@@ -27,9 +29,16 @@ export function Logs({ snapshot, initialFilter, askAgent }: {
   const [selected, setSelected] = useState<string[]>([])
   const [copyStatus, setCopyStatus] = useState('')
   const viewport = useRef<HTMLDivElement>(null)
-  const plan = snapshot?.plan
-  const currentLogs = snapshot?.logs ?? emptyLogs
-  const pastLogs = snapshot?.history ?? emptyLogs
+  const live = useLiveLogs(liveView, history, filters.machineId)
+  const plan = liveView ? undefined : snapshot?.plan
+  const currentLogs = liveView ? live.logs : snapshot?.logs ?? emptyLogs
+  const pastLogs = liveView ? emptyLogs : snapshot?.history ?? emptyLogs
+  const machines = new Map(plan?.machines.map((m) => [m.id, m.hostname]))
+  const components = new Map(plan?.components.map((c) => [c.id, c.name]))
+  for (const entry of [...(liveView?.sources ?? []), ...pastLogs, ...currentLogs]) {
+    if (!machines.has(entry.machineId)) machines.set(entry.machineId, entry.machineId)
+    if (entry.componentId && !components.has(entry.componentId)) components.set(entry.componentId, entry.componentId)
+  }
   const search = query.trim().toLowerCase()
   const filtered = useMemo(() => {
     const logs = history ? [...pastLogs, ...currentLogs] : currentLogs
@@ -40,7 +49,7 @@ export function Logs({ snapshot, initialFilter, askAgent }: {
       && (!filters.scriptId || filters.scriptId === log.scriptId)
       && (!filters.source || filters.source === log.source)
       && (!search || formatLogEvidence(log).toLowerCase().includes(search)),
-    )
+    ).sort((a, b) => a.time.localeCompare(b.time))
   }, [filters, history, search, pastLogs, currentLogs])
   const selectedLogs = filtered.filter((log) => selected.includes(log.id))
 
@@ -61,7 +70,7 @@ export function Logs({ snapshot, initialFilter, askAgent }: {
 
   return <div className="tab-content">
     <header className="tab-page-heading">
-      <h2>运行日志</h2>
+      <div><h2>运行日志</h2>{liveView && <small role="status">{live.status} · {liveView.taskId}</small>}</div>
       <button className={`secondary-button ${history ? 'button-active' : ''}`} aria-pressed={history} onClick={() => {
         setHistory(!history)
         setSelected([])
@@ -75,11 +84,11 @@ export function Logs({ snapshot, initialFilter, askAgent }: {
           <label className="search-input"><Search size={16} /><input type="search" aria-label="搜索日志" placeholder="搜索日志关键词…" value={query} onChange={(event) => { setQuery(event.target.value); setSelected([]); setCopyStatus('') }} /></label>
           <select aria-label="按机器筛选" value={filters.machineId} onChange={(event) => updateFilter('machineId', event.target.value)}>
             <option value="">全部机器</option>
-            {plan?.machines.map((machine) => <option key={machine.id} value={machine.id}>{machine.hostname}</option>)}
+            {[...machines].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
           <select aria-label="按组件筛选" value={filters.componentId} onChange={(event) => updateFilter('componentId', event.target.value)}>
             <option value="">全部组件</option>
-            {plan?.components.map((component) => <option key={component.id} value={component.id}>{component.name}</option>)}
+            {[...components].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
           <select aria-label="按级别筛选" value={filters.level} onChange={(event) => updateFilter('level', event.target.value)}>
             <option value="">全部级别</option>
@@ -88,13 +97,14 @@ export function Logs({ snapshot, initialFilter, askAgent }: {
           </select>
           <select aria-label="按日志来源筛选" value={filters.source} onChange={(event) => updateFilter('source', event.target.value)}>
             <option value="">全部来源</option>
-            {['权重下载', '镜像拉取', '脚本分发', '脚本执行', '容器', '模型服务', '服务验证'].map((item) => <option key={item}>{item}</option>)}
+            {['权重下载', '镜像拉取', '脚本分发', '脚本执行', '容器', '模型服务', '服务验证', ...(liveView ? ['日志采集'] : [])].map((item) => <option key={item}>{item}</option>)}
           </select>
         </div>
         {filters.scriptId && <button className="filter-tag" onClick={() => updateFilter('scriptId', '')}>
           {plan?.scripts.find((script) => script.id === filters.scriptId)?.name ?? filters.scriptId}<X size={13} />
         </button>}
       </div>
+      {liveView && history && live.older !== undefined && <button className="text-button" disabled={live.loading} onClick={live.more}>加载更早日志</button>}
       <div className="log-toolbar">
         <div><ScrollText size={16} /><span>{filtered.length} 条日志{selectedLogs.length > 0 && ` · 已选 ${selectedLogs.length} 条`}</span></div>
         <div className="log-actions">
@@ -106,24 +116,22 @@ export function Logs({ snapshot, initialFilter, askAgent }: {
             } catch { setCopyStatus('复制失败') }
           }}>{copyStatus === '已复制' ? <Check size={14} /> : <Clipboard size={14} />}<span aria-live="polite">{copyStatus || '复制原文'}</span></button>
           <button className="secondary-button analyze-button" disabled={!selectedLogs.length} onClick={() => askAgent({
-            text: `分析选中的 ${selectedLogs.length} 条部署日志`, logs: selectedLogs,
+            text: `分析选中的 ${selectedLogs.length} 条部署日志`, logs: selectedLogs, realTaskId: liveView?.taskId,
           })}><Sparkles size={14} />交给 Agent 分析</button>
         </div>
       </div>
       <div className="log-viewport" ref={viewport} tabIndex={0} aria-label="日志记录">
         {filtered.length ? <table className="log-table">
-          <thead><tr><th><span className="sr-only">选择</span></th><th>时间</th><th>级别</th><th>来源</th><th>原始输出</th></tr></thead>
+          <thead><tr><th><span className="sr-only">选择</span></th><th>时间</th><th>级别</th><th>机器</th><th>组件</th><th>来源</th><th>原始输出</th></tr></thead>
           <tbody>{filtered.map((log) => <tr key={log.id} className={`log-${log.level?.toLowerCase() ?? 'unknown'} ${selected.includes(log.id) ? 'selected' : ''}`}>
             <td><input type="checkbox" aria-label={rowLabel(log)} checked={selected.includes(log.id)} onChange={(event) => {
               setSelected((items) => event.target.checked ? [...items, log.id] : items.filter((id) => id !== log.id))
               setCopyStatus('')
             }} /></td>
-            <td>{log.time}</td><td><span className="log-level">{log.level ?? '—'}</span></td>
-            <td>
-              <span className="log-machine"><Match text={log.machineId} query={search} /></span>
-              {log.componentId && <small>{plan?.components.find((item) => item.id === log.componentId)?.name ?? log.componentId}</small>}
-              <small>{[log.source, log.stream].filter(Boolean).join(' · ')}</small>
-            </td>
+            <td title={log.time}>{liveView ? log.time.slice(11, 23) + 'Z' : log.time}</td><td><span className="log-level">{log.level ?? '—'}</span></td>
+            <td className="log-machine"><Match text={machines.get(log.machineId) ?? log.machineId} query={search} /></td>
+            <td>{components.get(log.componentId ?? '') ?? '—'}</td>
+            <td>{log.source}<small>{log.stream}</small></td>
             <td><pre className="log-output"><Match text={log.message} query={search} /></pre></td>
           </tr>)}</tbody>
         </table> : <div className="empty"><Search size={22} />{currentLogs.length || history ? '没有符合条件的日志' : '暂无部署日志'}</div>}

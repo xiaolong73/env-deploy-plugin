@@ -77,9 +77,12 @@ window.__ModuleLoader__.load({
       let machines
       let delivery
       let scripts
-      for (let index = entries.length - 1; index >= 0 && (!machines || !delivery || !scripts); index--) {
+      let logView
+      for (let index = entries.length - 1; index >= 0 && (!machines || !delivery || !scripts || !logView); index--) {
         const event = entries[index].event
         if (event?.type !== 'tool/result' || event.data.message.isError) continue
+        const view = !logView && toolPayload(event.data, calls, 'watch_deployment_logs', 'modelDeploymentLogView')
+        if (view?.taskId && view.viewKey && Array.isArray(view.sources)) logView = { seq: event.seq, view }
         const machineList = !machines && toolPayload(event.data, calls, 'record_ascend_machines', 'modelDeploymentMachines')
         if (!machines && machineList?.source === 'user' && machineList.machines?.length) {
           machines = { seq: event.seq, startedAt: event.time, items: machineList.machines }
@@ -97,7 +100,7 @@ window.__ModuleLoader__.load({
           }
         }
       }
-      return { machines, delivery, scripts }
+      return { machines, delivery, scripts, logView }
     }
 
     function deliveryProgress(entries, delivery) {
@@ -137,7 +140,7 @@ window.__ModuleLoader__.load({
 
         function Panel({ t, sessionId }) {
           const state = useSyncExternalStore(subscribe, () => sessions.get(sessionId))
-          const { job, official, machines, delivery, scripts, progress } = state ?? {}
+          const { job, official, machines, delivery, scripts, progress, logView } = state ?? {}
           const frame = useRef(null)
           useEffect(() => {
             const origin = window.location.origin
@@ -146,6 +149,7 @@ window.__ModuleLoader__.load({
               target?.postMessage({
                 type: 'model-deployment:session',
                 task: job?.task,
+                logView: logView?.view,
                 official,
                 demo: job && !job.task ? { key: `${sessionId}/${job.seq}`, model: job.model, startedAt: job.startedAt } : undefined,
                 machines: machines?.items,
@@ -161,7 +165,7 @@ window.__ModuleLoader__.load({
             window.addEventListener('message', onReady)
             send()
             return () => window.removeEventListener('message', onReady)
-          }, [sessionId, job, official, machines, delivery, scripts, progress])
+          }, [sessionId, job, official, machines, delivery, scripts, progress, logView])
 
           return createElement('iframe', {
             key: sessionId,
@@ -223,10 +227,11 @@ window.__ModuleLoader__.load({
               const machines = merge(operations.machines, previous.machines)
               const delivery = merge(operations.delivery, previous.delivery)
               const scripts = merge(operations.scripts, previous.scripts)
+              const logView = merge(operations.logView, previous.logView)
               const progress = deliveryProgress(entries, delivery)
-              if (job === previous.job && official === previous.official && machines === previous.machines
+              if (logView === previous.logView && job === previous.job && official === previous.official && machines === previous.machines
                 && delivery === previous.delivery && scripts === previous.scripts && progress === previous.progress) return
-              if (job || official || machines || delivery || scripts) sessions.set(sessionId, { job, official, machines, delivery, scripts, progress })
+              if (job || official || machines || delivery || scripts || logView) sessions.set(sessionId, { job, official, machines, delivery, scripts, progress, logView })
               else sessions.delete(sessionId)
               for (const listener of listeners) listener()
             }

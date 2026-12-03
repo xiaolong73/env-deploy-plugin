@@ -123,3 +123,81 @@ test('非回环地址必须配置令牌', async () => {
   const service = createTaskService({ store, token: '', host: '127.0.0.1', logger: { warn() {} } })
   await assert.rejects(() => service.listen({ port: 0, host: '0.0.0.0' }), /DSH_DEPLOY_TOKEN/)
 })
+
+test('多机采集、工作台续读、诊断补查及停止后的归档', async () => {
+  const { PassThrough } = await import('node:stream')
+  const { EventEmitter } = await import('node:events')
+  const { liveLogResponse, registerLogWatchTool, registerRealLogQuery } = await import('../dsh/live-log-tools.js')
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-log-watch-'))
+  const store = openTaskStore({ directory })
+  const processes = []
+  const launchLogProcess = (cmd, args) => {
+    assert.equal(cmd, 'ssh')
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill() {} })
+    processes.push({ child, args })
+    return child
+  }
+  const service = createTaskService({ store, token, launchLogProcess })
+  const { url } = await service.listen({ port: 0 })
+  const previous = [process.env.DSH_DEPLOY_SERVICE_URL, process.env.DSH_DEPLOY_TOKEN]
+  process.env.DSH_DEPLOY_SERVICE_URL = url
+  process.env.DSH_DEPLOY_TOKEN = token
+  const ctx = { tools: { register: (tool) => tool }, approval: { request: async () => 'allowed-once' } }
+  const watch = registerLogWatchTool(ctx)
+  const query = registerRealLogQuery(ctx)
+  const exec = { agent: { session: { id: 'session-a' } } }
+  try {
+    const sources = [
+      { target: 'node-a', componentId: 'prefill', kind: 'docker', name: 'p' },
+      { target: 'node-b', componentId: 'decode', kind: 'file', name: '/var/log/decode.log' },
+    ]
+    await assert.rejects(watch.execute({ action: 'start', model: 'm', sources: [{ ...sources[0], name: 'a; touch x' }] }, exec))
+    const view = await watch.execute({ action: 'start', model: 'm', sources }, exec)
+    const { taskId, viewKey } = view
+    assert.equal(processes.length, 2)
+    assert(!watch.output.render({}, view)[0].text.includes(viewKey))
+    const read = async (params = '', key = viewKey) => {
+      const result = await liveLogResponse(new Request(`http://test/logs?taskId=${taskId}&${params}`, { headers: { 'x-log-view': key } }))
+      return { status: result.status, ...await result.json() }
+    }
+    processes[0].child.stdout.write('2026-01-01T01:02:03.001000000Z INFO request_id=req-1 中文\n')
+    const first = await read()
+    assert.equal(first.logs[0].machineId, 'node-a')
+    processes[1].child.stdout.write('ERROR request_id=req-1 password=secret123\n')
+    processes[1].child.stdout.write('  堆栈下一行\n')
+    const next = await read(`after=${first.cursor}`)
+    assert.equal(next.logs.length, 2)
+    assert.equal(next.logs[0].machineId, 'node-b')
+    assert.match(next.logs[0].message, /REDACTED/)
+    assert(!next.logs[0].message.includes('secret123'))
+    assert.equal(next.logs[1].message, '  堆栈下一行')
+    assert.equal((await read(`before=${next.first}&limit=1`)).logs[0].id, first.logs[0].id)
+    assert.equal((await read('', 'invalid')).status, 404)
+    assert.equal((await query.execute({ taskId, requestId: 'req-1' }, exec)).logs.length, 2)
+    assert.equal((await query.execute({ taskId, machineId: 'node-b', requestId: 'req-1' }, exec)).logs.length, 1)
+    await assert.rejects(query.execute({ taskId }, { agent: { session: { id: 'session-b' } } }), /当前会话/)
+    processes[0].child.emit('close', 255)
+    await new Promise((resolve) => setTimeout(resolve, 1100))
+    assert(processes[2].args.includes('--since'))
+    processes[2].child.stdout.write('2026-01-01T01:02:03.001000000Z INFO request_id=req-1 中文\n')
+    processes[2].child.stdout.write('2026-01-01T01:02:03.002000000Z INFO request_id=req-2 恢复\n')
+    assert.equal((await query.execute({ taskId, requestId: 'req-1' }, exec)).logs.length, 2)
+    assert.equal((await query.execute({ taskId, requestId: 'req-2' }, exec)).logs.length, 1)
+    await watch.execute({ action: 'stop', taskId }, exec)
+    assert.equal((await read()).active, false)
+    const reopened = openTaskStore({ directory })
+    try {
+      assert.equal(reopened.logView(taskId, 'session-a').viewKey, viewKey)
+      assert.equal(reopened.activeLogWatches().length, 0)
+      assert.equal(reopened.readLogRecords(taskId, viewKey, { requestId: 'req-1' }).logs.length, 2)
+    } finally { reopened.close() }
+  } finally {
+    for (const [i, key] of ['DSH_DEPLOY_SERVICE_URL', 'DSH_DEPLOY_TOKEN'].entries()) {
+      if (previous[i] === undefined) delete process.env[key]
+      else process.env[key] = previous[i]
+    }
+    await service.close()
+    store.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})

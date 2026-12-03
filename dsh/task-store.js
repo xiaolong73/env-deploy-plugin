@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -51,6 +51,18 @@ CREATE TABLE IF NOT EXISTS task_scripts (
   directory TEXT NOT NULL,
   files_json TEXT NOT NULL,
   created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS log_watches (
+  task_id TEXT PRIMARY KEY REFERENCES tasks(id), owner TEXT NOT NULL, view_key TEXT UNIQUE NOT NULL,
+  sources TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS log_records (
+  seq INTEGER PRIMARY KEY REFERENCES task_events(seq), task_id TEXT NOT NULL REFERENCES tasks(id),
+  metadata TEXT NOT NULL, offset INTEGER NOT NULL, bytes INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS log_records_task ON log_records(task_id, seq);
+CREATE TABLE IF NOT EXISTS log_positions (
+  task_id TEXT NOT NULL, source TEXT NOT NULL, position TEXT NOT NULL, PRIMARY KEY(task_id, source)
 );
 CREATE INDEX IF NOT EXISTS task_events_task_seq ON task_events(task_id, seq);
 CREATE INDEX IF NOT EXISTS task_scripts_task_plan ON task_scripts(task_id, plan_version, id);
@@ -232,7 +244,7 @@ export function openTaskStore({ directory, clock = () => new Date() }) {
     directory,
     taskDirectory: (id) => join(deployments, id),
 
-    createTask({ id = `task-${randomUUID()}`, mode, model, status = 'planning', plan = null, runtime = null, stepStatuses = {}, planVersion } = {}) {
+    createTask({ id = `task-${randomUUID()}`, mode, model, status = 'planning', plan = null, runtime = null, stepStatuses = {}, planVersion, logWatch } = {}) {
       if (typeof id !== 'string' || !isTaskId(id)) throw new Error('任务 ID 需为小写字母、数字或中划线，最长 64 个字符。')
       if (statements.getTask.get(id)) throw new Error(`任务已存在：${id}`)
       if (!TASK_MODES.includes(mode)) throw new Error(`未知任务模式：${mode}`)
@@ -257,6 +269,8 @@ export function openTaskStore({ directory, clock = () => new Date() }) {
       try {
         transaction(() => {
           statements.insertTask.run(id, mode, model, status, null, initialPlanVersion, JSON.stringify(plan), JSON.stringify(runtime), JSON.stringify(stepStatuses), at, at)
+          if (logWatch) db.prepare('INSERT INTO log_watches(task_id,owner,view_key,sources) VALUES (?,?,?,?)')
+            .run(id, logWatch.owner, randomUUID(), JSON.stringify(logWatch.sources))
           insertEvent(id, 'task/created', at, { mode, model, status })
           if (plan !== null) insertEvent(id, 'plan/saved', at, { planVersion: initialPlanVersion, model: plan.model ?? model })
         })
@@ -432,6 +446,78 @@ export function openTaskStore({ directory, clock = () => new Date() }) {
         rmSync(staging, { recursive: true, force: true })
         throw error
       }
+    },
+
+    activeLogWatches() {
+      return db.prepare('SELECT task_id, sources FROM log_watches WHERE active=1').all()
+        .map((row) => ({ taskId: row.task_id, sources: JSON.parse(row.sources) }))
+    },
+
+    logView(id, owner) {
+      const row = db.prepare('SELECT * FROM log_watches WHERE task_id=? AND owner=?').get(id, owner)
+      if (!row) throw Object.assign(new Error('当前会话找不到该日志任务。'), { statusCode: 404 })
+      return { taskId: id, viewKey: row.view_key, sources: JSON.parse(row.sources), active: Boolean(row.active) }
+    },
+
+    stopLogWatch(id, owner) {
+      store.logView(id, owner)
+      db.prepare('UPDATE log_watches SET active=0 WHERE task_id=?').run(id)
+      return store.logView(id, owner)
+    },
+
+    logCheckpoint(id, source) {
+      const row = db.prepare('SELECT position FROM log_positions WHERE task_id=? AND source=?').get(id, JSON.stringify(source))
+      return row && JSON.parse(row.position)
+    },
+
+    appendLogRecord(id, { message, ...meta }, source, position) {
+      const directory = join(deployments, id, 'logs', 'indexed')
+      mkdirSync(directory, { recursive: true })
+      const bytes = Buffer.byteLength(message)
+      const at = meta.time ?? now()
+      transaction(() => {
+        const fd = openSync(join(directory, 'output.log'), 'a', 0o600)
+        try {
+          const offset = fstatSync(fd).size
+          appendFileSync(fd, message + '\n')
+          const seq = insertEvent(id, 'log/appended', at, { name: 'indexed/output.log', bytes: bytes + 1 })
+          db.prepare('INSERT INTO log_records VALUES (?,?,?,?,?)')
+            .run(seq, id, JSON.stringify({ ...meta, time: at }), offset, bytes)
+          if (position) db.prepare('INSERT OR REPLACE INTO log_positions VALUES (?,?,?)')
+            .run(id, JSON.stringify(source), JSON.stringify(position))
+        } finally { closeSync(fd) }
+      })
+    },
+
+    readLogRecords(id, key, { after, before, limit = 100, machineId, requestId } = {}) {
+      const watch = db.prepare('SELECT active FROM log_watches WHERE task_id=? AND view_key=?').get(id, key)
+      if (!watch) throw Object.assign(new Error('找不到该日志视图。'), { statusCode: 404 })
+      if ([after, before].some((n) => n != null && (!Number.isSafeInteger(n) || n < 0))
+        || (after != null && before != null) || !Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('日志分页参数无效。')
+      const conditions = ['task_id=?']
+      const args = [id]
+      if (after != null) { conditions.push('seq>?'); args.push(after) }
+      if (before != null) { conditions.push('seq<?'); args.push(before) }
+      for (const [field, value] of Object.entries({ machineId, requestId })) {
+        if (value) { conditions.push(`json_extract(metadata, '$.${field}')=?`); args.push(value) }
+      }
+      const rows = db.prepare(`SELECT * FROM log_records WHERE ${conditions.join(' AND ')}
+        ORDER BY seq ${after != null ? 'ASC' : 'DESC'} LIMIT ?`).all(...args, limit + 1)
+      const hasMore = rows.length > limit
+      if (hasMore) rows.pop()
+      if (after == null) rows.reverse()
+      const logs = []
+      if (rows.length) {
+        const fd = openSync(join(deployments, id, 'logs', 'indexed', 'output.log'), 'r')
+        try {
+          for (const row of rows) {
+            const buffer = Buffer.alloc(row.bytes)
+            if (readSync(fd, buffer, 0, row.bytes, row.offset) !== row.bytes) throw new Error('日志归档不完整。')
+            logs.push({ ...JSON.parse(row.metadata), id: String(row.seq), message: buffer.toString() })
+          }
+        } finally { closeSync(fd) }
+      }
+      return { logs, cursor: rows.at(-1)?.seq ?? after ?? 0, first: rows[0]?.seq, hasMore, active: Boolean(watch.active) }
     },
 
     async appendLog(id, name, chunk) {

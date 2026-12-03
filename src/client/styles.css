@@ -408,7 +408,8 @@ select { min-height: 32px; max-width: 100%; padding: 0 9px; border: 1px solid va
 .log-table tr.selected td { background: var(--blue-subtle); }
 .log-table td small { display: block; color: var(--quiet); font-size: 10px; }
 .log-machine { white-space: nowrap; }
-.log-table td:nth-child(4) small { white-space: nowrap; }
+.log-table td:nth-child(2), .log-table td:nth-child(5), .log-table td:nth-child(6) { white-space: nowrap; }
+.tab-page-heading small[role="status"] { color: var(--muted); font: 11px var(--mono); overflow-wrap: anywhere; }
 .log-level { display: inline-block; font-size: 10px; font-weight: 640; color: var(--green); }
 .log-warn .log-level { color: var(--amber); }
 .log-error .log-level, .log-critical .log-level { color: var(--red); }

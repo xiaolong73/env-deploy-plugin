@@ -102,7 +102,7 @@ export interface MachineMetrics {
 }
 
 export type LogLevel = 'INFO' | 'WARN' | 'ERROR' | 'DEBUG' | 'CRITICAL'
-export type LogSource = '权重下载' | '镜像拉取' | '脚本分发' | '脚本执行' | '容器' | '模型服务' | '服务验证'
+export type LogSource = '权重下载' | '镜像拉取' | '脚本分发' | '脚本执行' | '容器' | '模型服务' | '服务验证' | '日志采集'
 
 export interface Log {
   id: string
@@ -194,6 +194,7 @@ export type Destination =
 export type Tab = Destination['tab']
 
 export interface AgentRequest {
+  realTaskId?: string
   text: string
   logs?: Log[]
 }
