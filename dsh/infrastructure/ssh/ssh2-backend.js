@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { execCommand, execStream } from './ssh2-exec-channel.js'
 import { uploadFiles } from './ssh2-sftp.js'
 import { createConnectionPool } from './ssh-connection-pool.js'
-import { passwordFile } from './ssh-credentials.js'
+import { passwordFile, readSshPassword, targetPasswordFile } from './ssh-credentials.js'
 
 const CONNECT_TIMEOUT_MS = 15_000
 
@@ -35,14 +35,6 @@ export async function ssh2Available() {
   }
 }
 
-function readPassword() {
-  const file = passwordFile()
-  if (!file) return null
-  if (!existsSync(file)) return null
-  const value = readFileSync(file, 'utf8').trim()
-  return value.length > 0 ? value : null
-}
-
 function defaultPrivateKey() {
   const home = process.env.USERPROFILE || process.env.HOME || homedir()
   if (!home) return null
@@ -54,18 +46,20 @@ function defaultPrivateKey() {
 }
 
 /**
- * 创建后端实例。连接按登录身份、地址、端口和可信指纹复用，
+ * 创建后端实例。连接按登录身份、地址、端口和主机校验策略复用，
  * 命令、日志和文件传输复用同一条连接的独立通道。
  */
 export function createSsh2Backend({
-  password = readPassword(), idleTtl,
+  password = readSshPassword(passwordFile())?.trim(), idleTtl,
+  getTargetPassword = (target) => readSshPassword(targetPasswordFile(target)),
   createClient = async () => new (await loadSsh2()).Client(),
 } = {}) {
   const pool = createConnectionPool({ createClient, idleTtl })
 
-  function acquire({ hostname: host, user, port, pins }) {
+  function acquire(target) {
+    const { hostname: host, user, port, pins } = target
     // An existing connection can only satisfy an alias with the same trust policy.
-    const key = JSON.stringify([user, host, port, pins.map((pin) => pin.toString('hex')).sort()])
+    const key = JSON.stringify([user, host, port, pins?.map((pin) => pin.toString('hex')).sort()])
     return pool.acquire(key, () => {
       let verified
       const options = {
@@ -73,13 +67,16 @@ export function createSsh2Backend({
         readyTimeout: CONNECT_TIMEOUT_MS,
         keepaliveInterval: 15_000,
         keepaliveCountMax: 3,
-        hostVerifier(key) {
+      }
+      if (pins) {
+        options.hostVerifier = (key) => {
           const actual = createHash('sha256').update(key).digest()
           verified = pins.some((pin) => timingSafeEqual(pin, actual))
           return verified
-        },
+        }
       }
-      if (password) options.password = password
+      const loginPassword = getTargetPassword(target) || (pins && password)
+      if (loginPassword) options.password = loginPassword
       else if (process.env.SSH_AUTH_SOCK) options.agent = process.env.SSH_AUTH_SOCK
       else {
         const key = defaultPrivateKey()
@@ -88,7 +85,7 @@ export function createSsh2Backend({
       }
       return {
         options,
-        verified: () => verified === true,
+        verified: () => !pins || verified === true,
         failure(error) {
           if (verified === false) return new Error(`SSH 主机密钥校验失败：${host}:${port}。`)
           if (error?.code === 'ECONNREFUSED') return new Error(`端口不通：${host}:${port}。`)

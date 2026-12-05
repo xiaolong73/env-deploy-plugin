@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash, createHmac } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
+import { readSshPassword, targetPasswordFile } from '../dsh/infrastructure/ssh/ssh-credentials.js'
 import { createSshService } from '../dsh/infrastructure/ssh/ssh-service.js'
 import { createSsh2Backend } from '../dsh/infrastructure/ssh/ssh2-backend.js'
 
@@ -24,17 +25,18 @@ class Client extends EventEmitter {
     queueMicrotask(() => channel.emit('close', 0))
   }
   ready() {
-    if (this.options.hostVerifier(key)) this.emit('ready')
+    if (!this.options.hostVerifier || this.options.hostVerifier(key)) this.emit('ready')
     else this.emit('error', new Error('host verifier rejected key'))
   }
 }
 
-async function fixture(t, options = {}) {
+async function fixture(t, { getTargetPassword = () => null, ...options } = {}) {
   const clients = []
   const service = await createSshService({
     trust, configPath: null, knownHostsPath: null, available: async () => true, ...options,
     createBackend: () => createSsh2Backend({
       password: 'test-only',
+      getTargetPassword,
       createClient: () => { const client = new Client(); clients.push(client); return client },
     }),
   })
@@ -50,10 +52,47 @@ test('SSH2 operations reject missing or malformed trust without starting a conne
   await assert.rejects(service.resolveTarget('unconfigured'), /可信指纹/)
   assert.equal(clients.length, 0)
   await assert.rejects(createSshService({ trust: '{', configPath: null }), /DSH_DEPLOY_SSH_TRUST/)
+  await assert.rejects(createSshService({ trust: '{"node.test":{"allowUnverified":"true"}}', configPath: null }), /allowUnverified/)
   const empty = await createSshService({ trust: '{}', configPath: null, knownHostsPath: null })
   await assert.rejects(empty.run('unconfigured', ['hostname']), /可信指纹/)
   const missing = await createSshService({ trust, configPath: null, knownHostsPath: null, available: async () => false })
   await assert.rejects(missing.run('user@node.test', ['hostname']), /ssh2 不可用/)
+})
+
+test('configured direct targets use their own passwords and keep separate verified connections', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-ssh2-passwords-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const target = { hostname: '192.0.2.5', username: 'ops', port: 2222 }
+  const passwordFor = (details) => targetPasswordFile(details, directory)
+  const firstPasswordPath = passwordFor({ ...target, user: 'ops' })
+  await mkdir(dirname(firstPasswordPath), { mode: 0o700 })
+  await writeFile(firstPasswordPath, 'test-one', { mode: 0o600 })
+  await writeFile(passwordFor({ ...target, port: 22, user: 'admin' }), 'test-two', { mode: 0o600 })
+  const { service, clients } = await fixture(t, {
+    trust: JSON.stringify({
+      '192.0.2.5': { ...target, allowUnverified: true },
+      other: { ...target, username: 'admin', port: 22, allowUnverified: true },
+      pinned: { ...target, fingerprints: [pin], allowUnverified: true },
+    }),
+    getTargetPassword: (details) => readSshPassword(passwordFor(details)),
+  })
+  assert.deepEqual(await service.resolveTarget('ops@192.0.2.5'), {
+    hostname: '192.0.2.5', user: 'ops', port: 2222, transport: 'ssh2',
+  })
+  const direct = service.run('ops@192.0.2.5', ['hostname'])
+  const other = service.run('other', ['hostname'])
+  const pinned = assert.rejects(service.run('pinned', ['hostname']), /主机密钥校验失败/)
+  await Promise.resolve()
+  assert.deepEqual(clients.map(({ options }) => [options.username, options.port, options.password]), [
+    ['ops', 2222, 'test-one'], ['admin', 22, 'test-two'], ['ops', 2222, 'test-one'],
+  ])
+  for (const client of clients.slice(0, 2)) {
+    assert.equal('hostVerifier' in client.options, false)
+    client.ready()
+  }
+  assert.equal(clients[2].options.hostVerifier(Buffer.from('wrong key')), false)
+  clients[2].emit('error', new Error('failure'))
+  await Promise.all([direct, other, pinned])
 })
 
 test('configured aliases keep host, username, port and per-target trust', async (t) => {
@@ -107,24 +146,29 @@ test('reuses known_hosts keys for direct targets and configured endpoints', asyn
     trust: JSON.stringify({
       alias: { hostname: 'hidden.test', username: 'ops', port: 2222 },
       pinned: { hostname: 'node.test', username: 'ops', fingerprints: [otherPin] },
+      'revoked.test': { allowUnverified: true },
+      'known-direct': { hostname: 'node.test', username: 'ops', allowUnverified: true },
     }),
   })
-  for (const host of ['hidden.test', 'excluded.private.test', 'revoked.test', 'cert.test', 'malformed.test', 'unknown.test']) {
+  for (const host of ['hidden.test', 'excluded.private.test', 'cert.test', 'malformed.test', 'unknown.test']) {
     await assert.rejects(service.run(`ops@${host}`, ['hostname']), /known_hosts/)
   }
+  await assert.rejects(service.run('ops@revoked.test', ['hostname']), /主机密钥已撤销/)
   assert.equal(clients.length, 0)
   for (const host of ['192.0.2.5', 'worker.private.test']) {
     assert.equal((await service.resolveTarget(`ops@${host}`)).port, 22)
   }
 
   const direct = service.run('ops@NODE.test', ['hostname'])
+  const known = service.run('known-direct', ['hostname'])
   const mapped = service.run('alias', ['hostname'])
   await Promise.resolve()
   assert.deepEqual(clients.map(({ options }) => [options.host, options.port, options.username]), [
     ['node.test', 22, 'ops'], ['hidden.test', 2222, 'ops'],
   ])
+  assert.equal(typeof clients[0].options.hostVerifier, 'function')
   for (const client of clients) client.ready()
-  await Promise.all([direct, mapped])
+  await Promise.all([direct, known, mapped])
 
   const rejected = assert.rejects(service.run('pinned', ['hostname']), /主机密钥校验失败/)
   await Promise.resolve()

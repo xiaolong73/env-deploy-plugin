@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -10,6 +12,23 @@ export const sshConfigDirectory = () => {
 export function passwordFile() {
   const base = sshConfigDirectory()
   return base ? join(base, 'ssh-password') : null
+}
+
+export function targetPasswordFile({ hostname, user, port }, base = sshConfigDirectory()) {
+  if (!base) return null
+  const identity = JSON.stringify([hostname.toLowerCase(), port, user])
+  const key = createHash('sha256').update(identity).digest('hex')
+  return join(base, 'ssh-passwords', key)
+}
+
+export function readSshPassword(file) {
+  if (!file) return null
+  try {
+    return readFileSync(file, 'utf8') || null
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    throw new Error('无法读取本机 SSH 口令文件。', { cause: error })
+  }
 }
 
 export function trustFile() {

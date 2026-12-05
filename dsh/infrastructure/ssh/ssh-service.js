@@ -28,10 +28,11 @@ export function parseTrustedHosts(raw, source = 'DSH_DEPLOY_SSH_TRUST') {
     for (const [name, entry] of Object.entries(input)) {
       const alias = validateTarget(name).toLowerCase()
       if (alias.includes('@') || entries.has(alias) || !entry || typeof entry !== 'object' || Array.isArray(entry)) throw new Error()
-      const { hostname = alias, username, port = 22, fingerprints } = entry
+      const { hostname = alias, username, port = 22, fingerprints, allowUnverified = false } = entry
       if (validateTarget(hostname).includes('@')
         || (username !== undefined && (typeof username !== 'string' || !/^[a-zA-Z0-9_][\w.-]*$/.test(username)))) throw new Error()
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error()
+      if (typeof allowUnverified !== 'boolean') throw new Error()
       if (fingerprints !== undefined && (!Array.isArray(fingerprints) || !fingerprints.length)) throw new Error()
       const pins = fingerprints?.map((pin) => {
         if (typeof pin !== 'string' || !fingerprintPattern.test(pin)) throw new Error()
@@ -39,11 +40,11 @@ export function parseTrustedHosts(raw, source = 'DSH_DEPLOY_SSH_TRUST') {
         if (`SHA256:${digest.toString('base64').replace(/=$/, '')}` !== pin) throw new Error()
         return digest
       })
-      entries.set(alias, { hostname: hostname.toLowerCase(), username, port, pins })
+      entries.set(alias, { hostname: hostname.toLowerCase(), username, port, pins, allowUnverified })
     }
     return entries
   } catch {
-    throw new Error(`${source} 格式无效。请检查 hostname、username、port 和可信 SHA256 指纹。`)
+    throw new Error(`${source} 格式无效。请检查 hostname、username、port、fingerprints 和 allowUnverified。`)
   }
 }
 
@@ -80,9 +81,12 @@ export async function createSshService({
     if (disposed) throw new Error('SSH 服务已停止。')
     const parts = validateTarget(target).split('@')
     const name = parts.pop().toLowerCase()
-    const { hostname, username, port, pins = knownHostPins?.(hostname, port) } = trusted.get(name) ?? { hostname: name, port: 22 }
-    if (!pins?.length) {
-      throw new Error(`未找到 SSH 目标 ${hostname}:${port} 的可信指纹。请检查本机 known_hosts、ssh-trust.json 或 DSH_DEPLOY_SSH_TRUST。`)
+    const { hostname, username, port, allowUnverified, pins = knownHostPins?.(hostname, port) } = trusted.get(name) ?? { hostname: name, port: 22 }
+    if (pins?.length === 0) {
+      throw new Error(`SSH 目标 ${hostname}:${port} 在本机 known_hosts 中的主机密钥已撤销。`)
+    }
+    if (!pins && !allowUnverified) {
+      throw new Error(`SSH 目标 ${hostname}:${port} 缺少可信指纹或直连配置。请检查本机 known_hosts、ssh-trust.json 或 DSH_DEPLOY_SSH_TRUST。`)
     }
     if (!ssh2) throw new Error('ssh2 不可用，请检查插件的 ssh2 依赖。')
     const user = parts[0] ?? username ?? (process.env.USERNAME || process.env.USER)

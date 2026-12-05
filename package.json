@@ -17,6 +17,7 @@
     "dist",
     "docs",
     "locale",
+    "scripts/setup-ssh-access.mjs",
     "skills"
   ],
   "dsh": {
