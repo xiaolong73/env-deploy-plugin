@@ -7,6 +7,8 @@ export interface Machine {
   npuType: string
   npuCount: number
   online: boolean
+  /** 登记过的 SSH 目标；缺失时监控页只能展示快照数据，无法真采样。 */
+  target?: string
 }
 
 export interface Component {
@@ -99,6 +101,10 @@ export interface MachineMetrics {
   status: 'current' | 'stale' | 'unavailable'
   devices: NpuMetrics[]
   details: Record<string, string>
+  /** sampled 表示真机采集，缺失表示演示或快照数据。 */
+  source?: 'sampled' | 'mock'
+  /** 采集失败原因；有值时不展示空指标。 */
+  error?: string
 }
 
 export type LogLevel = 'INFO' | 'WARN' | 'ERROR' | 'DEBUG' | 'CRITICAL'
@@ -114,6 +120,8 @@ export interface Log {
   level?: LogLevel
   source: LogSource
   stream?: 'stdout' | 'stderr'
+  /** Original delimiter when retained; empty means an unterminated final line. */
+  lineEnding?: '' | '\n' | '\r' | '\r\n'
   /** Output as received, including process prefixes and continuation lines. */
   message: string
 }
@@ -167,6 +175,14 @@ export const emptySnapshot: Snapshot = {
   metrics: [], logs: [], history: [],
 }
 
+export function pendingModelSnapshot(model: string): Snapshot {
+  return {
+    ...emptySnapshot,
+    plan: { ...emptySnapshot.plan, model },
+    runtime: { ...emptySnapshot.runtime, statusLabel: '待制定方案' },
+  }
+}
+
 export interface DeploymentReviewItem {
   id: string
   title: string
@@ -189,12 +205,13 @@ export type Destination =
   | { tab: 'machines' }
   | { tab: 'scripts'; scriptId?: string }
   | { tab: 'monitoring'; machineId?: string }
-  | { tab: 'logs'; filter?: LogFilter }
+  | { tab: 'logs'; logMode?: 'runs' | 'service'; filter?: LogFilter }
 
 export type Tab = Destination['tab']
 
 export interface AgentRequest {
   realTaskId?: string
+  realScriptLogs?: boolean
   text: string
   logs?: Log[]
 }

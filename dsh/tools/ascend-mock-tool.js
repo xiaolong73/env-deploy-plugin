@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isIPv4 } from 'node:net'
 import { isDeepStrictEqual } from 'node:util'
-import { ascendRoot, validAscendVersion } from './ascend-versions.js'
+import { ascendRoot, validAscendVersion } from '../shared/ascend-versions.js'
 
 const string = { type: 'string', minLength: 1 }
 const array = (items) => ({ type: 'array', minItems: 1, items })

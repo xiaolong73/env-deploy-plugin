@@ -1,6 +1,6 @@
 import { access } from 'node:fs/promises'
 
-const bundle = new URL('../dist/host/ascend-docs.js', import.meta.url)
+const bundle = new URL('../../../dist/host/ascend-docs.js', import.meta.url)
 
 export async function loadAscendDocs() {
   // Check the build before importing it so a source checkout gets installation instructions.

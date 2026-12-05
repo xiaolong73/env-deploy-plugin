@@ -3,8 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createTaskService } from '../dsh/task-service.js'
-import { openTaskStore } from '../dsh/task-store.js'
+import { createTaskService } from '../dsh/infrastructure/http/task-service.js'
+import { openTaskStore } from '../dsh/infrastructure/storage/task-store.js'
 
 const token = 'test-token'
 
@@ -127,7 +127,7 @@ test('非回环地址必须配置令牌', async () => {
 test('多机采集、工作台续读、诊断补查及停止后的归档', async () => {
   const { PassThrough } = await import('node:stream')
   const { EventEmitter } = await import('node:events')
-  const { liveLogResponse, registerLogWatchTool, registerRealLogQuery } = await import('../dsh/live-log-tools.js')
+  const { liveLogResponse, registerLogWatchTool, registerRealLogQuery } = await import('../dsh/tools/live-log-tools.js')
   const directory = await mkdtemp(join(tmpdir(), 'dsh-log-watch-'))
   const store = openTaskStore({ directory })
   const processes = []

@@ -4,7 +4,7 @@
 
 Agent 将脚本和配置保存到工作区后，可通过 `record_ascend_scripts` 同步文件路径和正文，在右侧「脚本」页审阅。
 
-总览从上到下固定显示任务摘要、五阶段进度、拓扑、官方部署方案、确认与预检、异常与资源，以及参数、参考文档、历史事件和验证结果。真实脚本交付记录在进度卡内单独展开。运行事件只更新这些区域的数据，空项显示待采集或暂无记录；页签、筛选和展开状态由用户控制。顶部可以在「部署工作台」和「测试工作台」之间切换。测试工作台包含精度测试、性能测试和硬件测试，当前提供结果展示界面。
+总览从上到下固定显示任务摘要、五阶段进度、拓扑、官方部署方案、确认与预检、异常与资源，以及参数、参考文档、历史事件和验证结果。进度卡显示真实脚本上传状态，详细记录在「脚本」页。运行事件只更新这些区域的数据，空项显示待采集或暂无记录；页签、筛选和展开状态由用户控制。顶部可以在「部署工作台」和「测试工作台」之间切换。测试工作台包含精度测试、性能测试和硬件测试，当前提供结果展示界面。
 
 页面顺序、固定字段和数据更新规则见[右侧工作台结构](docs/workbench-layout.md)。
 
@@ -14,7 +14,7 @@ Agent 将脚本和配置保存到工作区后，可通过 `record_ascend_scripts
 
 在已安装插件的 DSH Desktop 中，从会话底部选择一个支持工具调用的模型。也可以在项目目录运行 `npm run demo:dsh` 启动隔离的 DSH Web 环境，按提示选择工作区并配置支持工具调用的模型。
 
-1. 在对话框发送「帮我部署 DeepSeek-V4.1-Flash 模型」。先选择 vLLM Ascend 中文文档版本，再从该版本的教程中选择部署方案。快捷版本为 v0.30.0、v0.23.0、v0.18.0，也可输入其他已发布的版本。
+1. 在对话框发送「帮我部署 DeepSeek-V4.1-Flash 模型」。Agent 先登记待部署模型，右侧「总览」立即显示模型名与「待制定方案」；登记不会创建或启动部署任务。接着选择 vLLM Ascend 中文文档版本，再从该版本的教程中选择部署方案。快捷版本为 v0.30.0、v0.23.0、v0.18.0，也可输入其他已发布的版本。
 2. 在右侧工作台的「总览」展开「官方部署方案」，进入「填写目标机器」。填写每台机器的主机名、IPv4、角色、网卡和可用 NPU 型号及数量。
 3. 分别确认镜像和权重。选择镜像拉取或复用，核对具体 Tag 或 Digest。选择权重下载或复用，填入权重的来源或已有版本、格式及目标路径。官方候选附带原文章节链接。
 4. 选择部署片段，把识别到的节点和网卡参数绑定到已确认的机器。确认权重的路径会带入模型权重占位符。
@@ -42,6 +42,16 @@ Agent 会查询官方文档并生成部署方案和脚本。右侧「模型部�
 
 在独立预览的对话框里发送「帮我模拟部署 DeepSeek-V4.1-Flash 模型」，可以体验三台机器的 2P1D 拓扑、日志、资源准备和执行部署两次确认，以及模拟推理验证。DSH 会话使用上面的 Skill 演练流程。
 
+## 总览：真实部署任务
+
+选择官方章节后，总览显示 vLLM Ascend 和可从章节确认的部署方式。需要追踪整次真实部署时，启动任务服务（命令见「多机实时日志」），并在当前会话确认创建任务。Agent 保存完整拓扑后发起 DSH 方案审批；批准绑定到当前版本，不会自动上传或启动。随后同一任务分别记录开始、阶段证据和验收结果。多个目标可用 `ascend_script_delivery` 的 `batch_upload` 一次审批；「脚本」页分目标显示结果。任务记录由任务服务保存；若长会话的早期事件未载入，可在原会话按部署任务 ID 请求查询。脚本执行、日志采集和部署任务各用自己的 ID，单独执行脚本不会改变整次部署的计时或结果。
+
+## 跟踪已审阅脚本的执行
+
+在对话中明确要求运行，例如「在 `ops@node-01` 执行 `/opt/deploy/scripts/download-weights.sh`，并跟踪权重下载日志」。Agent 使用 `run_ascend_script`，经一次 DSH 审批后，通过本机 OpenSSH 执行远端已存在的 Bash 脚本，并流式采集 stdout/stderr。只上传、只查看日志或只审阅脚本时不会启动脚本。权重下载和镜像拉取建议拆成各自脚本，工作台据此分类，不猜测百分比或子步骤。
+
+总览显示机器、脚本、运行状态和最近输出；「脚本」页可查看每次执行结果，「查看日志」可直达该机器本次执行的只读终端，也可在「日志 → 部署执行日志」切换终端与列表。终端不生成摘要，可区分 stdout/stderr，并保留已采集内容的缩进和空行；敏感数据仍会脱敏，终端控制序列不执行，过长的行可能截断。运行跟踪只保留在当前 DSH 进程内，最多每次 60 行，不是持久归档；重启 DSH 或 SSH 断线后不能据此断言远端进程已停止。手动启动的脚本不会自动标为运行中，已有远端日志仍可用下面的跟读功能。
+
 ## 多机实时日志
 
 在具有目标节点 SSH 配置和已知主机密钥的控制机上启动任务服务，并在安装本插件的 DSH 会话中打开「模型部署 → 当前会话 → 日志」。
@@ -68,15 +78,15 @@ DSH 默认连接本机 4319 端口。服务在其他地址时，为 DSH 进程�
 
 ## 普通 Linux 服务器的脚本交付验收
 
-在已有 SSH 密钥或 SSH agent 配置、主机密钥已受信任的环境中，选择支持工具调用的 DSH 模型，发送「使用 vllm-ascend-deployment Skill 给 SSH 目标 `my-linux-test` 做脚本交付验收」。目标需支持 SFTP 并允许新建交付目录。Agent 会先展示脚本、交付目录和 SHA-256。通过 DSH 确认后，工具真实上传并回读校验，返回目录和 SHA-256。这一步仅验证文件交付。
+在有 SSH 登录权限的环境中，可发送「把已审阅的 Bash 脚本上传到 `ops@node-01` 的 `/opt/deploy/scripts`」。工具经一次审批后创建缺失的目标目录并上传，只写指定目录、不覆盖同名文件、不执行脚本；没有目录时会询问，不会默认使用 `/root`。默认不回读，需严格验收时请明确要求 SHA-256 校验。SSH2 使用直接连接（默认端口 22）；依赖 OpenSSH 别名或端口配置时使用命令行后端。
 
-右侧「部署进度」会同步 DSH 审批、SFTP 上传与回读结果。在「真实脚本交付」中可以核对 SSH 目标、远端目录、文件大小和 SHA-256。仅做脚本分发验收时，服务启动与推理验证显示为「未执行」。
+右侧总览显示上传状态，「脚本 → 分发文件」显示目标、目录、文件和失败详情。只有启用校验并通过的上传记录才提供新 SHA-256。
 
 也可发送「使用 vllm-ascend-deployment Skill 登记机器 `my-linux-test`，地址 `192.0.2.10`，SSH 用户 `ops`，SSH 端口 `2222`」，再到右侧「机器」页签查看。只填已知字段即可，密码和私钥不属于机器清单。
 
 ## 构建与安装
 
-通过 Git 分发时，先克隆仓库或下载源码，然后在源码目录使用 Node.js 22.17 或更高版本执行以下命令。Git 源码不含构建目录 `dist/`。`npm pack` 会先构建，再生成 `dsh-plugin-model-deployment-0.1.24.tgz`。
+通过 Git 分发时，先克隆仓库或下载源码，然后在源码目录使用 Node.js 22.17 或更高版本执行以下命令。Git 源码不含构建目录 `dist/`。`npm pack` 会先构建，再生成 `dsh-plugin-model-deployment-0.1.27.tgz`。
 
 ```sh
 npm ci
@@ -90,7 +100,7 @@ npm pack
 先用 ⌘Q 退出 DSH Desktop，再将安装包添加到 Desktop profile。macOS 可在项目目录运行：
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.24.tgz --offline
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.27.tgz --offline
 ```
 
 重启 DSH Desktop，展开右侧栏，从「开始」页打开「模型部署」。工作台顶部会显示已加载的插件版本。在 DSH 对话中发起部署后，可在右侧跟踪进度。若 profile 通过链接加载本地工作区，执行 `npm run build` 后完整退出并重开 DSH Desktop 即可。仅关闭窗口或刷新页面会保留原来的插件进程。
@@ -103,7 +113,7 @@ npm pack
 
 ```sh
 dsh --profile model-deployment-demo --from-default-profile web --dump-config
-dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.24.tgz --offline
+dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.27.tgz --offline
 dsh --profile model-deployment-demo
 ```
 

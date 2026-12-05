@@ -1,4 +1,4 @@
-import { demoLogCases } from './demo-log-evidence.js'
+import { demoLogCases } from '../shared/demo-log-evidence.js'
 
 export function registerAscendLogTool(ctx) {
   return ctx.tools.register({

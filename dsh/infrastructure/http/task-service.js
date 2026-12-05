@@ -1,8 +1,8 @@
 import { timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import { isIP } from 'node:net'
-import { TASK_CONTRACT_VERSION } from './contract.js'
-import { createLogCollectors, validateSources } from './log-watch.js'
+import { TASK_CONTRACT_VERSION } from '../../domain/contract.js'
+import { createLogCollectors, validateSources } from '../../service/log-watch.js'
 
 const defaultLimit = 1024 * 1024
 
@@ -56,14 +56,14 @@ function statusFor(error) {
 /**
  * Local HTTP facade over the task store. This is the scaffolding for the
  * resident deployment service: DSH tools and the workbench read the same task.
- * @param {{ store: ReturnType<typeof import('./task-store.js').openTaskStore>, token?: string, host?: string, logger?: Pick<Console, 'warn'> }} options
+ * @param {{ store: ReturnType<typeof import('../storage/task-store.js').openTaskStore>, token?: string, host?: string, logger?: Pick<Console, 'warn'> }} options
  */
-export function createTaskService({ store, token = process.env.DSH_DEPLOY_TOKEN, host = '127.0.0.1', logger = console, launchLogProcess } = {}) {
+export function createTaskService({ store, token = process.env.DSH_DEPLOY_TOKEN, host = '127.0.0.1', logger = console, launchLogProcess, ssh } = {}) {
   if (!store) throw new Error('任务服务需要 openTaskStore 创建的存储。')
   if (!token && !loopback(host)) throw new Error('绑定非回环地址时必须设置 DSH_DEPLOY_TOKEN。')
   if (!token) logger.warn?.('任务服务未设置 DSH_DEPLOY_TOKEN，仅接受本机请求。')
 
-  const collectors = createLogCollectors(store, launchLogProcess)
+  const collectors = createLogCollectors(store, launchLogProcess, ssh?.stream)
   const server = createServer(async (request, response) => {
     try {
       const url = new URL(request.url ?? '/', 'http://localhost')

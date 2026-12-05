@@ -1,7 +1,8 @@
-import { useState } from 'react'
-import { Activity, Clock3, Cpu, Gauge, Server, Thermometer, Zap } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Activity, Clock3, Cpu, Gauge, RefreshCw, Server, Thermometer, Zap } from 'lucide-react'
 import type { Machine, MachineMetrics, NpuMetrics } from './model'
-import { Badge, Disclosure, Meter } from './ui'
+import { Badge, Meter } from './ui'
+import { STALE_AFTER, useMachineMetrics } from './use-machine-metrics'
 
 function NpuCard({ device }: { device: NpuMetrics }) {
   const hbmPercent = device.memoryUsed != null && device.memoryTotal != null && device.memoryTotal > 0
@@ -26,44 +27,94 @@ function NpuCard({ device }: { device: NpuMetrics }) {
   </article>
 }
 
-export function Monitoring({ machines, metrics, initialMachineId }: {
+type RegisteredMachine = { target: string; address?: string; username?: string; hostname?: string }
+
+const ageText = (ms: number) => {
+  // 刷新拿到的新样本可能比上一次 5 秒 tick 更新，夹到 0 避免出现「-3 秒前」。
+  const elapsed = Math.max(0, ms)
+  return elapsed < 60000 ? `${Math.round(elapsed / 1000)} 秒前` : `${Math.round(elapsed / 60000)} 分钟前`
+}
+
+/** 展示用机器名：去掉演练环境的前缀，优先用登记或探测到的真实主机名。 */
+function displayName(machine: Machine | undefined, registered: RegisteredMachine | undefined) {
+  const real = registered?.hostname?.trim()
+  if (real) return real
+  return (machine?.hostname ?? '').replace(/^demo-/, '')
+}
+
+export function Monitoring({ machines, metrics, initialMachineId, registered }: {
   machines: Machine[]
   metrics: MachineMetrics[]
   initialMachineId?: string
+  registered?: RegisteredMachine[]
 }) {
   const [machineId, setMachineId] = useState(initialMachineId)
+  const [now, setNow] = useState(Date.now)
   const machine = machines.find((item) => item.id === machineId) ?? machines[0]
-  const current = metrics.find((item) => item.machineId === machine?.id)
+  const snapshotSample = metrics.find((item) => item.machineId === machine?.id)
+  // 登记时的用户名（如 root）决定 SSH 登录身份；缺省时退回快照里的目标。
+  const record = registered?.find((item) => [item.target, item.address].includes(machine?.ip ?? '')
+    || [item.target, item.address].includes(machine?.hostname ?? ''))
+  const base = machine?.target ?? machine?.ip
+  const sshTarget = base && !base.includes('@') && record?.username ? `${record.username}@${base}` : base
+  const { sample, error, at, loading, reload } = useMachineMetrics({ target: sshTarget, machineId: machine?.id })
+  const current = sample ?? snapshotSample
+  const devices = current?.devices ?? []
+  const age = at ? Math.max(0, now - at) : Infinity
+  const stale = Boolean(sample) && age > STALE_AFTER
+  const name = displayName(machine, record)
+
+  // 相对时间每 5 秒刷新一次，避免"刚刚"永远不变。
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 5000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  // 采样时刻一更新就把基准对齐到当下，刷新后立即显示「0 秒前」而不是等下一次 tick。
+  useEffect(() => {
+    if (at) setNow(Date.now())
+  }, [at])
+
+  const badge = loading && !sample ? ['pending', '采集中']
+    : error && !sample ? ['failed', '采集失败']
+      : sample && stale ? ['warning', '数据过期']
+        : sample ? ['success', '实时采样']
+          : ['pending', machine ? '未采样' : '未采集']
 
   return <div className="tab-content">
     <header className="tab-page-heading">
       <h2>机器监控</h2>
-      <label className="machine-select"><Server size={16} />
-        <select aria-label="选择目标机器" disabled={!machine} value={machine?.id ?? ''} onChange={(event) => setMachineId(event.target.value)}>
-          {!machine && <option value="">暂无机器</option>}
-          {machines.map((item) => <option value={item.id} key={item.id}>{item.hostname}</option>)}
-        </select>
-      </label>
+      <div className="monitoring-actions">
+        <label className="machine-select"><Server size={16} />
+          <select aria-label="选择目标机器" disabled={!machine} value={machine?.id ?? ''} onChange={(event) => setMachineId(event.target.value)}>
+            {!machine && <option value="">暂无机器</option>}
+            {machines.map((item) => <option value={item.id} key={item.id}>
+              {displayName(item, registered?.find((row) => [row.target, row.address].includes(item.ip) || [row.target, row.address].includes(item.hostname)))}
+            </option>)}
+          </select>
+        </label>
+        <button type="button" className="text-button" onClick={reload} disabled={!sshTarget || loading}>
+          <RefreshCw size={14} />{loading ? '采集中' : '刷新'}
+        </button>
+      </div>
     </header>
 
-      <section className="surface machine-summary">
-        <span className="summary-icon"><Server size={23} /></span>
-        <div><h3 className="mono">{machine?.hostname ?? '暂无监控数据'}</h3><p className="mono">{machine ? `${machine.ip} · ${machine.npuType} × ${machine.npuCount}` : '—'}</p></div>
-        <Badge status={!machine ? 'pending' : machine.online ? 'success' : 'failed'}>{!machine ? '未采集' : machine.online ? '在线' : '离线'}</Badge>
-        <small className="quiet machine-time"><Clock3 size={14} />{current?.collectedAt ? `更新于 ${current.collectedAt}` : '采集时间未知'}</small>
-      </section>
-      <div className="section-heading"><h3><Activity size={17} /> NPU 设备</h3>
-        {current?.status === 'stale' ? <Badge status="warning">数据过期</Badge> : current?.status === 'current' ? <span>{current.devices.length} 张设备</span> : <Badge status="pending">采集状态未知</Badge>}
-      </div>
-      {current?.devices.length ? <div className="npu-grid">{current.devices.map((device) => <NpuCard key={device.id} device={device} />)}</div>
-        : <div className="surface empty"><Cpu size={24} />暂无 NPU 指标</div>}
-      <div className="overview-details monitoring-details">
-        <Disclosure title="主机资源与容器">
-          {current && Object.keys(current.details).length > 0 ? <dl className="detail-grid">
-            {Object.entries(current.details).map(([label, value]) => <div key={label}><dt>{label}</dt><dd className="mono">{value}</dd></div>)}
-          </dl> : <p className="muted">主机资源指标未知</p>}
-        </Disclosure>
-        <Disclosure title="NPU 历史趋势"><p className="muted">暂无历史样本</p></Disclosure>
-      </div>
+    <section className="surface machine-summary">
+      <span className="summary-icon"><Server size={23} /></span>
+      <div><h3 className="mono">{name || '暂无监控数据'}</h3><p className="mono">{machine ? `${machine.ip} · ${machine.npuType} × ${machine.npuCount}` : '—'}</p></div>
+      <Badge status={badge[0] as 'pending' | 'failed' | 'warning' | 'success'}>{badge[1]}</Badge>
+      <small className="quiet machine-time"><Clock3 size={14} />{current?.collectedAt
+        ? `更新于 ${current.collectedAt}${at && Number.isFinite(age) ? ` · ${ageText(age)}` : ''}`
+        : '采集时间未知'}</small>
+    </section>
+
+    {error && <p className="muted monitoring-error">{error}{sample ? '（下方为上一次成功采集的结果）' : ''}</p>}
+
+    <div className="section-heading"><h3><Activity size={17} /> NPU 设备</h3>
+      {stale ? <Badge status="warning">数据过期</Badge>
+        : devices.length ? <span>{devices.length} 张设备</span> : <Badge status="pending">采集状态未知</Badge>}
+    </div>
+    {devices.length ? <div className="npu-grid">{devices.map((device) => <NpuCard key={device.id} device={device} />)}</div>
+      : <div className="surface empty"><Cpu size={24} />{sshTarget ? '暂无 NPU 指标' : '这台机器没有登记 SSH 目标，无法采样'}</div>}
   </div>
 }

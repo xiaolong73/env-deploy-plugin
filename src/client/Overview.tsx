@@ -3,8 +3,9 @@ import { ArrowDownRight, ArrowRight, ArrowUpRight, Box, CheckCircle2, ChevronDow
 import type { AgentRequest, Destination, Snapshot } from './model'
 import { Badge, deploymentApprovalCopy, Disclosure, Meter } from './ui'
 import { DeploymentProgress } from './DeploymentProgress'
-import type { SessionOperationsData } from './SessionOperations'
+import { PlanDistribution, type SessionOperationsData } from './SessionOperations'
 import { Topology } from './Topology'
+import { realDeploymentApproval, type RealDeploymentTask } from './real-deployment-summary'
 
 const reviewRows = [
   { id: 'hardware', title: '硬件与并行度' },
@@ -19,7 +20,7 @@ const artifactRows = [
   { id: 'scripts', name: '脚本分发', Icon: FileCode2 },
 ]
 
-export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, confirm, operations }: {
+export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, confirm, operations, mock, realTask }: {
   source: string
   selectedPlan?: ReactNode
   snapshot: Snapshot
@@ -27,15 +28,18 @@ export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, c
   askAgent: (request: AgentRequest) => void
   confirm?: () => void
   operations?: SessionOperationsData
+  mock: boolean
+  realTask?: RealDeploymentTask
 }) {
   const { plan, runtime } = snapshot
   const skillMode = snapshot.mode === 'skill-mock'
   const stats = [
-    ['推理框架', plan.framework],
-    ['部署方式', [plan.mode, plan.connector].filter(Boolean).join(' + ')],
-    ['部署耗时', runtime.elapsed],
-    ['任务 ID', plan.id],
+    ['推理框架', plan.framework || (!mock && plan.model ? '待选官方方案' : '')],
+    ['部署方式', [plan.mode, plan.connector].filter(Boolean).join(' + ') || (!mock && plan.model ? (selectedPlan ? '待保存拓扑' : '待选官方方案') : '')],
+    ['部署耗时', runtime.elapsed || (!mock && plan.model ? (plan.id ? '未开始' : '未创建部署任务') : '')],
+    ['任务 ID', plan.id || (!mock && plan.model ? '未创建部署任务' : '')],
   ]
+  const taskApproval = realDeploymentApproval(realTask, Boolean(realTask && operations?.planApprovalActive))
   const awaitingApproval = runtime.status === 'approval'
   const approval = runtime.approval ? deploymentApprovalCopy[runtime.approval] : {
     title: '部署方案待确认',
@@ -57,29 +61,33 @@ export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, c
       </dl>
     </section>
 
-    <DeploymentProgress phases={runtime.phases} operations={operations} />
-    <Topology plan={plan} runtime={runtime} navigate={navigate} />
-
-    <Disclosure title="官方部署方案" id="official-plan" meta={selectedPlan ? '已选章节' : '待选择'}>
-      {selectedPlan ?? <p className="muted">暂无已选官方章节</p>}
-    </Disclosure>
-
     <section className="surface" aria-label="部署确认">
       <header className="card-header"><h3>部署确认</h3>
-        <Badge status={awaitingApproval ? 'approval' : 'pending'}>{awaitingApproval ? '待确认' : '暂无待确认事项'}</Badge>
+        {mock ? <Badge status={awaitingApproval ? 'approval' : 'pending'}>{awaitingApproval ? '待确认' : '暂无待确认事项'}</Badge>
+          : <Badge status={taskApproval.status}>{taskApproval.label}</Badge>}
       </header>
       <div className="review-banner">
         <div>
-          <strong>{awaitingApproval ? approval.title : '审批状态'}</strong>
-          <p>{awaitingApproval ? (skillMode ? '请在当前对话中完成本阶段确认。' : approval.detail) : '当前没有待处理的审批。'}</p>
+          <strong>{mock && awaitingApproval ? approval.title : !mock && plan.version ? `方案 ${plan.version} · ${taskApproval.label}` : '审批状态'}</strong>
+          <p role={!mock ? 'status' : undefined}>{mock ? (awaitingApproval ? (skillMode ? '请在当前对话中完成本阶段确认。' : approval.detail) : '当前没有待确认的部署阶段。') : taskApproval.detail}</p>
         </div>
         <div className="review-actions">
-          <button className="secondary-button" disabled={!plan.scripts.length && !operations?.scripts?.length} onClick={() => navigate({ tab: 'scripts' })}>审阅脚本 <ArrowRight size={14} /></button>
-          <button className="secondary-button" onClick={() => navigate({ tab: 'overview', section: 'plan-references' })}>参考文档</button>
-          <button className="primary-button" disabled={!awaitingApproval || !confirm} onClick={confirm}>确认当前阶段</button>
+          <button className="secondary-button" disabled={!plan.scripts.length && !operations?.scripts?.length && !operations?.delivery && !operations?.batchDelivery} onClick={() => navigate({ tab: 'scripts' })}>审阅脚本 <ArrowRight size={14} /></button>
+          <button className="secondary-button" disabled={!plan.sources.length && !selectedPlan}
+            onClick={() => navigate({ tab: 'overview', section: plan.sources.length ? 'plan-references' : 'official-plan' })}>参考文档</button>
+          {mock && confirm && <button className="primary-button" disabled={!awaitingApproval} onClick={confirm}>确认当前阶段</button>}
         </div>
       </div>
+      {realTask?.plan?.distribution && <PlanDistribution targets={realTask.plan.distribution} />}
     </section>
+
+    <DeploymentProgress phases={runtime.phases} task={realTask} planDeliveryProgress={operations?.planDeliveryProgress} registeredCount={operations?.machines?.length ?? 0} mock={mock} selected={Boolean(selectedPlan)} />
+    <Topology key={`${plan.id}:${plan.version}`} plan={plan} runtime={runtime} navigate={navigate} real={!mock} savedPlan={Boolean(realTask?.plan)} registered={operations?.machines} />
+
+    <Disclosure title="官方部署方案" id="official-plan" meta={selectedPlan ? '已选章节' : '待选择'}>
+      {selectedPlan ?? <p className="muted">{plan.model && !plan.id ? '请在当前对话确认文档版本并选择官方章节。' : '暂无已选官方章节'}</p>}
+    </Disclosure>
+
     <section className="surface" aria-labelledby="deployment-review-title">
       <header className="card-header">
         <div className="card-title"><ClipboardCheck size={18} aria-hidden="true" /><h3 id="deployment-review-title">部署预检</h3></div>
@@ -124,7 +132,15 @@ export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, c
         <header className="card-header">
           <div className="card-title"><Box size={17} /><h3 id="resources-title">资源准备</h3></div>
         </header>
-        <div className="artifact-list">
+        {!mock && <div className="artifact-list">
+          <Badge status={realTask?.steps?.prepare?.status ?? 'pending'} />
+          <p className="run-notice">{realTask?.steps?.prepare?.detail ?? '暂无任务级资源准备记录。独立脚本执行记录请到脚本页查看。'}</p>
+          {realTask?.plan && <dl className="detail-grid">
+            <div><dt>模型权重</dt><dd className="mono">{realTask.plan.weights}</dd></div>
+            <div><dt>容器镜像</dt><dd className="mono">{realTask.plan.image}</dd></div>
+          </dl>}
+        </div>}
+        {mock && <div className="artifact-list">
           {artifactRows.map(({ id, name, Icon }) => {
             const artifact = runtime.artifacts.find((item) => item.id === id)
             const status = artifact?.status ?? 'pending'
@@ -136,7 +152,7 @@ export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, c
               <div className="artifact-detail"><p>{artifact?.detail || '暂无资源记录'}</p><Meter value={artifact?.progress ?? null} color="blue" /></div>
             </details>
           })}
-        </div>
+        </div>}
       </section>
     </div>
     <div className="overview-details">

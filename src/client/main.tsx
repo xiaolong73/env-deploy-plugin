@@ -1,21 +1,23 @@
-import { StrictMode, useEffect, useMemo, useRef, useState } from 'react'
+import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Braces, ChevronRight, Clipboard, FlaskConical, PanelLeft, PanelLeftClose, Sparkles, Workflow } from 'lucide-react'
 import { Agent, type Message } from './Agent'
 import { DeploymentPanel } from './DeploymentPanel'
 import { TestingPanel } from './TestingPanel'
 import { OfficialPlan } from './OfficialPlan'
-import { officialVersions } from '../../dsh/ascend-versions.js'
+import { officialVersions } from '../../dsh/shared/ascend-versions.js'
 import { version as pluginVersion } from '../../package.json'
 import { demoReply, initialPrompt, scenarios, type Scenario } from './demo'
 import type { AgentRequest, Destination, Snapshot } from './model'
-import { formatLogEvidence, scriptLocationLabel } from './model'
+import { formatLogEvidence, pendingModelSnapshot, scriptLocationLabel } from './model'
 import { copyText } from './ui'
-import { deploymentModel, deploymentReply, simulationRequested } from '../../dsh/demo-intent.js'
-import { kvTimeoutCase } from '../../dsh/demo-log-evidence.js'
+import { deploymentModel, deploymentReply, simulationRequested } from '../../dsh/shared/demo-intent.js'
+import { kvTimeoutCase } from '../../dsh/shared/demo-log-evidence.js'
 import { approveJob, jobFinished, jobFromLocation, workflowSnapshot, type DemoJob } from './workflow'
 import { skillSnapshot, type SkillTask } from './skill-workflow'
 import type { SessionOperationsData } from './SessionOperations'
+import { ascendFramework } from '../../dsh/shared/official-summary.js'
+import { realDeploymentElapsed, realDeploymentPlan, realDeploymentStatus, type OfficialSelection, type RealDeploymentTask } from './real-deployment-summary'
 import './styles.css'
 
 const locationParams = new URLSearchParams(window.location.search)
@@ -25,10 +27,14 @@ const initialVersion = locationParams.get('version') ?? officialVersions[0]
 
 function App({ embedded }: { embedded: boolean }) {
   const [skillTask, setSkillTask] = useState<SkillTask>()
+  const [sessionConnected, setSessionConnected] = useState<boolean>()
   const [operations, setOperations] = useState<SessionOperationsData>()
   const [job, setJob] = useState<DemoJob | undefined>(() => jobFromLocation(new URLSearchParams(window.location.search)))
-  const [official, setOfficial] = useState(() => embedded && initialSection && initialOfficialModel
+  const [realTask, setRealTask] = useState<RealDeploymentTask>()
+  const [official, setOfficial] = useState<OfficialSelection | undefined>(() => embedded && initialSection && initialOfficialModel
+
     ? { model: initialOfficialModel, version: initialVersion, section: initialSection } : undefined)
+  const [registeredModel, setRegisteredModel] = useState<string>()
   const [scenario, setScenario] = useState<Scenario | 'idle' | 'workflow'>(!embedded && job ? 'workflow' : 'idle')
   const [now, setNow] = useState(Date.now)
   const [preview, setPreview] = useState<Snapshot>()
@@ -47,6 +53,27 @@ function App({ embedded }: { embedded: boolean }) {
   const example = scenario === 'running' || scenario === 'planned' ? scenarios[scenario].snapshot : undefined
   const currentSkillSnapshot = useMemo(() => skillTask && skillSnapshot(skillTask), [skillTask])
   const snapshot = skillMode ? currentSkillSnapshot : (activeJob ? workflowSnapshot(activeJob, now) : example && (preview ?? example))
+  const pendingModel = sessionView && (registeredModel ?? realTask?.model ?? official?.model)
+  const [resolvedOfficial, setResolvedOfficial] = useState<{ key: string; mode: string }>()
+  const officialKey = official ? JSON.stringify([official.model, official.version, official.section]) : ''
+  const resolveMode = useCallback((mode: string) => setResolvedOfficial({ key: officialKey, mode }), [officialKey])
+  const pending = pendingModel ? pendingModelSnapshot(pendingModel) : undefined
+  const currentReal = sessionView && !snapshot && realTask?.model === pendingModel ? realTask : undefined
+  const taskPlan = useMemo(() => realDeploymentPlan(currentReal), [currentReal])
+  const [realStatus, realLabel] = currentReal?.status === 'awaiting-approval' && currentReal.approvalState === 'approved'
+    ? ['success', '方案已批准 · 待开始'] as const
+    : currentReal?.status === 'awaiting-approval' && currentReal.approvalState === 'denied' && !operations?.planApprovalActive
+      ? ['warning', '方案未获批准'] as const
+      : currentReal ? realDeploymentStatus[currentReal.status] : ['pending', official ? '已选官方方案' : '待制定方案'] as const
+  const displaySnapshot: Snapshot | undefined = snapshot ?? (pending && {
+    ...pending,
+    plan: { ...pending.plan, ...taskPlan,
+      framework: currentReal?.framework ?? (official ? official.framework ?? ascendFramework : ''),
+      mode: currentReal?.deploymentMode || official?.deploymentMode || (resolvedOfficial?.key === officialKey ? resolvedOfficial.mode : '') },
+    runtime: { ...pending.runtime, status: realStatus, statusLabel: realLabel,
+      elapsed: currentReal ? realDeploymentElapsed(currentReal, now) : '',
+      verification: currentReal?.steps?.verify?.detail ?? (currentReal?.status === 'succeeded' ? '真实部署任务已记录推理验证通过。' : pending.runtime.verification) },
+  })
   const approvalStep = snapshot?.runtime.approval
   const executionReview = approvalStep === 'execute'
 
@@ -56,10 +83,14 @@ function App({ embedded }: { embedded: boolean }) {
     const receive = (event: MessageEvent) => {
       if (event.origin !== origin || event.source !== window.parent) return
       if (event.data?.type !== 'model-deployment:session') return
-      const { task, official, demo, machines, delivery, scripts, progress, logView } = event.data
+      const { task, realTask, official, model, demo, machines, delivery, batchDelivery, scripts, progress, logView, runView, planApprovalActive, planDeliveryProgress } = event.data
+      setSessionConnected(event.data.sessionConnected !== false)
       setSkillTask(task)
+      setRealTask(realTask)
+      setNow(Date.now())
       setOfficial(official)
-      setOperations({ machines, delivery, scripts, progress, logView })
+      setRegisteredModel(model)
+      setOperations({ machines, delivery, batchDelivery, scripts, progress, logView, planDeliveryProgress, planApprovalActive: planApprovalActive === true, runView: typeof runView === 'string' ? runView : undefined })
       setJob((previous) => {
         if (!demo || previous?.key === demo.key) return demo ? previous : undefined
         return jobFromLocation(new URLSearchParams({ job: demo.key, model: demo.model, startedAt: String(demo.startedAt) }))
@@ -82,6 +113,13 @@ function App({ embedded }: { embedded: boolean }) {
     return () => window.clearInterval(timer)
   }, [activeJob])
 
+  useEffect(() => {
+    if (currentReal?.status !== 'running') return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [currentReal])
+
   function navigate(destination: Destination) {
     setWorkbench('deployment')
     setNavigation((current) => ({ destination, id: current.id + 1 }))
@@ -103,16 +141,18 @@ function App({ embedded }: { embedded: boolean }) {
     }
     let response = '当前没有部署任务。请先输入部署需求。'
     if (target) response = '此预览支持模拟部署。可在 DSH 对话中使用部署 Skill 查阅官方文档。'
-    else if (skillMode || request.realTaskId) response = '复制分析请求，在当前对话中让日志诊断 Skill 查看证据。'
+    else if (skillMode || request.realTaskId || request.realScriptLogs) response = '复制分析请求，在当前对话中让日志诊断 Skill 查看证据。'
     else if (snapshot) response = demoReply(request, snapshot)
     const message = { request, response }
     if (embedded) {
-      const demoCase = !request.realTaskId && snapshot?.plan.id === kvTimeoutCase.taskId && request.logs?.some((log) => log.requestId)
+      const demoCase = !request.realTaskId && !request.realScriptLogs && snapshot?.plan.id === kvTimeoutCase.taskId && request.logs?.some((log) => log.requestId)
         ? `演示案例 ${kvTimeoutCase.id}` : undefined
       const skillRequest = [
         '使用 vllm-ascend-log-diagnosis Skill 分析以下部署日志。',
         request.text,
-        request.realTaskId ? `真实日志任务 ${request.realTaskId} · 选中记录 ${request.logs?.map((row) => row.id).join(", ")}。可用 get_deployment_logs 补查。` : snapshot && `任务 ID ${snapshot.plan.id} · 证据来自工作台的 Mock 日志`,
+        request.realScriptLogs ? '证据来自真实部署脚本的输出，为选中的近期日志，不是完整归档。'
+          : request.realTaskId ? `真实日志任务 ${request.realTaskId} · 选中记录 ${request.logs?.map((row) => row.id).join(", ")}。可用 get_deployment_logs 补查。`
+            : snapshot && `任务 ID ${snapshot.plan.id} · 证据来自工作台的 Mock 日志`,
         demoCase,
         request.logs?.map(formatLogEvidence).join('\n\n'),
       ].filter(Boolean).join('\n\n')
@@ -189,7 +229,7 @@ function App({ embedded }: { embedded: boolean }) {
   }
   const npuCount = [...assignedNpus.values()].reduce((count, devices) => count + devices.size, 0)
   const selectedPlan = sessionView && official
-    ? <OfficialPlan key={JSON.stringify([official.model, official.version, official.section])} {...official} />
+    ? <OfficialPlan key={officialKey} {...official} onMode={resolveMode} />
     : undefined
 
   return <div className={`app ${embedded ? 'app-embedded' : agentOpen ? 'with-agent' : 'without-agent'}`}>
@@ -223,9 +263,13 @@ function App({ embedded }: { embedded: boolean }) {
           </div>
         </div>
         <div className="workbench-view" id="deployment-workbench-view" hidden={workbench !== 'deployment'}>
-          <DeploymentPanel snapshot={snapshot} selectedPlan={selectedPlan} destination={navigation.destination} navigationId={navigation.id} navigate={navigate}
-            askAgent={askAgent} confirm={!skillMode && (embedded || activeJob) ? openApproval : undefined}
-            source={skillMode ? 'Skill 演练 · Mock' : example || activeJob ? '演示数据' : '当前会话'} operations={sessionView ? operations : undefined} />
+          {sessionView && !displaySnapshot && !operations?.machines?.length && !operations?.scripts?.length && !operations?.delivery && !operations?.batchDelivery && !operations?.runView && !operations?.logView &&
+            <p className="session-data-notice" role="status">{sessionConnected === undefined ? '正在同步 DSH 会话数据…'
+              : !sessionConnected ? '请先打开有部署操作的 DSH 会话。'
+                : '此会话当前没有同步到部署记录。请打开原部署会话；如为长会话，可向 Agent 查询原任务 ID，或重新同步已登记的机器与脚本。'}</p>}
+          <DeploymentPanel snapshot={displaySnapshot} selectedPlan={selectedPlan} destination={navigation.destination} navigationId={navigation.id} navigate={navigate}
+            askAgent={askAgent} confirm={snapshot && !skillMode && (embedded || activeJob) ? openApproval : undefined}
+            source={skillMode ? 'Skill 演练 · Mock' : example || activeJob ? '演示数据' : '当前会话'} operations={sessionView ? operations : undefined} realTask={currentReal} />
         </div>
         <div className="workbench-view" id="testing-workbench-view" hidden={workbench !== 'testing'}>
           <TestingPanel />
@@ -235,7 +279,7 @@ function App({ embedded }: { embedded: boolean }) {
     {embedded && <dialog className="surface approval-dialog analysis-dialog" ref={analysisDialog} aria-labelledby="analysis-title">
       <form method="dialog">
         <span className="summary-icon"><Sparkles size={21} /></span>
-        <h2 id="analysis-title">{skillMode || analysis?.request.realTaskId ? '部署日志证据' : '演示日志分析'}</h2>
+        <h2 id="analysis-title">{skillMode || analysis?.request.realTaskId || analysis?.request.realScriptLogs ? '部署日志证据' : '演示日志分析'}</h2>
         <p>{analysis?.response}</p>
         {analysisEvidence && <details>
           <summary>查看 {analysis?.request.logs?.length} 条日志证据</summary>

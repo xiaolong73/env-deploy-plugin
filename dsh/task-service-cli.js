@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
-import { openTaskStore } from './task-store.js'
-import { createTaskService } from './task-service.js'
+import { openTaskStore } from './infrastructure/storage/task-store.js'
+import { createTaskService } from './infrastructure/http/task-service.js'
+import { createSshService } from './infrastructure/ssh/ssh-service.js'
 
 function option(name, fallback) {
   const index = process.argv.indexOf(`--${name}`)
@@ -13,8 +14,16 @@ const host = option('host', process.env.DSH_DEPLOY_HOST ?? '127.0.0.1')
 const token = option('token', process.env.DSH_DEPLOY_TOKEN)
 
 const store = openTaskStore({ directory })
-const service = createTaskService({ store, token, host })
-const address = await service.listen({ port, host })
+const ssh = await createSshService({ mode: 'cli' })
+const service = createTaskService({ store, token, host, ssh })
+let address
+try {
+  address = await service.listen({ port, host })
+} catch (error) {
+  ssh.dispose()
+  store.close()
+  throw error
+}
 console.log(`部署任务服务已启动：${address.url}`)
 console.log(`数据目录：${directory}`)
 if (!token) console.log('未设置 DSH_DEPLOY_TOKEN，仅接受本机请求。')
@@ -23,8 +32,12 @@ let stopping = false
 async function stop() {
   if (stopping) return
   stopping = true
-  await service.close()
-  store.close()
+  try {
+    await service.close()
+  } finally {
+    ssh.dispose()
+    store.close()
+  }
   process.exit(0)
 }
 process.on('SIGINT', stop)

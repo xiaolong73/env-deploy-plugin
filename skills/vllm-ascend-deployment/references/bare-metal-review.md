@@ -11,7 +11,7 @@
 ## 启动和验收
 
 - 在脚本审阅中说明每个启动步骤的依赖、就绪条件和失败后应停在哪一层。P/D 方案按官方顺序检查后端就绪，再检查入口能否完成推理。如果部署包含 Proxy，验收请求从 Proxy 发起，并用同一请求 ID 关联 P、D 和 Proxy 的日志。[上游启动和验证](https://github.com/xgiaogiao/npu-vllm-ascend-deploy/blob/c08de0f01da67035c56731f4692dd8cc2572976e/SKILL.md)
-- 向用户说明哪些结果来自当前 Mock 工具。工具仅返回通用健康检查与推理结果时，将逐节点就绪及请求链路证据列为待实测。已有失败证据交给 `vllm-ascend-log-diagnosis`，并携带任务 ID 和失败阶段。[部署 Mock 工具](../../../dsh/ascend-mock-tool.js) · [日志诊断 Skill](../../vllm-ascend-log-diagnosis/SKILL.md)
+- 向用户说明哪些结果来自当前 Mock 工具。工具仅返回通用健康检查与推理结果时，将逐节点就绪及请求链路证据列为待实测。已有失败证据交给 `vllm-ascend-log-diagnosis`，并携带任务 ID 和失败阶段。[部署 Mock 工具](../../../dsh/tools/ascend-mock-tool.js) · [日志诊断 Skill](../../vllm-ascend-log-diagnosis/SKILL.md)
 
 ## 版本差异示例
 

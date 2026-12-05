@@ -1,4 +1,17 @@
-const machineFields = ['target', 'address', 'username', 'port', 'networkInterface', 'role', 'npuModel', 'npuCount']
+const machineFields = ['target', 'address', 'username', 'port', 'hostname', 'networkInterface', 'role', 'npuModel', 'npuCount']
+
+/**
+ * 稳定且可读的机器 id。
+ *
+ * 前端监控页用 `machines.find(B => B.id === selected) ?? machines[0]` 选机器，
+ * 并把 id 同时当作采样缓存键。记录里没有 id 时，所有选项的值都是 undefined，
+ * 于是无论选哪台都落回第一台——所以这个字段是必需的，不是装饰。
+ * target 已被强制唯一（重复会直接报错），因此 id 天然唯一。
+ * @param {{ target: string }} machine 目标机器。
+ */
+export function machineId(machine) {
+  return `m-${String(machine.target).toLowerCase()}`
+}
 
 export function registerMachineInfoTool(ctx) {
   const hostname = { type: 'string', minLength: 1, maxLength: 253, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_.:%-]*$' }
@@ -17,6 +30,7 @@ export function registerMachineInfoTool(ctx) {
               address: { ...address, description: '使用 SSH 别名时，可补充用户明确给出的主机名或 IP。' },
               username: { type: 'string', pattern: '^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$', maxLength: 64 },
               port: { type: 'integer', minimum: 1, maximum: 65535 },
+              hostname: { ...hostname, description: '探测得到的主机名；用于工作台显示真实机器名。' },
               networkInterface: { ...hostname, maxLength: 64 },
               role: { type: 'string', enum: ['prefill', 'decode', 'colocated', 'support'] },
               npuModel: { type: 'string', pattern: '^[a-zA-Z0-9][a-zA-Z0-9 _.-]*$', maxLength: 64 },
@@ -36,9 +50,12 @@ export function registerMachineInfoTool(ctx) {
       if (new Set(machines.map(({ target }) => target.toLowerCase())).size !== machines.length) {
         throw new Error('请为每台机器提供唯一的 SSH 别名、主机名或 IP。')
       }
-      const records = machines.map((machine) => Object.fromEntries(
-        machineFields.filter((field) => machine[field] !== undefined).map((field) => [field, machine[field]]),
-      ))
+      const records = machines.map((machine) => ({
+        id: machineId(machine),
+        ...Object.fromEntries(
+          machineFields.filter((field) => machine[field] !== undefined).map((field) => [field, machine[field]]),
+        ),
+      }))
       return { source: 'user', machines: records }
     },
   })

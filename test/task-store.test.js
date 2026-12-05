@@ -3,8 +3,8 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { validateTaskSnapshot } from '../dsh/contract.js'
-import { openTaskStore } from '../dsh/task-store.js'
+import { validateTaskSnapshot } from '../dsh/domain/contract.js'
+import { openTaskStore } from '../dsh/infrastructure/storage/task-store.js'
 
 const plan = {
   model: 'DeepSeek-V4.1-Flash',

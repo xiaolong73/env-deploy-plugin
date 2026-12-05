@@ -1,5 +1,5 @@
 import { load } from 'cheerio'
-import { ascendRoot, officialVersions, validAscendVersion } from '../../dsh/ascend-versions.js'
+import { ascendRoot, officialVersions, validAscendVersion } from '../../dsh/shared/ascend-versions.js'
 
 const defaultVersion = officialVersions[0]
 const articleSelector = 'article.md-content__inner, article.bd-article, div[role="main"].document'

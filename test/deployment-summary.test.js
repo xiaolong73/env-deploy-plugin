@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { officialDeploymentMode } from '../dsh/shared/official-summary.js'
+import { createDeploymentTaskService } from '../dsh/service/deployment-task.js'
+import { registerDeploymentTaskTool } from '../dsh/tools/deployment-task-tool.js'
+import { openTaskStore } from '../dsh/infrastructure/storage/task-store.js'
+import { realDeploymentElapsed } from '../src/client/real-deployment-summary.ts'
+import { deploymentStages } from '../src/client/deployment-stages.ts'
+
+test('官方部署方式只显示可从章节确认的数据', () => {
+  assert.equal(officialDeploymentMode({ topology: '2:1', title: 'A3' }), '2P1D')
+  assert.equal(officialDeploymentMode({ title: '单实例部署' }), '单实例')
+  assert.equal(officialDeploymentMode({ title: 'PD 分离部署' }), 'PD 分离')
+  assert.equal(officialDeploymentMode({ title: '部署指南' }), '')
+})
+
+test('真实部署保存同一 ID 和起止时间，并与其他会话及日志任务隔离', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-deploy-summary-'))
+  const store = openTaskStore({ directory })
+  try {
+    let now = '2026-12-05T01:00:00.000Z'
+    const tasks = createDeploymentTaskService({
+      now: () => now,
+      lookup: async (_model, { section }) => section === 'a3' ? { status: 'selected', selected: { topology: '2:1' } } : { status: 'section-not-found' },
+      request: async (path, { method, body } = {}) => {
+        if (path === '/tasks') return { task: store.createTask(body) }
+        const id = path.split('/')[2].split('?')[0]
+        if (path.endsWith('/plan')) return { task: await store.savePlan(id, body.plan, body) }
+        return { task: method === 'PATCH' ? store.updateTask(id, body) : store.requireTask(id) }
+      },
+    })
+    const model = 'DeepSeek-V4.1-Flash'
+    const input = { action: 'create', model, version: 'v0.30.0', section: 'a3' }
+    await assert.rejects(tasks.record('owner', { ...input, section: 'missing' }), /未找到/)
+    const created = await tasks.record('owner', input)
+    assert.match(created.id, /^task-/)
+    assert.equal(created.status, 'planning')
+    assert.equal(created.framework, 'vLLM Ascend')
+    assert.equal(created.deploymentMode, '2P1D')
+    assert.equal(realDeploymentElapsed(created, Date.parse(now)), '未开始')
+    const taskId = created.id
+    const log = store.createTask({ model, mode: 'real', logWatch: { owner: 'owner', sources: [] } })
+    await assert.rejects(tasks.record('owner', { action: 'status', taskId: log.id }), /不是当前会话/)
+    await assert.rejects(tasks.record('other', { action: 'start', taskId }), /不是当前会话/)
+    const plan = {
+      nodes: [{ target: 'user@host1', role: 'prefill', devices: [0], npuCount: 1 }, { target: 'user@host2', role: 'decode' }],
+      links: [{ source: 'user@host1', target: 'user@host2', type: 'kv', protocol: 'Mooncake' }],
+      image: '复用镜像', weights: '复用权重', startup: '先后端再入口', acceptance: '实际推理',
+      distribution: ['user@host1', 'user@host2'].map((target) => ({ target, destination: '/opt/deploy',
+        files: [{ name: 'start.sh', sha256: 'a'.repeat(64) }] })),
+    }
+    const revised = await tasks.record('owner', { action: 'save_plan', taskId, plan })
+    assert.equal(revised.status, 'awaiting-approval')
+    assert.equal(revised.plan.links.length, 1)
+    let decision = 'denied'
+    let approvals = 0
+    const tool = registerDeploymentTaskTool({ tools: { register: (value) => value }, approval: {
+      request: async ({ reason }) => { approvals++; assert.match(reason, /user@host1.*user@host2/); return decision },
+    } }, tasks)
+    const caller = { agent: { session: { id: 'owner' } } }
+    const originalBinding = { taskId, planVersion: revised.planVersion }
+    await assert.rejects(tasks.record('owner', { action: 'start', ...originalBinding }), /先人工确认/)
+    assert.equal((await tool.execute({ action: 'request_approval', ...originalBinding }, caller)).approvalState, 'denied')
+    decision = 'allowed-once'
+    assert.equal((await tool.execute({ action: 'request_approval', ...originalBinding }, caller)).approvalState, 'approved')
+    assert.equal((await tool.execute({ action: 'request_approval', ...originalBinding }, caller)).approvalState, 'approved')
+    assert.equal(approvals, 2)
+    const modified = await tasks.record('owner', { action: 'save_plan', taskId, plan: { ...plan, image: '更新镜像' } })
+    assert.equal(modified.approvalState, undefined)
+    await assert.rejects(tasks.assertApproved('owner', taskId, revised.planVersion), /版本已变更/)
+    const binding = { taskId, planVersion: modified.planVersion }
+    await tool.execute({ action: 'request_approval', ...binding }, caller)
+    await assert.rejects(tasks.assertApproved('owner', taskId, binding.planVersion), /开始任务/)
+    const started = await tasks.record('owner', { action: 'start', ...binding })
+    const deliveryResult = (row) => ({ ...binding, status: 'uploaded', targets: [{ ...row, status: 'uploaded' }] })
+    const partial = await tasks.recordDelivery('owner', deliveryResult(plan.distribution[0]))
+    assert.equal(partial.steps.distribute.status, 'warning')
+    const completed = await tasks.recordDelivery('owner', deliveryResult(plan.distribution[1]))
+    assert.equal(completed.steps.distribute.status, 'success')
+    await assert.rejects(tasks.record('owner', { action: 'save_plan', taskId, plan }), /执行已开始/)
+    assert.equal(started.startedAt, now)
+    now = '2026-12-05T01:01:17.000Z'
+    assert.equal(realDeploymentElapsed(started, Date.parse(now)), '1 分 17 秒')
+    assert.deepEqual(await tasks.record('owner', { action: 'start', ...binding }), completed)
+    const ended = await tasks.record('owner', { action: 'finish', ...binding, outcome: 'succeeded', evidence: '实际推理返回预期结果' })
+    assert.equal(ended.finishedAt, now)
+    assert.equal(ended.id, taskId)
+    assert.equal(realDeploymentElapsed(ended, Date.parse(now) + 60_000), '1 分 17 秒')
+    assert.deepEqual(await tasks.record('owner', { action: 'status', taskId }), ended)
+    await assert.rejects(tasks.record('owner', { action: 'start', ...binding }), /已结束/)
+  } finally {
+    store.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('真实任务已记录的验证结果覆盖阶段缺省提示', () => {
+  const { steps } = deploymentStages({ phases: [{ id: 'verify', name: '推理验证', status: 'success', detail: '已通过' }] })
+  assert.equal(steps.find(({ id }) => id === 'verify').status, 'success')
+})

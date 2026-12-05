@@ -1,11 +1,15 @@
 import { Server } from 'lucide-react'
-import type { Snapshot } from './model'
+import type { Snapshot, Status } from './model'
+import type { RealDeploymentPlan, RealDeploymentTask } from './real-deployment-summary'
+import { Badge } from './ui'
+import type { PlanDeliveryProgress } from './deployment-stages'
 
 interface TargetMachine {
   target: string
   address?: string
   username?: string
   port?: number
+  hostname?: string
   networkInterface?: string
   role?: 'prefill' | 'decode' | 'colocated' | 'support'
   npuModel?: string
@@ -13,71 +17,158 @@ interface TargetMachine {
 }
 
 interface ScriptDelivery {
-  status: 'awaiting-transfer' | 'verified' | 'failed'
+  status: 'awaiting-transfer' | 'uploaded' | 'verified' | 'failed' | 'cancelled'
   deliveryId: string
   target: string
   destination: string
-  files: { name: string; bytes: number; sha256: string }[]
+  files: { name: string; bytes: number; sha256?: string }[]
   verifiedAt?: string
   approval?: string
   error?: string
 }
 
+interface BatchDelivery {
+  deliveryId: string
+  taskId?: string
+  planVersion?: number
+  status: 'pending' | 'uploading' | 'uploaded' | 'verified' | 'partial' | 'failed' | 'cancelled'
+  trackingError?: string
+  error?: string
+  targets: {
+    target: string
+    destination: string
+    status: 'pending' | 'uploading' | 'uploaded' | 'verified' | 'failed' | 'cancelled' | 'skipped'
+    files: ScriptDelivery['files']
+    verifiedAt?: string
+    error?: string
+  }[]
+}
+
 export interface SessionOperationsData {
   logView?: import('./use-live-logs').LiveLogView
+  runView?: string
   machines?: TargetMachine[]
   delivery?: ScriptDelivery
+  batchDelivery?: BatchDelivery
+  planApprovalActive?: boolean
+  planDeliveryProgress?: PlanDeliveryProgress
   scripts?: { path: string; body: string }[]
   progress?: 'approving' | 'transferring' | 'denied'
 }
 
-const roleNames = { prefill: 'Prefill', decode: 'Decode', colocated: '混部', support: '辅助节点' }
+/** 展示用名称：优先真实主机名，去掉演练环境的前缀。 */
+const displayName = (machine: TargetMachine) => (machine.hostname ?? machine.target).replace(/^demo-/, '')
 
-function MachineList({ targets, title, source, titleId }: {
-  targets: TargetMachine[]; title: string; source: string; titleId: string
+function MachineList({ targets, source, titleId }: {
+  targets: TargetMachine[]; source: string; titleId: string
 }) {
   return <section className="surface" aria-labelledby={titleId}>
     <header className="card-header">
-      <div className="card-title"><Server size={18} aria-hidden="true" /><h2 id={titleId}>{title}</h2></div>
+      <div className="card-title"><Server size={18} aria-hidden="true" /><h2 id={titleId}>目标机器</h2></div>
       <span className="version-chip">{targets.length ? source : '暂无记录'}</span>
     </header>
-    {!targets.length && <p className="slot-empty">暂无机器记录</p>}
+    {!targets.length && <p className="slot-empty">还没有机器。在对话里给出 IP 与账号，或运行机器探测后即可在此查看。</p>}
     <ul className="operation-content operation-machines">
-      {targets.map(({ target, address, username, port, networkInterface, role, npuModel, npuCount }: TargetMachine) => <li key={target}>
-        <h3 className="mono">{target}</h3>
+      {targets.map((machine, index) => <li key={`${machine.target}-${index}`}>
+        <h3 className="mono">{displayName(machine)}</h3>
         <dl className="detail-grid">
-          <div><dt>主机地址</dt><dd className="mono">{address ?? '—'}</dd></div>
-          <div><dt>SSH 用户名</dt><dd className="mono">{username ?? '—'}</dd></div>
-          <div><dt>SSH 端口</dt><dd className="mono">{port ?? '—'}</dd></div>
-          <div><dt>网卡</dt><dd className="mono">{networkInterface ?? '—'}</dd></div>
-          <div><dt>节点角色</dt><dd>{role ? roleNames[role] : '—'}</dd></div>
-          <div><dt>NPU</dt><dd>{[npuModel, npuCount !== undefined ? `${npuCount} 张` : undefined].filter(Boolean).join(' · ') || '—'}</dd></div>
+          <div><dt>连接目标</dt><dd className="mono">{machine.target}</dd></div>
+          <div><dt>主机地址</dt><dd className="mono">{machine.address ?? '—'}</dd></div>
+          <div><dt>SSH 用户名</dt><dd className="mono">{machine.username ?? '—'}</dd></div>
+          <div><dt>SSH 端口</dt><dd className="mono">{machine.port ?? '—'}</dd></div>
+          <div><dt>网卡</dt><dd className="mono">{machine.networkInterface ?? '—'}</dd></div>
+          <div><dt>NPU</dt><dd>{[machine.npuModel, machine.npuCount !== undefined ? `${machine.npuCount} 张` : undefined].filter(Boolean).join(' · ') || '—'}</dd></div>
         </dl>
       </li>)}
     </ul>
   </section>
 }
 
-export function TargetMachines({ machines, delivery }: SessionOperationsData) {
-  const targets = machines ?? (delivery ? [{ target: delivery.target }] : [])
-  return <MachineList targets={targets} title="目标机器" source={machines ? '对话提供' : '交付记录'} titleId="target-machines-title" />
-}
+export function Machines({ operations, snapshot, realPlan }: { operations?: SessionOperationsData; snapshot?: Snapshot; realPlan: boolean }) {
+  const registered: TargetMachine[] = operations?.machines
+    ?? (operations?.delivery ? [{ target: operations.delivery.target }] : [])
+  const planned: TargetMachine[] = (snapshot?.plan.machines ?? []).map(({ target, hostname, ip, npuType, npuCount }) => ({
+    target: target ?? hostname, hostname, address: ip || undefined, npuModel: npuType, npuCount,
+  }))
 
-export function Machines({ operations, snapshot }: { operations?: SessionOperationsData; snapshot?: Snapshot }) {
-  const planMachines = snapshot?.plan.machines ?? []
+  // 单一列表：以登记的机器为准，方案里的主机名/NPU/地址只用来补全缺失字段。
+  // 尚未登记、但已有方案时，退回展示方案机器，避免页面空着。
+  const targets = registered.length
+    ? registered.map((machine) => {
+      const match = planned.find((row) => (machine.address && row.address === machine.address)
+        || row.address === machine.target || row.hostname === machine.hostname || row.target === machine.target)
+      if (!match) return machine
+      return {
+        ...match,
+        ...machine,
+        hostname: machine.hostname ?? match.hostname,
+        address: machine.address ?? match.address,
+        npuModel: machine.npuModel ?? match.npuModel,
+        npuCount: machine.npuCount ?? match.npuCount,
+      }
+    })
+    : planned
+
+  const source = registered.length
+    ? (operations?.machines ? '对话提供' : '交付记录')
+    : (realPlan ? '已保存任务方案' : snapshot?.mode === 'skill-mock' ? '模拟探测' : '演示数据')
+
   return <div className="tab-content">
-    <TargetMachines {...operations} />
-    <MachineList title="方案机器" titleId="plan-machines-title"
-      source={snapshot?.mode === 'skill-mock' ? '模拟探测' : '演示数据'}
-      targets={planMachines.map(({ hostname, ip, npuType, npuCount }) => ({ target: hostname, address: ip, npuModel: npuType, npuCount }))} />
+    <MachineList targets={targets} source={source} titleId="target-machines-title" />
   </div>
 }
 
-export function DistributionFiles({ files }: Pick<ScriptDelivery, 'files'>) {
+export function DistributionFiles({ files }: { files: { name: string; bytes?: number; sha256?: string }[] }) {
   return <ul className="delivery-files" aria-label="分发文件">
     {files.map(({ name, bytes, sha256 }) => <li key={name}>
-      <div><strong className="mono">{name}</strong><small>{bytes.toLocaleString('zh-CN')} 字节</small></div>
-      <div><span>SHA-256</span><code>{sha256}</code></div>
+      <div><strong className="mono">{name}</strong>{bytes !== undefined && <small>{bytes.toLocaleString('zh-CN')} 字节</small>}</div>
+      {sha256 && <div><span>SHA-256</span><code>{sha256}</code></div>}
     </li>)}
   </ul>
+}
+const batchStatuses = {
+  pending: ['pending', '待上传'], uploading: ['running', '上传中'], uploaded: ['success', '已上传'],
+  verified: ['success', '已上传并校验'], partial: ['warning', '部分完成'], failed: ['failed', '上传失败'],
+  cancelled: ['cancelled', '已取消'], skipped: ['skipped', '已跳过'],
+} as const satisfies Record<BatchDelivery['status'] | BatchDelivery['targets'][number]['status'], readonly [Status, string]>
+
+export function BatchDistribution({ batch, task }: { batch: BatchDelivery; task?: RealDeploymentTask }) {
+  const [status, label] = batchStatuses[batch.status]
+  const currentPlan = task?.id === batch.taskId && task?.planVersion === batch.planVersion && Boolean(batch.taskId)
+  return <section className="surface" aria-label="批量分发文件">
+    <header className="card-header"><h3>批量分发文件</h3><Badge status={status}>{label}</Badge></header>
+    <div className="operation-content">
+      <p className="run-notice">{batch.taskId ? `${currentPlan ? '当前方案' : '其他任务或方案版本'} · ${batch.taskId}${batch.planVersion === undefined ? '' : ` · 方案 v${batch.planVersion}`} · ` : '独立批次 · '}{batch.deliveryId}</p>
+      {batch.error && <p className="delivery-error">{batch.error}</p>}
+      {batch.trackingError && <p className="delivery-error">任务进度同步失败（不改变实际上传结果）：{batch.trackingError}</p>}
+      <ul className="operation-machines">
+        {batch.targets.map((target) => {
+          const [targetStatus, targetLabel] = batchStatuses[target.status]
+          return <li key={JSON.stringify([target.target, target.destination])}>
+            <div className="card-title"><h3 className="mono">{target.target}</h3><Badge status={targetStatus}>{targetLabel}</Badge></div>
+            <dl className="detail-grid">
+              <div><dt>远端目录</dt><dd className="mono">{target.destination}</dd></div>
+              {target.verifiedAt && <div><dt>校验时间</dt><dd className="mono">{target.verifiedAt}</dd></div>}
+            </dl>
+            {target.error && <p className="delivery-error">{target.error}</p>}
+            {target.files.length > 0 && <DistributionFiles files={target.files} />}
+          </li>
+        })}
+      </ul>
+    </div>
+  </section>
+}
+
+export function PlanDistribution({ targets }: { targets: NonNullable<RealDeploymentPlan['distribution']> }) {
+  const count = targets.reduce((sum, target) => sum + target.files.length, 0)
+  return <details className="deployment-stage-detail plan-distribution">
+    <summary>本版方案分发清单 <span>{targets.length ? `${targets.length} 个目标 · ${count} 项文件` : '无需分发脚本'}</span></summary>
+    <ul className="operation-machines">
+      {targets.map(({ target, destination, files }) => <li key={JSON.stringify([target, destination])}>
+        <h3 className="mono">{target}</h3>
+        <p className="mono">{destination}</p>
+        <DistributionFiles files={files} />
+      </li>)}
+    </ul>
+  </details>
 }

@@ -4,6 +4,7 @@ import { DeploymentPreparation } from './DeploymentPreparation'
 import type { DeploymentSnippet } from './deployment-preparation'
 import type { ResourceCandidates } from './deployment-preparation'
 import { copyText } from './ui'
+import { officialDeploymentMode } from '../../dsh/shared/official-summary.js'
 
 interface Source {
   title: string
@@ -92,8 +93,8 @@ function deploymentSnippets(sections: Section[]): DeploymentSnippet[] {
   })
 }
 
-export function OfficialPlan({ model, section, version }: {
-  model: string; section: string; version: string
+export function OfficialPlan({ model, section, version, onMode }: {
+  model: string; section: string; version: string; onMode?: (mode: string) => void
 }) {
   const [result, setResult] = useState<PlanResult>()
   const [error, setError] = useState('')
@@ -109,6 +110,10 @@ export function OfficialPlan({ model, section, version }: {
     })
     return () => controller.abort()
   }, [model, version, section, attempt])
+
+  useEffect(() => {
+    if (result?.status === 'selected') onMode?.(officialDeploymentMode(result.selected))
+  }, [result, onMode])
 
   const snippets = result?.status === 'selected' ? deploymentSnippets(result.sections) : []
   const hardwareNotes = result?.status === 'selected' ? result.setup.filter(({ title }) => /硬件|前提条件|prerequisites/i.test(title)) : []

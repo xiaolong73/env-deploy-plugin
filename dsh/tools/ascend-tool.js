@@ -1,3 +1,5 @@
+import { ascendFramework, officialDeploymentMode } from '../shared/official-summary.js'
+
 export const lookupToolName = 'lookup_ascend_deployment'
 
 export function registerAscendTool(ctx, lookupDeployment) {
@@ -19,7 +21,8 @@ export function registerAscendTool(ctx, lookupDeployment) {
       schema: { type: 'object', additionalProperties: true },
       render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }],
       presentationMeta: (_args, result) => result.status === 'selected'
-        ? { modelDeploymentSection: { model: result.model, version: result.version, section: result.selected.id } }
+        ? { modelDeploymentSection: { model: result.model, version: result.version, section: result.selected.id,
+          framework: ascendFramework, deploymentMode: officialDeploymentMode(result.selected) } }
         : {},
     },
     timeoutMs: 35_000,

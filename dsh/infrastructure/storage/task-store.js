@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   APPROVAL_STEPS, assertTransition, EVENT_TYPES, isTaskId,
   STEP_IDS, STEP_STATUSES, TASK_CONTRACT_VERSION, TASK_MODES, TASK_STATUSES,
-} from './contract.js'
+} from '../../domain/contract.js'
 
 const scriptName = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
 const logName = /^[A-Za-z0-9][A-Za-z0-9_.-]*\.log$/

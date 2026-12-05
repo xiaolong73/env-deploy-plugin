@@ -5,23 +5,33 @@ description: 为昇腾 NPU 上的 vLLM Ascend 模型查询官方部署方案，�
 
 # vLLM Ascend 部署
 
+## 远程操作：只用专用工具，优先 SSH2
+
+- **Agent 不使用 `pwsh`、Bash 或其他通用 Shell 工具操作远端**，包括直接运行 `ssh`、`scp`、`sftp`、`ssh-keyscan`，执行登录配置脚本，或用 Shell 包装这些命令。这个规则也适用于只读补查、失败重试和参考文档中的命令。生成、编辑、展示 Bash 脚本不等于执行脚本。
+- 探测用 `probe_ascend_machines`，上传用 `ascend_script_delivery`，经授权运行已审阅脚本用 `run_ascend_script`，跟读及补查日志用 `watch_deployment_logs` / `get_deployment_logs`。有 SSH2/SFTP 实现时优先走插件配置的该后端，复用连接；不从 Agent 调 Shell，也不自行切换后端。上传、执行和启用实时采集仍按各工具审批规则处理。
+- 专用工具不可用、连接失败或不支持所需检查时，保留已确认结果，说明卡点并停止该步骤；不要绕过审批、临时拼命令、全盘扫描或重复写入。专用工具内部可能因既有配置或实现使用 OpenSSH（例如当前脚本执行入口）；如用户要求本次只能使用 SSH2，而该入口或后端不满足，就说明限制并停在该步。
+
 ## 工作台展示约定
 
 工作台使用插件预置的「总览、机器、脚本、监控、日志」页面。通过工具结果提供任务状态、目标机器、脚本、指标和日志；由前端在既有区域更新数据。运行中保持页签、卡片顺序和布局固定。缺少的数据留空并标记待采集，保留模拟与真实交付的来源。
 
+**待部署模型登记即可见**：用户明确给出或更正待部署模型时，先调用 `record_ascend_model`，只传完整模型 ID `model`，再询问文档版本、拓扑或机器等未确认项。登记成功后，可告知用户在右侧「模型部署 → 当前会话 → 总览」查看；登记不代表创建或执行了部署任务。仅咨询文档、比较候选或未明确目标时不登记。
+
+**登记即可见**：`record_ascend_machines` 成功后，「机器」页立刻出现该机器，「监控」页也会把它列为可采样目标（不需要先有部署方案）。所以用户给出机器后应当立刻登记一次，探测结果再补写一次——两次都调用同一个工具，工作台以最新一次为准。
+
 ## 同步目标机器到工作台
 
-- 当用户在对话中提供或更正目标机器时，先调用 `record_ascend_machines`，传入当前清单 `machines`，每项至少有 `target`（用户给出的 SSH 别名、主机名或 IP）。只登记已有的信息。用户名、SSH 端口、网卡、节点角色、NPU 型号和数量分别填入 `username`、`port`、`networkInterface`、`role`、`npuModel`、`npuCount`。用户同时提供别名和实际主机名或 IP 时，将地址填入 `address`。用户提供的是 `user@host` 时，将其拆成 `username` 和 `target`。
+- 当用户在对话中提供或更正目标机器时，先调用 `record_ascend_machines`，传入当前清单 `machines`，每项至少有 `target`（用户给出的 SSH 别名、主机名或 IP）。只登记已有的信息。用户名、SSH 端口、网卡、节点角色、NPU 型号和数量分别填入 `username`、`port`、`networkInterface`、`role`、`npuModel`、`npuCount`。**必须登记用户名**：只给 IP 会让 SSH 退化成本机账号，监控采样与脚本分发都会失败。用户同时提供别名和实际主机名或 IP 时，将地址填入 `address`。用户提供的是 `user@host` 时，将其拆成 `username` 和 `target`。
 - 更新时提交当前会话的完整目标清单，保留尚未更改的机器与字段。已知信息可直接登记，无需用户补齐。不要传密码、私钥、令牌或原始对话。把模拟探测结果留在演练任务中，勿写入对话提供的清单。
 - 用户只要求登记时，在工具成功后告知可以在右侧查看。登记本身不会登录服务器。
 
 ## 普通 Linux 脚本交付验收
 
-用户想在普通服务器上先试生成和分发脚本时，从这里开始。复用已有 SSH 配置，先只收 `target`（SSH 别名或 `user@host`）。服务器需要启用 SFTP，连接使用 DSH 运行账号已有的 SSH 密钥或 SSH agent，以及受信任的 SSH 主机记录。
+用户明确要求上传脚本时，沿用已确认的 SSH 目标和宿主机绝对目录；缺少任何一项就询问。只上传到指定目录；一次审批涵盖创建该路径中缺失的目录及上传。不用 `/root` 或登录家目录兜底，不覆盖同名文件。连接沿用已配置的 SSH 凭据；不要收集或回显凭据。
 
-1. 生成一个只打印验收标记的 Bash 脚本作为首轮样例。用户提供已审阅的脚本或只想分发模型部署脚本时，沿用指定内容。将新生成的文件保存到本地并同步到工作台，然后用 `ascend_script_delivery` 的 `prepare` 传入 `target` 和 `files`（每项为 `name`、`body`），固定交付内容并计算摘要。
-2. 展示脚本、目标、SFTP 起始目录下的交付子目录和 SHA-256。用户要求分发时，以 `deliveryId` 调用 `transfer`。工具通过 DSH 审批卡片取得本次确认后才上传，随后回读逐个校验。这个流程的验收范围是脚本交付，服务器上的脚本仅作为文件保存。
-3. 只有工具返回 `verified` 时才报告分发和校验通过，附目标、远端目录和各脚本的 SHA-256。连接或校验失败时报告工具证据。需要重试时生成新的交付记录，保留原目录供核对。
+1. 将最终脚本保存到工作区并同步预览，核对文件和实际目标。只生成脚本时不上传。
+2. 以 `action: upload` 调用 `ascend_script_delivery`，提供 `target`、`destination` 和 `files`（每项 `name`、`body`）。只在用户明确要求回读校验 SHA-256 时设 `verify: true`。工具会弹一次审批，无须另行请求一次确认。不得另走 SCP、SSH 或其他方式重复写入。
+3. `uploaded` 表示仅上传完成，`verified` 表示上传且回读校验通过，`cancelled` 表示未获批准。`failed` 时部分文件可能已经写入，请先核对脚本页记录及目标目录，不要自动重传或清理。上传不执行脚本。需要查询已返回的记录时用 `status` 和 `deliveryId`。
 
 ## 查询官方方案
 
@@ -32,8 +42,11 @@ description: 为昇腾 NPU 上的 vLLM Ascend 模型查询官方部署方案，�
 ## 获取机器信息
 
 - 沿用用户已提供的目标机器。演练只需要每台的 IPv4、主机名或 SSH 别名，缺少目标时集中询问一次。用户允许使用演示机器时，按官方拓扑生成 `192.0.2.0/24` 示例地址。按已选方案分配 `prefill`、`decode`、`colocated` 或 `support` 角色，用户指定过角色时沿用。
-- 调用 `mock_ascend_deployment` 的 `inspect`，传入 `model` 和 `machines`，每项填写 `address` 与已知角色 `role`。如果官方章节明确给出对应硬件要求，可用 `npuModel` 与 `npuCount` 设置模拟环境。用返回的 `jobId`、机器主机名、IPv4、网卡、NPU 型号与数量出方案。将这些标为模拟探测值。用户已指定网卡时可通过 `nic` 覆盖；评审时集中确认待核实的参数。
-- 当前机器探测为 Mock，只收目标地址。真实 SSH 探测需要可定位的目标和可用的登录方式。已有 SSH 配置可直接复用，其他情况只补缺失的用户名、端口或凭据引用。让可信的凭据入口处理密码和私钥，用户在对话里只提供引用。真实连接成功后，由只读探测返回主机名、网卡、NPU 和 Docker 等环境信息；业务网卡存在多个候选时，再按节点互联要求确认。
+- **只使用已配置的登录方式**。用户仅给出地址、账号或机器信息文件时先登记，不等于授权配置 SSH。不要读取或提取口令，也不要自动执行 `setup-ssh-access.mjs`。没有可用的登录配置时，告知缺项，请用户或管理员通过可信渠道在本机完成配置后再试。
+- **机器探测只走 `probe_ascend_machines`**。同一批机器一次提交，每台填写 `target`、`username`。结果中的 `backend` 表示实际后端；`ssh-cli` 不代表使用了 SSH2。SSH2 直连用实际主机名或 IP，当前默认端口 22，不解析 OpenSSH 别名或跳板配置。只有别名、跳板或非默认端口配置而专用工具无法使用时，先说明限制，不猜地址或端口。
+- **探测结果回写工作台**。通过 `record_ascend_machines` 提交完整机器清单，只补可登记且已核实的字段（如 `hostname`、`address`、`networkInterface`、`npuModel`、`npuCount`）。Docker 版本和探测失败原因在对话中说明，不传入不支持的字段，不编造缺失项。
+- 业务网卡存在多个候选时，按节点互联要求再确认；`npu-smi info -l` 给的是卡数与每卡芯片数，设备按芯片计。
+- 确实连不通、且用户同意演练时，才退回 `mock_ascend_deployment` 的 `inspect`：传入 `model` 和 `machines`（`address`、`role`），返回的主机名、网卡、NPU 型号与数量全部标为**模拟探测值**，不得写回用户提供的机器清单。
 
 ## 生成并审阅方案
 
@@ -43,6 +56,17 @@ description: 为昇腾 NPU 上的 vLLM Ascend 模型查询官方部署方案，�
 - 每个脚本显式指定 `hosts` 和 `runIn`，沿用用户指定的执行位置。检查宿主机驱动、拉取镜像或调用 Docker 创建容器的脚本使用 `runIn: host`。在容器内执行 vLLM 启动命令或检查容器可见设备的脚本使用 `runIn: container`，并填写与创建或复用容器时一致的 `container` 名称。同一脚本在多台目标机器上使用不同容器名时，按容器名拆分步骤。核对容器内可见的设备、脚本路径和权重挂载路径。配置文件随使用它的脚本一起预览。
 - 在 DSH 对话中展示部署方案和脚本预览，逐项列出目标机器、执行位置及容器名。用户只要方案时在这里结束。继续演练时，用 `save_plan` 传入 `jobId` 与 `plan`，后者包含 `docsVersion`、`section`（官方章节 URL）、`topology`（有 P/D 数量时写成 `2P1D` 等）、`image`（`ref`、`action`）、`weights`（`source`、`revision`、`format`、`path`、`action`）以及按执行顺序排列的 `scripts`（`name`、`hosts`、`runIn`、`source`、`preview`，容器脚本另需 `container`）。镜像动作使用 `pull` 或 `reuse`，权重动作使用 `download` 或 `reuse`。把每台机器实际分配的 NPU 编号写入 `allocations`（`hostname`、`devices`），并在 `connections` 中记录方案确认的跨机器连接（`source` 和 `target` 是主机名，`type` 为 `http`、`kv` 或 `control`，`protocol` 是具体用途或协议）。工作台从工具事件同步方案和执行进度。调整已保存的方案时重新建立演练任务，并确认更新后的方案。
 - 保存裸机方案时，把四项审阅的关键结论和待核实事项分别写入 `plan.review.hardware`、`artifacts`、`network` 和 `acceptance`，每项用一两句。保存后，在请求资源准备确认前先用同样四项汇报，提示用户可在右侧总览展开「部署预检」。明确设备信息来自 Mock、实际链路与制品完整性待实测，复用同一次资源准备确认。
+
+### ModelScope 权重下载前置检查
+
+- 仅当方案选用 ModelScope 下载权重时，在**实际执行下载的宿主机或容器环境**检查 `modelscope` 命令。已可用就复用，不重复安装；如果包已装但命令不在 `PATH`，先核对 Python 环境和 CLI 路径，不要盲目重装。
+- 确认缺少 ModelScope 时，将下面的安装命令列为权重下载的前置步骤，写入待审阅脚本或交给用户、管理员执行。优先使用下载所用的 Python 虚拟环境，不默认修改系统 Python。若镜像的 HTTPS 证书验证正常，去掉 `--trusted-host mirrors.huaweicloud.com`；仅在用户明确同意信任该镜像时才保留该参数，因为它会放宽对该主机的证书校验。
+
+  ```bash
+  pip install --trusted-host mirrors.huaweicloud.com -i https://mirrors.huaweicloud.com/repository/pypi/simple modelscope
+  ```
+
+- 安装后先用 `modelscope --help` 确认可用，再按已确认的模型仓库、版本和目录下载；安装或检查失败时停止下载并报告原因。安装会改变环境，须纳入脚本审阅和执行审批；Agent 不通过通用 Shell 直接安装。专用执行入口不支持实际环境时，保留为待执行步骤。
 
 ### 保存脚本并同步到工作台
 
@@ -57,18 +81,30 @@ description: 为昇腾 NPU 上的 vLLM Ascend 模型查询官方部署方案，�
 ### 脚本交付与容器挂载
 
 1. 按目标宿主机和容器列出交付文件。容器启动脚本及其依赖的 Shell 模板、Python 启动器和配置文件一起交付，保留相对目录结构。在脚本预览中写明宿主机交付绝对目录、容器内挂载目录和启动工作目录。容器内默认使用 `/opt/deploy/scripts`，方案已有路径时沿用。
-2. 先向每台目标宿主机分发文件，再核对交付结果。使用 `ascend_script_delivery` 时，按「普通 Linux 脚本交付验收」执行，读取 `verified` 记录的 `destination` 和各文件校验值。确认 `destination` 对应 Docker 守护进程所在宿主机上的实际绝对路径，再将该路径用于挂载源。该工具按单台机器验收 `.sh` 文件，所需的 Python、配置文件和子目录经支持这些文件的交付方式传输，待交付项在方案中标明。
+2. 先向每台目标宿主机分发文件，再核对交付结果。使用 `ascend_script_delivery` 时，按「普通 Linux 脚本交付验收」执行，读取 `uploaded` 或 `verified` 记录的 `destination` 和文件清单。确认 `destination` 对应 Docker 守护进程所在宿主机上的实际绝对路径，再将该路径用于挂载源。该工具按单台机器验收 `.sh` 文件，所需的 Python、配置文件和子目录经支持这些文件的交付方式传输，待交付项在方案中标明。
 3. 在宿主机创建容器的脚本中，保留所选官方方案的设备、驱动和权重挂载，并为交付目录追加只读绑定挂载。`HOST_SCRIPT_DIR` 使用已经核对的宿主机交付目录，`CONTAINER_SCRIPT_DIR` 使用容器内挂载目录。在 `docker run` 中加入 `--mount "type=bind,source=$HOST_SCRIPT_DIR,target=$CONTAINER_SCRIPT_DIR,readonly"`。复用容器时核对已有挂载是否匹配，将需要重新创建的容器列入启动方案。 [Docker 绑定挂载](https://docs.docker.com/engine/storage/bind-mounts/)
-4. 真实启动前，在容器内核对入口脚本和依赖可读，再从方案指定的工作目录执行。对使用 Bash 的入口，可以用 `docker exec --workdir "$CONTAINER_WORK_DIR" "$CONTAINER_NAME" bash "./$SCRIPT_ENTRY"`，其中 `SCRIPT_ENTRY` 是相对该工作目录的脚本路径。Mock 演练展示交付路径、挂载和执行命令，并标明待实测项。 [Docker 执行工作目录](https://docs.docker.com/reference/cli/docker/container/exec/#set-the-working-directory-for-the-exec-process---workdir--w)
+4. 在方案中列出容器内入口和依赖的可读性检查，并明确启动工作目录。下列命令仅用于脚本编写和审阅，不允许 Agent 通过 Shell 直接执行。对使用 Bash 的入口，可以用 `docker exec --workdir "$CONTAINER_WORK_DIR" "$CONTAINER_NAME" bash "./$SCRIPT_ENTRY"`，其中 `SCRIPT_ENTRY` 是相对该工作目录的脚本路径。Mock 演练展示交付路径、挂载和执行命令，并标明待实测项。 [Docker 执行工作目录](https://docs.docker.com/reference/cli/docker/container/exec/#set-the-working-directory-for-the-exec-process---workdir--w)
 
 ## 演练执行
 
-机器探测、权重和镜像准备、脚本下发与启动、健康检查和推理请求一律调用 `mock_ascend_deployment`。部署请求进入演练前明确告知用户执行为 Mock。用户明确要求操作真实环境时，告知当前 skill 提供方案审阅和模拟执行。工具不可用时说明进度停在哪里，保留已经取得的文档和方案。
+演练阶段的权重与镜像准备、脚本下发与启动、健康检查和推理请求调用 `mock_ascend_deployment`；**机器探测不在此列**，它走 `probe_ascend_machines` 的真实只读探测（见「获取机器信息」）。进入演练前明确告知用户执行为 Mock。用户明确要求操作真实环境时，说明本 skill 提供方案审阅、真实探测与脚本交付，仅在用户明确要求时使用下文的专用执行入口；入口不支持的操作保留为待执行，不通过 Shell 补做。
 
 1. 展示镜像与权重的获取方式、目标机器和路径。明确取得本次资源准备的确认后，以 `jobId` 和 `confirmed: true` 调用 `prepare`。按返回结果汇报各机器的模拟准备状态。
 2. `prepared` 后展示机器、角色、NPU 分配，以及每个待下发脚本的目标机器和执行位置。容器脚本同时列出容器名、宿主机交付目录、容器内挂载目录和启动工作目录。明确取得本次启动的确认后，以 `jobId` 和 `confirmed: true` 调用 `deploy`。用户未确认时停在当前阶段。资源准备确认只覆盖 `prepare`。
 3. `deployed` 后自动调用 `verify`。只有工具返回 `verified`，并给出健康检查和推理结果，才能报告模拟验证通过。附上 `jobId`、部署章节链接和关键结果。
 4. 用户查询任务进度时，对同一 `jobId` 调用 `status`。遇到失败或用户要求分析日志时，使用 `vllm-ascend-log-diagnosis` Skill，沿用当前任务的 `jobId`、阶段和已有证据。报告中保留 `Mock` 或「模拟」标识，结论以实际工具返回为准。
+
+## 真实部署：先审阅方案，再做远程操作
+
+1. 仅当用户要求跟踪真实部署且已选官方章节时，调用 `record_ascend_deployment_task` 的 `create`，登记 `model`、`version`、`section`；只查文档或工作台预览时不创建任务。方案已经完整时可随 `create` 提交，否则用 `save_plan` 更新节点角色、已核实的 NPU 分配、实际链路、镜像、权重、启动顺序、验收入口与分发清单。不猜测设备或链路。
+2. 先将脚本同步到「脚本」页；`record_ascend_scripts` 在工具结果中提供按 LF 归一化的 SHA-256，将其和每台主机的绝对目标目录一并写入分发清单。确认无需分发时填空数组。用 `request_approval` 对当前 `taskId`、`planVersion` 发起 DSH 人工审阅。只有审批通过才继续，不能用对话中的推断代替审批。修改目标、脚本、资源、路径等审批范围时，重新保存版本并再次审阅。被拒绝时停止，不主动重复弹出。
+3. 确认进入真实部署执行后，以同一任务 ID、方案版本调用 `start` 计时；只审阅时不计时。如需在多台机器分发，按目标和目录合并所有需要交付的脚本，调用一次 `ascend_script_delivery` 的 `batch_upload`，提供 `targets`、`taskId`、`planVersion`。审批列出所有目标；不再逐台追问。不需要分发时跳过；上传不启动服务。部分失败时先核对远端实际内容，只在用户明确要求时重新提交未完成范围，不重传成功项。单独上传验收仍可用 `upload`。
+4. 根据实际证据调用 `step` 记录 `inspect`、`prepare`、`start` 或 `verify` 当前阶段；不要把单次脚本退出等同于资源就绪或服务就绪。运行方案内脚本时把同一任务 ID 与版本传给 `run_ascend_script`，仍须取得启动或执行审批。SSH 断开时远端状态未知，不自动重跑。
+5. 只有实际推理验证通过才用 `finish` 记录 `succeeded`；有明确失败或取消依据时记录对应结果。填简短 `evidence`，不传凭据或原始完整日志。`status` 可按 ID 查询原会话任务。任务服务不可用时报告卡点，不伪造阶段或任务 ID。
+
+## 经审批运行脚本并跟踪输出
+
+用户明确要求启动真实宿主机上已经审阅的 Bash 脚本时，使用 `run_ascend_script`，传入 SSH 目标 `target`、远端脚本绝对路径 `path`、实际用途 `kind`（`weights` 下载权重、`image` 拉取镜像、`script` 其他或混合步骤）。优先将权重和镜像拆成独立脚本。工具通过一次 DSH 审批后才启动；不要再用 SSH 或其他工具重复执行。只上传、只查看日志或只审阅时不要调用。脚本须在其所在目录前台运行，向 stdout/stderr 输出进度；不要使用 `nohup`、后台执行或把全部输出重定向。涉及凭据的步骤不要开启 `set -x` 或打印凭据。工具返回运行 ID 而非执行成功；让用户在右侧总览、脚本或日志中查看。跟踪中断时远端状态未知，先核对，不自动重试。该入口当前内部使用 OpenSSH；如果本次要求仅用 SSH2，停在脚本审阅或交付，不启动。它不接管手动启动的脚本、容器内执行或持久服务启动。
 
 ## 在工作台跟踪真实部署日志
 

@@ -1,9 +1,15 @@
-import { spawn } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
+import { sshCliBackend } from '../infrastructure/ssh/remote.js'
 
 const targetPattern = /^(?:[a-zA-Z0-9_][\w.-]*@)?[a-zA-Z0-9][\w.-]*$/
 const namePattern = /^[a-zA-Z0-9][\w.@-]{0,127}$/
 const filePattern = /^\/(?:[\w.-]+\/)*[\w.-]+\.log$/
+
+/** The collector owns retry/checkpoints; the injected SSH service only opens streams. */
+function openStream(target, command, launch, stream) {
+  if (!launch) return stream(target, command)
+  return sshCliBackend({ run: launch }).stream(target, command, { askpass: null })
+}
 
 export function validateSources(sources) {
   if (!Array.isArray(sources) || !sources.length || sources.length > 32) throw new Error('请选择 1–32 个日志来源。')
@@ -57,7 +63,7 @@ function readLines(stream, consume) {
   })
 }
 
-export function createLogCollectors(store, launch = spawn) {
+export function createLogCollectors(store, launch = null, stream = sshCliBackend().stream) {
   const active = new Map()
   function stop(taskId) {
     for (const cancel of active.get(taskId) ?? []) cancel()
@@ -93,9 +99,7 @@ export function createLogCollectors(store, launch = spawn) {
         const inPrivateKey = { stdout: false, stderr: false }
         const since = source.kind === 'docker' ? Object.values(resume ?? {}).map((pos) => pos.value).sort()[0] : resume?.value
         if (source.kind === 'file' && since && !child) save({ source: '日志采集', level: 'WARN', message: '文件跟读恢复，中断期间可能缺失记录。' })
-        child = launch('ssh', ['-T', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', '-oConnectTimeout=10',
-          '-oServerAliveInterval=15', '-oServerAliveCountMax=3', '-oForwardAgent=no', '-oClearAllForwardings=yes',
-          '--', source.target, ...command(source, since)], { stdio: ['ignore', 'pipe', 'pipe'] })
+        child = openStream(source.target, command(source, since), launch, stream)
         for (const stream of ['stdout', 'stderr']) readLines(child[stream], (line) => {
           let message = line, time, position
           if (source.kind === 'docker') {

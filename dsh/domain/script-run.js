@@ -1,0 +1,13 @@
+import { posix } from 'node:path'
+import { uploadDirectory, uploadFileName } from './upload-path.js'
+
+export const sources = { weights: '权重下载', image: '镜像拉取', script: '脚本执行' }
+
+export function scriptPath(path) {
+  if (typeof path !== 'string' || !path.startsWith('/') || !uploadFileName.test(posix.basename(path)) || path.endsWith('/')) {
+    throw new Error('请提供已审阅的远端 Bash 脚本绝对路径。')
+  }
+  const base = uploadDirectory(posix.dirname(path))
+  if (`${base}/${posix.basename(path)}` !== path) throw new Error('请提供无重复斜杠或相对路径段的脚本路径。')
+  return path
+}

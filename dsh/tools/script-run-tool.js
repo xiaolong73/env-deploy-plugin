@@ -1,0 +1,47 @@
+import { validateTarget } from '../infrastructure/ssh/remote.js'
+import { scriptPath, sources } from '../domain/script-run.js'
+
+const toolName = 'run_ascend_script'
+
+export function registerScriptRunTool(ctx, tracker, deploymentTasks) {
+  return ctx.tools.register({
+    name: toolName,
+    description: '通过一次 DSH 审批，在指定 Linux 宿主机上运行一个已审阅的 Bash 脚本，实时跟踪输出并展示到部署工作台。支持按用途归类为权重下载、镜像拉取或其他脚本。不上传、不自动重试。',
+    parameters: {
+      type: 'object', required: ['target', 'path', 'kind'], additionalProperties: false,
+      properties: {
+        target: { type: 'string', description: '已配置的 OpenSSH 别名或 user@host。' },
+        path: { type: 'string', description: '远端已存在的 .sh 脚本绝对路径。' },
+        taskId: { type: 'string', description: '作为真实部署的一部分执行时，绑定部署任务 ID。' },
+        planVersion: { type: 'integer', minimum: 1, description: '与 taskId 一起提供当前已确认方案版本。' },
+        kind: { type: 'string', enum: ['weights', 'image', 'script'], description: '该脚本的实际用途；同时包含多种操作时选 script。' },
+      },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args, { viewId: _viewId, ...result }) => [{ type: 'text', text: JSON.stringify(result) }],
+      presentationMeta: (_args, { viewId }) => ({ modelDeploymentRunView: { viewId } }),
+    },
+    async execute({ target, path, kind, taskId, planVersion }, { agent, callId, signal }) {
+      if (!agent?.session?.id) throw new Error('请在 DSH 会话中运行脚本。')
+      validateTarget(target)
+      scriptPath(path)
+      if (!Object.hasOwn(sources, kind)) throw new Error('请选择脚本用途。')
+      if ((taskId === undefined) !== (planVersion === undefined)) throw new Error('部署任务 ID 和方案版本须一起填写。')
+      async function checkTask() {
+        if (taskId === undefined) return
+        const task = await deploymentTasks.assertApproved(agent.session.id, taskId, planVersion, signal)
+        if (!task.plan.nodes.some((node) => node.target === target)) throw new Error('脚本目标不在已确认部署节点中。')
+      }
+      await checkTask()
+      signal?.throwIfAborted()
+      const result = await ctx.approval.request({ agent, callId, signal, toolName,
+        reason: `在 ${target} 的宿主机执行 ${path}（${sources[kind]}），并在当前会话采集 stdout/stderr。脚本将在其所在目录运行。${taskId ? ` 关联任务 ${taskId} · 方案 v${planVersion}。` : ''}` })
+      if (result !== 'allowed-once') throw new Error('脚本执行未获批准。')
+      signal?.throwIfAborted()
+      if (taskId !== undefined) await checkTask()
+      signal?.throwIfAborted()
+      return tracker.start(agent.session.id, target, path, kind)
+    },
+  })
+}

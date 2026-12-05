@@ -1,6 +1,6 @@
 # 部署任务契约 v1
 
-本文件冻结部署服务、Agent 工具和工作台共用的任务数据形状。实现位于 `dsh/contract.js`、`dsh/task-store.js` 和 `dsh/task-service.js`，测试位于 `test/`。
+本文件冻结部署服务、Agent 工具和工作台共用的任务数据形状。实现位于 `dsh/domain/contract.js`、`dsh/infrastructure/storage/task-store.js` 和 `dsh/infrastructure/http/task-service.js`，测试位于 `test/`。
 
 ## 版本与兼容
 
@@ -136,7 +136,7 @@
 
 ## 当前实现边界
 
-- `dsh/task-store.js` 与 `dsh/task-service.js` 已提供契约、持久化、乐观锁、事件游标和测试；`dsh/task-service-cli.js` 可独立启动服务。
+- `dsh/infrastructure/storage/task-store.js` 与 `dsh/infrastructure/http/task-service.js` 已提供契约、持久化、乐观锁、事件游标和测试；`dsh/task-service-cli.js` 可独立启动服务。
 - `mock_ascend_deployment` 仍以进程内存保存演练任务；`ascend_script_delivery` 的交付记录也仍在内存中。按实施计划，阶段 1 起把工具写入统一到服务，接线前工作台继续读取会话事件。
 - 真实任务与演示任务使用同一契约，但以 `mode` 区分，不共享存储记录。
 

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 const file = {
   type: 'object',
   required: ['path', 'body'],
@@ -18,7 +20,7 @@ export function registerScriptPreviewTool(ctx) {
     },
     output: {
       schema: { type: 'object', additionalProperties: true },
-      render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }],
+      render: (_args, { files }) => [{ type: 'text', text: JSON.stringify({ files: files.map(({ path, sha256 }) => ({ path, sha256 })) }) }],
       presentationMeta: (_args, result) => ({ modelDeploymentScripts: result }),
     },
     execute({ files }, { agent }) {
@@ -31,7 +33,7 @@ export function registerScriptPreviewTool(ctx) {
         if (paths.has(path)) throw new Error(`脚本路径重复：${path}`)
         paths.add(path)
       }
-      return { files: files.map(({ path, body }) => ({ path, body })) }
+      return { files: files.map(({ path, body }) => ({ path, body, sha256: createHash('sha256').update(body.replace(/\r\n/g, '\n')).digest('hex') })) }
     },
   })
 }

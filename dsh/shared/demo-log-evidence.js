@@ -1,4 +1,4 @@
-/** @typedef {import('../src/client/model').Log} Log */
+/** @typedef {import('../../src/client/model').Log} Log */
 
 /** @type {{ id: string, taskId: string, stage: string, logs: Log[] }} */
 export const kvTimeoutCase = {

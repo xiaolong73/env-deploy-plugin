@@ -1,6 +1,6 @@
 import type { AgentRequest, Component, Log, LogLevel, Machine, MachineMetrics, Phase, Script, ScriptLocation, Snapshot } from './model'
-import { communitySources } from '../../dsh/community-sources.js'
-import { kvTimeoutCase } from '../../dsh/demo-log-evidence.js'
+import { communitySources } from '../../dsh/shared/community-sources.js'
+import { kvTimeoutCase } from '../../dsh/shared/demo-log-evidence.js'
 
 export const initialPrompt = '用 vLLM Ascend 在 node-01、node-02 和 node-03 上部署 DeepSeek-V4.1-Flash，采用 2P1D + Mooncake。'
 

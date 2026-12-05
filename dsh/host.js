@@ -1,13 +1,23 @@
 import { readFile, readdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { loadAscendDocs } from './ascend-docs.js'
-import { registerAscendTool } from './ascend-tool.js'
-import { registerAscendMockTool } from './ascend-mock-tool.js'
-import { registerAscendLogTool } from './ascend-log-tool.js'
-import { registerScriptDeliveryTool } from './script-delivery.js'
-import { registerMachineInfoTool } from './machine-info.js'
-import { registerScriptPreviewTool } from './script-preview.js'
-import { liveLogResponse, registerLogWatchTool, registerRealLogQuery } from './live-log-tools.js'
+import { loadAscendDocs } from './infrastructure/docs/ascend-docs.js'
+import { registerAscendTool } from './tools/ascend-tool.js'
+import { registerAscendMockTool } from './tools/ascend-mock-tool.js'
+import { registerAscendLogTool } from './tools/ascend-log-tool.js'
+import { registerScriptDeliveryTool } from './tools/script-delivery.js'
+import { createScriptRuns } from './service/script-runs.js'
+import { registerScriptRunTool } from './tools/script-run-tool.js'
+import { registerMachineInfoTool } from './tools/machine-info.js'
+import { registerModelInfoTool } from './tools/model-info.js'
+import { createDeploymentTaskService } from './service/deployment-task.js'
+import { requestTaskService } from './infrastructure/http/task-client.js'
+import { registerDeploymentTaskTool } from './tools/deployment-task-tool.js'
+import { registerMachineProbeTool } from './tools/machine-probe-tool.js'
+import { createMetricsSampler } from './service/metrics-sampler.js'
+import { metricsResource } from './infrastructure/http/metrics-resource.js'
+import { createSshService } from './infrastructure/ssh/ssh-service.js'
+import { registerScriptPreviewTool } from './tools/script-preview.js'
+import { liveLogResponse, registerLogWatchTool, registerRealLogQuery } from './tools/live-log-tools.js'
 
 const route = '/model-deployment'
 const dist = new URL('../dist/', import.meta.url)
@@ -45,6 +55,14 @@ export async function apply(ctx) {
     throw new Error('模型部署前端产物加载失败。请安装 npm pack 生成的 .tgz。若通过本地链接加载插件，请在源码目录运行 npm run build。', { cause: error })
   }
 
+  // 构建号：前端据此更换 iframe 地址，插件重建后无需手工刷新页面。
+  const build = (entryFiles.find(([file]) => file.startsWith('assets/') && file.endsWith('.js'))?.[0] ?? 'dev')
+    .replace(/^assets\//, '').replace(/\.js$/, '').replace(/[^\w-]/g, '') || 'dev'
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: `${route}/version`, auth: 'anonymous',
+    resource: () => Response.json({ build }, { headers: { 'cache-control': 'no-store' } }),
+  }))
+
   for (const name of ['vllm-ascend-deployment', 'vllm-ascend-log-diagnosis']) {
     const skillDirectory = new URL(`../skills/${name}/`, import.meta.url)
     const skillFile = new URL('SKILL.md', skillDirectory)
@@ -59,18 +77,32 @@ export async function apply(ctx) {
       source: 'runtime',
     }))
   }
+  const ssh = await createSshService()
+  ctx.effect(() => () => ssh.dispose())
   registerAscendTool(ctx, lookupDeployment)
+  const deploymentTasks = createDeploymentTaskService({ request: requestTaskService, lookup: lookupDeployment })
+  ctx.effect(() => registerModelInfoTool(ctx))
   ctx.effect(() => registerAscendMockTool(ctx))
   ctx.effect(() => registerAscendLogTool(ctx))
   ctx.effect(() => registerMachineInfoTool(ctx))
+  ctx.effect(() => registerMachineProbeTool(ctx, ssh))
   ctx.effect(() => registerScriptPreviewTool(ctx))
   ctx.effect(() => registerRealLogQuery(ctx))
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/logs`, auth: 'required', resource: liveLogResponse }))
+  const scriptRuns = createScriptRuns({ launch: ssh.stream })
+  ctx.effect(() => () => scriptRuns.dispose())
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/runs`, auth: 'required', resource: scriptRuns.response }))
   ctx.inject(['approval'], (deliveryCtx) => {
+    deliveryCtx.effect(() => registerDeploymentTaskTool(deliveryCtx, deploymentTasks))
     deliveryCtx.effect(() => registerLogWatchTool(deliveryCtx))
-    deliveryCtx.effect(() => registerScriptDeliveryTool(deliveryCtx))
+    deliveryCtx.effect(() => registerScriptDeliveryTool(deliveryCtx, ssh, deploymentTasks))
+    deliveryCtx.effect(() => registerScriptRunTool(deliveryCtx, scriptRuns, deploymentTasks))
   })
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/official`, auth: 'required', resource: officialResponse }))
+  // 监控页按需采样：只读执行，短 TTL 缓存，需要登录会话。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: `${route}/metrics`, auth: 'required', resource: metricsResource(createMetricsSampler({ run: ssh.run })),
+  }))
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: route,

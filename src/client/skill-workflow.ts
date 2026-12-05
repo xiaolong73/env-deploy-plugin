@@ -101,8 +101,9 @@ export function skillSnapshot(task: SkillTask): Snapshot {
   const allocations = new Map(plan?.allocations?.map(({ hostname, devices }) => [hostname, devices]))
   const approval = phase === 'planned' ? 'prepare' : phase === 'prepared' ? 'execute' : undefined
   const status = approval ? 'approval' : phase === 'verified' ? 'success' : 'running'
-  const machines = task.machines.map(({ hostname, address, npuModel, npuCount }) => ({
+  const machines = task.machines.map(({ hostname, address, target, npuModel, npuCount }) => ({
     id: hostname, hostname, ip: address, npuType: npuModel, npuCount, online: inspection.get(hostname)?.ssh === 'reachable',
+    target: target ?? address,
   }))
   const components = task.machines.map(({ hostname, role, npuCount }) => ({
     id: hostname, name: roles[role], role: hostname,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { inspectMachines, registerAscendMockTool, validatePlan } from '../dsh/ascend-mock-tool.js'
+import { inspectMachines, registerAscendMockTool, validatePlan } from '../dsh/tools/ascend-mock-tool.js'
 
 function machines() {
   return inspectMachines([

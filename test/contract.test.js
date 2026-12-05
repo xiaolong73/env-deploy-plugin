@@ -3,7 +3,7 @@ import test from 'node:test'
 import {
   assertEvent, assertTaskSnapshot, assertTransition, canTransition, TASK_CONTRACT_VERSION,
   validateEvent, validateTaskSnapshot,
-} from '../dsh/contract.js'
+} from '../dsh/domain/contract.js'
 
 function validTask(overrides = {}) {
   return {
