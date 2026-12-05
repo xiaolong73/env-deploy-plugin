@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowRight, Check, ChevronRight, Clipboard, FileCode2, ScrollText } from 'lucide-react'
 import { scriptLocationLabel, type DeploymentPlan, type Destination, type Script, type ScriptExecution } from './model'
 import { Badge, copyText } from './ui'
@@ -18,7 +18,7 @@ function HighlightedLine({ line }: { line: string }) {
   })}</>
 }
 
-export function Scripts({ plan, localScripts, executions, initialScriptId, navigate, runMonitor, mock }: {
+export function Scripts({ plan, localScripts, executions, initialScriptId, navigate, runMonitor, mock, olderScripts }: {
   plan: DeploymentPlan
   localScripts: Script[]
   executions: Record<string, ScriptExecution>
@@ -26,15 +26,29 @@ export function Scripts({ plan, localScripts, executions, initialScriptId, navig
   navigate: (destination: Destination) => void
   runMonitor: DeploymentRuns
   mock: boolean
+  olderScripts?: boolean
 }) {
   const [scriptId, setScriptId] = useState(initialScriptId)
   const [versionId, setVersionId] = useState('')
   const [copyStatus, setCopyStatus] = useState('')
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const [historyError, setHistoryError] = useState('')
   const scripts = [...localScripts, ...plan.scripts]
   const script = scripts.find((item) => item.id === scriptId) ?? scripts[0]
   const execution = script ? executions[script.id] : undefined
   const runs = orderedRuns(runMonitor.runs)
   const version = script?.versions.find((item) => item.id === versionId) ?? script?.versions[0]
+
+  useEffect(() => {
+    function receive(event: MessageEvent) {
+      if (event.origin !== window.location.origin || event.source !== window.parent
+        || event.data?.type !== 'model-deployment:older-scripts-result') return
+      setLoadingOlder(false)
+      setHistoryError(typeof event.data.error === 'string' ? event.data.error : '')
+    }
+    window.addEventListener('message', receive)
+    return () => window.removeEventListener('message', receive)
+  }, [])
 
   return <div className="tab-content">
     <header className="tab-page-heading"><h2>部署脚本</h2></header>
@@ -66,6 +80,12 @@ export function Scripts({ plan, localScripts, executions, initialScriptId, navig
             </>}
           </button>
         })}
+        {olderScripts && <button className="text-button" disabled={loadingOlder} onClick={() => {
+          setLoadingOlder(true)
+          setHistoryError('')
+          window.parent.postMessage({ type: 'model-deployment:older-scripts' }, window.location.origin)
+        }}>{loadingOlder ? '正在加载…' : '加载更早的脚本记录'}</button>}
+        {historyError && <p className="slot-empty" role="status">{historyError}</p>}
       </aside>
       <div className="code-workspace">
         <header className="code-header">
@@ -77,7 +97,9 @@ export function Scripts({ plan, localScripts, executions, initialScriptId, navig
               setCopyStatus('')
             }}>
               {!version && <option value="">暂无版本</option>}
-              {script?.versions.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}
+              {script?.versions.map((item, index, versions) => <option key={item.id} value={item.id}>
+                {script.localPath ? `版本 ${versions.length - index}${index === 0 ? '（最新）' : ''}` : item.id}
+              </option>)}
             </select>
             <button className="secondary-button" disabled={!version} onClick={async () => {
               if (!version) return

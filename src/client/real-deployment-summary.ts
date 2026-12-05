@@ -1,4 +1,5 @@
-import type { DeploymentPlan, Status } from './model'
+import type { DeploymentPlan, DeploymentReviewItem, Status } from './model'
+import type { ProbedMachine, TargetMachine } from './SessionOperations'
 
 export interface OfficialSelection {
   model: string
@@ -6,6 +7,7 @@ export interface OfficialSelection {
   version: string
   framework?: string
   deploymentMode?: string
+  source?: string
 }
 
 export type RealDeploymentStep = 'inspect' | 'plan' | 'prepare' | 'distribute' | 'start' | 'verify'
@@ -32,13 +34,14 @@ export interface RealDeploymentPlan {
 export interface RealDeploymentTask extends OfficialSelection {
   id: string
   status: 'planning' | 'awaiting-approval' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+  createdAt?: string
   startedAt: string | null
   finishedAt: string | null
   outcomeEvidence?: string
   planVersion: number
   approvalState?: 'pending' | 'approved' | 'denied'
   plan?: RealDeploymentPlan
-  steps?: Partial<Record<RealDeploymentStep, { status: Status; detail?: string }>>
+  steps?: Partial<Record<RealDeploymentStep, { status: Status; detail?: string; at?: string }>>
 }
 
 const roles: Record<DeploymentRole, string> = {
@@ -97,3 +100,46 @@ export const realDeploymentStatus = {
   failed: ['failed', '部署失败'],
   cancelled: ['cancelled', '部署已取消'],
 } as const
+
+export function realDeploymentReview(plan?: RealDeploymentPlan, machines: TargetMachine[] = [], probe: ProbedMachine[] = []): DeploymentReviewItem[] {
+  const matched = probe.filter((row) => (plan?.nodes ?? machines).some(({ target }) =>
+    target === row.target || target === row.ssh))
+  const failed = matched.filter((row) => !row.reachable)
+  const review = (id: string, title: string, details: string[], warning = false): DeploymentReviewItem => ({
+    id, title, details, status: warning ? 'warning' : 'pending', statusLabel: warning ? '探测有异常' : details.length ? '已记录' : '暂无记录',
+  })
+  const hardware = plan?.nodes.map(({ hostname, target, npuModel, npuCount, devices }) =>
+    [hostname ?? target, npuModel, npuCount !== undefined && `${npuCount} 个 NPU 设备`,
+      devices?.length && `已分配设备 ${devices.join('、')}`].filter(Boolean).join(' · '))
+    ?? machines.filter((machine) => machine.npuModel || machine.npuCount !== undefined).map((machine) =>
+      [machine.hostname ?? machine.target, machine.npuModel,
+        machine.npuCount === undefined ? undefined : `${machine.npuCount} 个 NPU 设备`].filter(Boolean).join(' · '))
+  return [
+    review('hardware', '硬件与并行度', [...hardware, ...failed.map(({ target, error }) => `${target} · ${error || 'SSH 探测失败'}`)], failed.length > 0),
+    review('artifacts', '镜像与权重', plan ? [`镜像 ${plan.image}`, `权重 ${plan.weights}`] : []),
+    review('network', '网卡与节点互联', [
+      ...machines.flatMap(({ hostname, target, networkInterface }) => networkInterface ? [`${hostname ?? target} · ${networkInterface}`] : []),
+      ...(plan?.links ?? []).map(({ source, target, protocol }) => `${source} → ${target} · ${protocol}`),
+    ]),
+    review('acceptance', '启动与验收', plan ? [plan.startup, plan.acceptance] : []),
+  ]
+}
+
+const stepNames: Record<RealDeploymentStep, string> = {
+  inspect: '目标机器与环境', plan: '部署方案', prepare: '资源准备', distribute: '脚本分发', start: '服务启动', verify: '推理验证',
+}
+
+export function realDeploymentHistory(task?: RealDeploymentTask) {
+  if (!task) return []
+  const events: { id: string; time: string; message: string }[] = []
+  if (task.createdAt) events.push({ id: 'created', time: task.createdAt, message: '创建部署任务' })
+  if (task.startedAt) events.push({ id: 'started', time: task.startedAt, message: '开始执行部署' })
+  for (const [id, step] of Object.entries(task.steps ?? {})) {
+    if (step.at && step.detail && !(id === 'verify' && step.at === task.finishedAt && step.detail === task.outcomeEvidence)) {
+      events.push({ id, time: step.at, message: `${stepNames[id as RealDeploymentStep]} · ${step.detail}` })
+    }
+  }
+  if (task.finishedAt) events.push({ id: 'finished', time: task.finishedAt,
+    message: [realDeploymentStatus[task.status][1], task.outcomeEvidence].filter(Boolean).join(' · ') })
+  return events.sort((left, right) => Date.parse(right.time) - Date.parse(left.time))
+}

@@ -104,33 +104,20 @@ export function parseDiskUsage(text) {
   return { total: sizes[0], used: sizes[1], available: sizes[2] }
 }
 
-/**
- * 带短 TTL 缓存：面板每次轮询最多触发一次远端执行。
- */
-export function createMetricsSampler({ run = sshCliBackend().run, ttl = 10000, timeout = 25000, now = Date.now, detect = detectAskpass } = {}) {
+const memoryMarker = '__DSH_METRICS_MEMORY__'
+const diskMarker = '__DSH_METRICS_DISK__'
+// One SSH authentication and one exec channel. Bound each optional Linux host command separately.
+const metricsCommand = ['sh', '-c', `'npu-smi info || exit $?
+printf "\\n%s\\n" ${memoryMarker}
+timeout 2s free -m || :
+printf "\\n%s\\n" ${diskMarker}
+timeout 2s df -BG / || :'`]
+
+export function createMetricsSampler({ run = sshCliBackend().run, ttl = 30000, timeout = 25000, now = Date.now, detect = detectAskpass } = {}) {
   const cache = new Map()
+  const pending = new Map()
 
-  async function collect({ target, machineId, askpass }) {
-    const auth = askpass ? 'password' : 'key'
-    const collectedAt = new Date().toLocaleTimeString('zh-CN', { hour12: false })
-    const fail = (error) => ({ machineId, collectedAt: null, status: 'unavailable', source: 'sampled', auth, devices: [], details: {}, error })
-    // 三条命令并行：口令登录每次约 10 秒，串行会让面板等 20 秒以上。
-    const [npu, mem, disk] = await Promise.allSettled([
-      run(target, ['npu-smi', 'info'], { timeout, askpass }),
-      run(target, ['free', '-m'], { timeout, askpass }),
-      run(target, ['df', '-BG', '/'], { timeout, askpass }),
-    ])
-    if (npu.status === 'rejected') return fail(npu.reason?.message ?? 'npu-smi 采集失败')
-    let parsed
-    try {
-      parsed = parseNpuSmi(npu.value)
-    } catch (error) {
-      return fail(`npu-smi 输出无法解析：${error.message}`)
-    }
-    if (!parsed.devices.length) {
-      return fail('npu-smi 未返回 NPU 状态，可能是驱动或权限问题。')
-    }
-
+  function reading(target, parsed, sampledAt, mem, disk) {
     const details = {
       '连接目标': target,
       'NPU 拓扑': `${parsed.npuCount} 卡 × ${parsed.chipCount} 芯片`,
@@ -138,22 +125,53 @@ export function createMetricsSampler({ run = sshCliBackend().run, ttl = 10000, t
       '采集方式': 'ssh + npu-smi info',
     }
     // 主机资源是补充信息，采集失败不影响 NPU 数据。
-    const memInfo = mem.status === 'fulfilled' ? parseMemInfo(mem.value) : null
+    const memInfo = mem ? parseMemInfo(mem) : null
     if (memInfo) details['主机内存'] = `${memInfo.used} / ${memInfo.total} GiB`
-    const diskInfo = disk.status === 'fulfilled' ? parseDiskUsage(disk.value) : null
+    const diskInfo = disk ? parseDiskUsage(disk) : null
     if (diskInfo) details['系统盘'] = `${diskInfo.used} / ${diskInfo.total} GB（剩余 ${diskInfo.available} GB）`
-    return { machineId, collectedAt, status: 'current', source: 'sampled', auth, devices: parsed.devices, details }
+    const collectedAt = new Date(sampledAt).toLocaleTimeString('zh-CN', { hour12: false })
+    return { collectedAt, sampledAt, status: 'current', source: 'sampled', devices: parsed.devices, details }
   }
 
-  async function sample({ target, machineId = target }) {
-    const key = `${machineId}\u0000${target}`
-    const hit = cache.get(key)
-    if (hit && now() - hit.at < ttl) return hit.value
-    // 每次采样前重新判断凭据，用户在 ~/.dsh-deploy 补上口令或密钥后无需重启。
-    const value = await collect({ target: validateTarget(target), machineId, askpass: detect() })
-    cache.set(key, { at: now(), value })
-    return value
+  async function collect(target) {
+    const askpass = detect()
+    const auth = askpass ? 'password' : 'key'
+    const fail = (error) => ({ collectedAt: null, status: 'unavailable', source: 'sampled', auth, devices: [], details: {}, error })
+    try {
+      const stdout = await run(target, metricsCommand, { timeout, askpass, signal: AbortSignal.timeout(timeout) })
+      const [npu, resources = ''] = String(stdout).split(memoryMarker)
+      const [mem, disk] = resources.split(diskMarker)
+      const parsed = parseNpuSmi(npu)
+      if (!parsed.devices.length) return fail('npu-smi 未返回 NPU 状态，可能是驱动或权限问题。')
+      return { ...reading(target, parsed, now(), mem, disk), auth }
+    } catch (error) {
+      return fail(error?.message ?? 'npu-smi 采集失败')
+    }
   }
 
-  return { sample, clear: () => cache.clear() }
+  async function sample({ target, machineId = target, refresh = false }) {
+    target = validateTarget(target)
+    let inFlight = pending.get(target)
+    if (!inFlight) {
+      const hit = cache.get(target)
+      if (!refresh && hit && now() - hit.sampledAt < ttl) return { ...hit, machineId }
+      inFlight = collect(target)
+      pending.set(target, inFlight)
+    }
+    const value = await inFlight
+    if (pending.get(target) === inFlight) {
+      pending.delete(target)
+      if (!value.error) cache.set(target, value)
+    }
+    return { ...value, machineId }
+  }
+
+  return {
+    sample,
+    rememberProbe(target, parsed) {
+      if (!parsed.devices.length) return
+      cache.set(target, reading(target, parsed, now()))
+    },
+    clear() { cache.clear(); pending.clear() },
+  }
 }

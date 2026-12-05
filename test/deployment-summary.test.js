@@ -7,7 +7,7 @@ import { officialDeploymentMode } from '../dsh/shared/official-summary.js'
 import { createDeploymentTaskService } from '../dsh/service/deployment-task.js'
 import { registerDeploymentTaskTool } from '../dsh/tools/deployment-task-tool.js'
 import { openTaskStore } from '../dsh/infrastructure/storage/task-store.js'
-import { realDeploymentElapsed } from '../src/client/real-deployment-summary.ts'
+import { realDeploymentElapsed, realDeploymentHistory, realDeploymentReview } from '../src/client/real-deployment-summary.ts'
 import { deploymentStages } from '../src/client/deployment-stages.ts'
 
 test('官方部署方式只显示可从章节确认的数据', () => {
@@ -19,12 +19,14 @@ test('官方部署方式只显示可从章节确认的数据', () => {
 
 test('真实部署保存同一 ID 和起止时间，并与其他会话及日志任务隔离', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-deploy-summary-'))
-  const store = openTaskStore({ directory })
+  let now = '2026-12-05T00:59:00.000Z'
+  const store = openTaskStore({ directory, clock: () => new Date(now) })
   try {
-    let now = '2026-12-05T01:00:00.000Z'
     const tasks = createDeploymentTaskService({
       now: () => now,
-      lookup: async (_model, { section }) => section === 'a3' ? { status: 'selected', selected: { topology: '2:1' } } : { status: 'section-not-found' },
+      lookup: async (_model, { section }) => section === 'a3'
+        ? { status: 'selected', selected: { topology: '2:1', url: 'https://docs.vllm.ai/example' } }
+        : { status: 'section-not-found' },
       request: async (path, { method, body } = {}) => {
         if (path === '/tasks') return { task: store.createTask(body) }
         const id = path.split('/')[2].split('?')[0]
@@ -40,6 +42,7 @@ test('真实部署保存同一 ID 和起止时间，并与其他会话及日志�
     assert.equal(created.status, 'planning')
     assert.equal(created.framework, 'vLLM Ascend')
     assert.equal(created.deploymentMode, '2P1D')
+    assert.equal(created.source, 'https://docs.vllm.ai/example')
     assert.equal(realDeploymentElapsed(created, Date.parse(now)), '未开始')
     const taskId = created.id
     const log = store.createTask({ model, mode: 'real', logWatch: { owner: 'owner', sources: [] } })
@@ -55,6 +58,9 @@ test('真实部署保存同一 ID 和起止时间，并与其他会话及日志�
     const revised = await tasks.record('owner', { action: 'save_plan', taskId, plan })
     assert.equal(revised.status, 'awaiting-approval')
     assert.equal(revised.plan.links.length, 1)
+    const review = realDeploymentReview(revised.plan, [], [{ target: 'host1', ssh: 'user@host1', reachable: false }])
+    assert.equal(review.find(({ id }) => id === 'hardware').status, 'warning')
+    assert.deepEqual(review.find(({ id }) => id === 'artifacts').details, ['镜像 复用镜像', '权重 复用权重'])
     let decision = 'denied'
     let approvals = 0
     const tool = registerDeploymentTaskTool({ tools: { register: (value) => value }, approval: {
@@ -74,20 +80,23 @@ test('真实部署保存同一 ID 和起止时间，并与其他会话及日志�
     const binding = { taskId, planVersion: modified.planVersion }
     await tool.execute({ action: 'request_approval', ...binding }, caller)
     await assert.rejects(tasks.assertApproved('owner', taskId, binding.planVersion), /开始任务/)
+    now = '2026-12-05T01:00:00.000Z'
     const started = await tasks.record('owner', { action: 'start', ...binding })
+    now = '2026-12-05T01:00:30.000Z'
     const deliveryResult = (row) => ({ ...binding, status: 'uploaded', targets: [{ ...row, status: 'uploaded' }] })
     const partial = await tasks.recordDelivery('owner', deliveryResult(plan.distribution[0]))
     assert.equal(partial.steps.distribute.status, 'warning')
     const completed = await tasks.recordDelivery('owner', deliveryResult(plan.distribution[1]))
     assert.equal(completed.steps.distribute.status, 'success')
     await assert.rejects(tasks.record('owner', { action: 'save_plan', taskId, plan }), /执行已开始/)
-    assert.equal(started.startedAt, now)
+    assert.equal(started.startedAt, '2026-12-05T01:00:00.000Z')
     now = '2026-12-05T01:01:17.000Z'
     assert.equal(realDeploymentElapsed(started, Date.parse(now)), '1 分 17 秒')
     assert.deepEqual(await tasks.record('owner', { action: 'start', ...binding }), completed)
     const ended = await tasks.record('owner', { action: 'finish', ...binding, outcome: 'succeeded', evidence: '实际推理返回预期结果' })
     assert.equal(ended.finishedAt, now)
     assert.equal(ended.id, taskId)
+    assert.deepEqual(realDeploymentHistory(ended).map(({ id }) => id), ['finished', 'distribute', 'started', 'created'])
     assert.equal(realDeploymentElapsed(ended, Date.parse(now) + 60_000), '1 分 17 秒')
     assert.deepEqual(await tasks.record('owner', { action: 'status', taskId }), ended)
     await assert.rejects(tasks.record('owner', { action: 'start', ...binding }), /已结束/)

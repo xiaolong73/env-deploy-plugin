@@ -54,9 +54,11 @@ function App({ embedded }: { embedded: boolean }) {
   const currentSkillSnapshot = useMemo(() => skillTask && skillSnapshot(skillTask), [skillTask])
   const snapshot = skillMode ? currentSkillSnapshot : (activeJob ? workflowSnapshot(activeJob, now) : example && (preview ?? example))
   const pendingModel = sessionView && (registeredModel ?? realTask?.model ?? official?.model)
-  const [resolvedOfficial, setResolvedOfficial] = useState<{ key: string; mode: string }>()
+  const [resolvedOfficial, setResolvedOfficial] = useState<{ key: string; mode: string; source: string }>()
   const officialKey = official ? JSON.stringify([official.model, official.version, official.section]) : ''
-  const resolveMode = useCallback((mode: string) => setResolvedOfficial({ key: officialKey, mode }), [officialKey])
+  const resolveMode = useCallback((mode: string, source: string) => setResolvedOfficial({ key: officialKey, mode, source }), [officialKey])
+  const matchingOfficial = resolvedOfficial?.key === officialKey ? resolvedOfficial : undefined
+  const officialSource = official?.source ?? matchingOfficial?.source
   const pending = pendingModel ? pendingModelSnapshot(pendingModel) : undefined
   const currentReal = sessionView && !snapshot && realTask?.model === pendingModel ? realTask : undefined
   const taskPlan = useMemo(() => realDeploymentPlan(currentReal), [currentReal])
@@ -68,11 +70,14 @@ function App({ embedded }: { embedded: boolean }) {
   const displaySnapshot: Snapshot | undefined = snapshot ?? (pending && {
     ...pending,
     plan: { ...pending.plan, ...taskPlan,
+      sources: official && officialSource ? [{ name: `vLLM Ascend ${official.version}`, section: official.section, url: officialSource }] : [],
+      parameters: { ...(official && { '官方文档版本': official.version }), ...taskPlan.parameters },
       framework: currentReal?.framework ?? (official ? official.framework ?? ascendFramework : ''),
-      mode: currentReal?.deploymentMode || official?.deploymentMode || (resolvedOfficial?.key === officialKey ? resolvedOfficial.mode : '') },
+      mode: currentReal?.deploymentMode || official?.deploymentMode || matchingOfficial?.mode || '' },
     runtime: { ...pending.runtime, status: realStatus, statusLabel: realLabel,
       elapsed: currentReal ? realDeploymentElapsed(currentReal, now) : '',
-      verification: currentReal?.steps?.verify?.detail ?? (currentReal?.status === 'succeeded' ? '真实部署任务已记录推理验证通过。' : pending.runtime.verification) },
+      verification: currentReal?.steps?.verify?.detail ?? (currentReal?.status === 'succeeded'
+        ? currentReal.outcomeEvidence ?? '真实部署任务已记录推理验证通过。' : pending.runtime.verification) },
   })
   const approvalStep = snapshot?.runtime.approval
   const executionReview = approvalStep === 'execute'
@@ -83,14 +88,14 @@ function App({ embedded }: { embedded: boolean }) {
     const receive = (event: MessageEvent) => {
       if (event.origin !== origin || event.source !== window.parent) return
       if (event.data?.type !== 'model-deployment:session') return
-      const { task, realTask, official, model, demo, machines, delivery, batchDelivery, scripts, progress, logView, runView, planApprovalActive, planDeliveryProgress } = event.data
+      const { task, realTask, official, model, demo, machines, probe, delivery, batchDelivery, scripts, olderScripts, progress, logView, runView, planApprovalActive, planDeliveryProgress } = event.data
       setSessionConnected(event.data.sessionConnected !== false)
       setSkillTask(task)
       setRealTask(realTask)
       setNow(Date.now())
       setOfficial(official)
       setRegisteredModel(model)
-      setOperations({ machines, delivery, batchDelivery, scripts, progress, logView, planDeliveryProgress, planApprovalActive: planApprovalActive === true, runView: typeof runView === 'string' ? runView : undefined })
+      setOperations({ machines, probe, delivery, batchDelivery, scripts, olderScripts, progress, logView, planDeliveryProgress, planApprovalActive: planApprovalActive === true, runView: typeof runView === 'string' ? runView : undefined })
       setJob((previous) => {
         if (!demo || previous?.key === demo.key) return demo ? previous : undefined
         return jobFromLocation(new URLSearchParams({ job: demo.key, model: demo.model, startedAt: String(demo.startedAt) }))
@@ -263,7 +268,7 @@ function App({ embedded }: { embedded: boolean }) {
           </div>
         </div>
         <div className="workbench-view" id="deployment-workbench-view" hidden={workbench !== 'deployment'}>
-          {sessionView && !displaySnapshot && !operations?.machines?.length && !operations?.scripts?.length && !operations?.delivery && !operations?.batchDelivery && !operations?.runView && !operations?.logView &&
+          {sessionView && !displaySnapshot && !operations?.machines?.length && !operations?.probe?.length && !operations?.scripts?.length && !operations?.delivery && !operations?.batchDelivery && !operations?.runView && !operations?.logView &&
             <p className="session-data-notice" role="status">{sessionConnected === undefined ? '正在同步 DSH 会话数据…'
               : !sessionConnected ? '请先打开有部署操作的 DSH 会话。'
                 : '此会话当前没有同步到部署记录。请打开原部署会话；如为长会话，可向 Agent 查询原任务 ID，或重新同步已登记的机器与脚本。'}</p>}

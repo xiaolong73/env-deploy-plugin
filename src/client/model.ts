@@ -98,6 +98,7 @@ export interface NpuMetrics {
 export interface MachineMetrics {
   machineId: string
   collectedAt: string | null
+  sampledAt?: number
   status: 'current' | 'stale' | 'unavailable'
   devices: NpuMetrics[]
   details: Record<string, string>

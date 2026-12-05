@@ -13,12 +13,16 @@ export function sshTargetFor({ target, username }) {
   return validateTarget(`${username}@${raw}`)
 }
 
-export async function probeMachine({ target, username, role }, { run, resolveTarget, timeout = 25000 }) {
+export async function probeMachine({ target, username, role }, { run, resolveTarget, rememberProbe, timeout = 25000 }) {
   const ssh = sshTargetFor({ target, username })
   const [host, addresses, npu, docker, route, config] = await Promise.allSettled([
     run(ssh, ['hostname'], { timeout }),
     run(ssh, ['hostname', '-I'], { timeout }),
-    run(ssh, ['npu-smi', 'info'], { timeout }),
+    run(ssh, ['npu-smi', 'info'], { timeout }).then((stdout) => {
+      const parsed = parseNpuSmi(stdout)
+      rememberProbe?.(ssh, parsed)
+      return parsed
+    }),
     run(ssh, ['docker', 'version', '--format', '{{.Server.Version}}'], { timeout }),
     // 出口网卡：业务 IP 所在的默认路由接口。
     run(ssh, ['ip', '-o', '-4', 'route', 'get', '1.1.1.1'], { timeout }),
@@ -45,7 +49,7 @@ export async function probeMachine({ target, username, role }, { run, resolveTar
     if (first) record.address = first
   }
   if (npu.status === 'fulfilled') {
-    const { devices, npuCount, names } = parseNpuSmi(npu.value)
+    const { devices, npuCount, names } = npu.value
     record.npuCount = devices.length
     record.npuCards = npuCount
     if (names.length) record.npuModel = names[0].slice(0, 64)

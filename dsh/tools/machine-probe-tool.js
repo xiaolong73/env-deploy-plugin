@@ -2,7 +2,7 @@ import { probeMachine } from '../service/machine-probe.js'
 
 const field = { type: 'string', minLength: 1, maxLength: 253 }
 
-export function registerMachineProbeTool(ctx, { run, resolveTarget, probe = probeMachine }) {
+export function registerMachineProbeTool(ctx, { run, resolveTarget, rememberProbe, probe = probeMachine }) {
   return ctx.tools.register({
     name: 'probe_ascend_machines',
     description: '通过 SSH 只读探测目标机器：主机名、IP、NPU 型号与设备数、Docker 版本。用于把用户给出的地址变成可核对的机器清单；不写远端、不改配置。',
@@ -24,6 +24,7 @@ export function registerMachineProbeTool(ctx, { run, resolveTarget, probe = prob
     output: {
       schema: { type: 'object', additionalProperties: true },
       render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }],
+      presentationMeta: (_args, result) => ({ modelDeploymentProbe: result }),
     },
     async execute({ machines }) {
       const records = []
@@ -31,7 +32,7 @@ export function registerMachineProbeTool(ctx, { run, resolveTarget, probe = prob
       for (let index = 0; index < machines.length; index += 4) {
         records.push(...await Promise.all(machines.slice(index, index + 4).map(async (machine) => {
           try {
-            const { transport, ...record } = await probe(machine, { run, resolveTarget })
+            const { transport, ...record } = await probe(machine, { run, resolveTarget, ...(rememberProbe && { rememberProbe }) })
             if (transport) backends.add(transport)
             return record
           } catch (error) {

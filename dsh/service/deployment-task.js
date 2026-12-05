@@ -15,7 +15,7 @@ export function createDeploymentTaskService({ request, lookup, now = () => new D
   function summary(task) {
     const { id, model, status, plan, runtime, createdAt, version } = task
     const steps = Object.fromEntries(Object.entries(runtime.stepEvidence ?? {}).filter(([, row]) => row.planVersion === task.planVersion)
-      .map(([id, { status, detail }]) => [id, { status, detail }]))
+      .map(([id, { status, detail, at }]) => [id, { status, detail, ...(at && { at }) }]))
     const state = approvalState(task)
     if (plan.nodes) {
       steps.plan = state === 'approved' ? { status: 'success', detail: '本版方案已人工确认' }
@@ -25,7 +25,7 @@ export function createDeploymentTaskService({ request, lookup, now = () => new D
     }
     return {
       id, model, status, createdAt, revision: version, framework: plan.framework, deploymentMode: plan.deploymentMode,
-      version: plan.docsVersion, section: plan.section, planVersion: task.planVersion, approvalState: state,
+      version: plan.docsVersion, section: plan.section, source: plan.source, planVersion: task.planVersion, approvalState: state,
       ...(plan.nodes && { plan: { nodes: plan.nodes, links: plan.links, image: plan.image, weights: plan.weights,
         startup: plan.startup, acceptance: plan.acceptance, distribution: plan.distribution } }),
       steps, startedAt: runtime.startedAt ?? null, finishedAt: runtime.finishedAt ?? null,
@@ -67,9 +67,9 @@ export function createDeploymentTaskService({ request, lookup, now = () => new D
     }
     return task.status === 'awaiting-approval' ? summary(task) : update(task, 'awaiting-approval', task.runtime, signal)
   }
-  function withStep(task, step, status, detail) {
+  function withStep(task, step, status, detail, at = now()) {
     return { ...task.runtime, stepEvidence: { ...task.runtime.stepEvidence,
-      [step]: { planVersion: task.planVersion, status, detail } } }
+      [step]: { planVersion: task.planVersion, status, detail, at } } }
   }
   return {
     async planForApproval(owner, taskId, planVersion, signal) {
@@ -145,8 +145,9 @@ export function createDeploymentTaskService({ request, lookup, now = () => new D
         if (!active(task) || (outcome === 'succeeded' && (task.status !== 'running' || approvalState(task) !== 'approved'))) {
           throw new Error('任务未运行、未确认方案或已结束，不能写入该结果。')
         }
-        const runtime = outcome === 'succeeded' ? withStep(task, 'verify', 'success', evidence.trim()) : task.runtime
-        return update(task, outcome, { ...runtime, finishedAt: now(), outcomeEvidence: evidence.trim() }, signal)
+        const finishedAt = now()
+        const runtime = outcome === 'succeeded' ? withStep(task, 'verify', 'success', evidence.trim(), finishedAt) : task.runtime
+        return update(task, outcome, { ...runtime, finishedAt, outcomeEvidence: evidence.trim() }, signal)
       }
       throw new Error('未知的部署任务记录动作。')
     },

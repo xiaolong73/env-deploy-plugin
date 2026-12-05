@@ -8,7 +8,7 @@ export const STALE_AFTER = 90000
 interface Entry {
   sample?: MachineMetrics
   error: string
-  /** 最后一次成功采样的本地时刻（毫秒）。 */
+  /** 最后一次成功采样的时刻（毫秒）。 */
   at: number
 }
 
@@ -17,13 +17,18 @@ const EMPTY: Entry = { error: '', at: 0 }
 const cache = new Map<string, Entry>()
 const keyOf = (machineId: string, target: string) => `${machineId}\u0000${target}`
 
-async function sampleOnce(target: string, machineId: string, signal: AbortSignal): Promise<Entry> {
+async function sampleOnce(target: string, machineId: string, signal: AbortSignal, refresh: boolean): Promise<Entry> {
   const query = new URLSearchParams({ target, machineId })
-  const response = await fetch(`./metrics?${query}`, { signal, headers: { accept: 'application/json' } })
+  if (refresh) query.set('refresh', '1')
+  const response = await fetch(`./metrics?${query}`, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+    cache: 'no-store', headers: { accept: 'application/json' },
+  })
   const body = await response.json().catch(() => ({}))
   if (!response.ok) throw new Error(body.error ?? `采集请求失败（HTTP ${response.status}）`)
-  if (body.error) return { sample: undefined, error: body.error, at: Date.now() }
-  return { sample: body as MachineMetrics, error: '', at: Date.now() }
+  if (body.error) throw new Error(body.error)
+  if (body.machineId !== machineId || !Array.isArray(body.devices)) throw new Error('采集响应格式不正确')
+  return { sample: body as MachineMetrics, error: '', at: Number.isFinite(body.sampledAt) ? body.sampledAt : Date.now() }
 }
 
 /**
@@ -34,69 +39,60 @@ async function sampleOnce(target: string, machineId: string, signal: AbortSignal
  */
 export function useMachineMetrics({ target, machineId }: { target?: string; machineId?: string }) {
   const cacheKey = target && machineId ? keyOf(machineId, target) : ''
-  const [entry, setEntry] = useState<Entry>(() => (cacheKey ? cache.get(cacheKey) : undefined) ?? EMPTY)
-  const [loading, setLoading] = useState(false)
+  const [result, setResult] = useState<{ key: string; entry: Entry }>()
+  const [loadingKey, setLoadingKey] = useState('')
   const [tick, setTick] = useState(0)
-  const alive = useRef(true)
+  const refreshKey = useRef('')
 
   const reload = useCallback(() => {
-    if (cacheKey) cache.delete(cacheKey)
+    if (!cacheKey) return
+    refreshKey.current = cacheKey
+    setLoadingKey(cacheKey)
     setTick((value) => value + 1)
   }, [cacheKey])
 
-  // 切换机器时先取该机器的缓存，避免闪一下空白。
   useEffect(() => {
-    setEntry(cacheKey ? cache.get(cacheKey) ?? EMPTY : EMPTY)
-  }, [cacheKey])
-
-  useEffect(() => {
-    if (!cacheKey) return
-    alive.current = true
+    if (!target || !machineId) return
+    const refresh = refreshKey.current === cacheKey
+    refreshKey.current = ''
     const controller = new AbortController()
     let timer: number
-    let cancelled = false
+    const { signal } = controller
+    const publish = (entry: Entry) => {
+      cache.set(cacheKey, entry)
+      setResult({ key: cacheKey, entry })
+    }
 
     async function update(first: boolean) {
       const cached = cache.get(cacheKey)
-      // 有新鲜缓存就不必立刻再连一次 SSH。
-      if (first && cached && Date.now() - cached.at < INTERVAL) {
-        setEntry(cached)
-        timer = window.setTimeout(() => void update(false), INTERVAL - (Date.now() - cached.at))
+      const age = cached && Math.max(0, Date.now() - cached.at)
+      if (first && !refresh && cached?.sample && !cached.error && age !== undefined && age < INTERVAL) {
+        setResult({ key: cacheKey, entry: cached })
+        setLoadingKey('')
+        timer = window.setTimeout(() => void update(false), INTERVAL - age)
         return
       }
-      if (first && !cached?.sample) setLoading(true)
+      setLoadingKey(cacheKey)
       try {
-        const next = await sampleOnce(target!, machineId!, controller.signal)
-        if (cancelled) return
-        if (next.error && cached?.sample) {
-          // 失败但手上有旧样本：保留旧值，只登记错误，别把卡片清空。
-          const merged = { ...cached, error: next.error }
-          cache.set(cacheKey, merged)
-          setEntry(merged)
-        } else {
-          cache.set(cacheKey, next)
-          setEntry(next)
-        }
+        const next = await sampleOnce(target!, machineId!, signal, first && refresh)
+        if (!signal.aborted) publish(next)
       } catch (cause) {
-        if (cancelled || controller.signal.aborted) return
+        if (signal.aborted) return
         const message = cause instanceof Error ? cause.message : '采集失败'
-        const previous = cache.get(cacheKey)
-        const merged = { sample: previous?.sample, error: message, at: previous?.at ?? 0 }
-        cache.set(cacheKey, merged)
-        setEntry(merged)
+        publish({ ...(cache.get(cacheKey) ?? EMPTY), error: message })
       } finally {
-        if (!cancelled) setLoading(false)
+        if (!signal.aborted) setLoadingKey('')
       }
-      if (!cancelled) timer = window.setTimeout(() => void update(false), INTERVAL)
+      if (!signal.aborted) timer = window.setTimeout(() => void update(false), INTERVAL)
     }
 
     void update(true)
     return () => {
-      cancelled = true
       controller.abort()
       window.clearTimeout(timer)
     }
   }, [cacheKey, target, machineId, tick])
 
-  return { sample: entry.sample, error: entry.error, at: entry.at, loading, reload }
+  const entry = (result?.key === cacheKey ? result.entry : cache.get(cacheKey)) ?? EMPTY
+  return { sample: entry.sample, error: entry.error, at: entry.at, loading: Boolean(cacheKey && loadingKey === cacheKey), reload }
 }

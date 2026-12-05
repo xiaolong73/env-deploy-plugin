@@ -4,7 +4,8 @@ import type { RealDeploymentPlan, RealDeploymentTask } from './real-deployment-s
 import { Badge } from './ui'
 import type { PlanDeliveryProgress } from './deployment-stages'
 
-interface TargetMachine {
+export interface TargetMachine {
+  id?: string
   target: string
   address?: string
   username?: string
@@ -14,6 +15,29 @@ interface TargetMachine {
   role?: 'prefill' | 'decode' | 'colocated' | 'support'
   npuModel?: string
   npuCount?: number
+}
+
+export interface ProbedMachine extends TargetMachine {
+  ssh?: string
+  reachable: boolean
+  docker?: string
+  error?: string
+}
+
+export function sessionMachines(registered?: TargetMachine[], probe?: ProbedMachine[]): TargetMachine[] {
+  if (!registered?.length) return probe ?? []
+  return registered.map((machine) => {
+    const detected = probe?.find((row) => row.target === machine.target
+      && (!machine.username || row.username === machine.username))
+    if (!detected) return machine
+    const { hostname, address, port, networkInterface, npuModel, npuCount } = detected
+    return {
+      ...machine,
+      hostname: machine.hostname ?? hostname, address: machine.address ?? address, port: machine.port ?? port,
+      networkInterface: machine.networkInterface ?? networkInterface, npuModel: machine.npuModel ?? npuModel,
+      npuCount: machine.npuCount ?? npuCount,
+    }
+  })
 }
 
 interface ScriptDelivery {
@@ -48,11 +72,13 @@ export interface SessionOperationsData {
   logView?: import('./use-live-logs').LiveLogView
   runView?: string
   machines?: TargetMachine[]
+  probe?: ProbedMachine[]
   delivery?: ScriptDelivery
   batchDelivery?: BatchDelivery
   planApprovalActive?: boolean
   planDeliveryProgress?: PlanDeliveryProgress
-  scripts?: { path: string; body: string }[]
+  scripts?: { path: string; versions: { id: string; body: string }[] }[]
+  olderScripts?: boolean
   progress?: 'approving' | 'transferring' | 'denied'
 }
 
@@ -110,7 +136,7 @@ export function Machines({ operations, snapshot, realPlan }: { operations?: Sess
     : planned
 
   const source = registered.length
-    ? (operations?.machines ? '对话提供' : '交付记录')
+    ? (operations?.probe?.length ? '机器探测' : operations?.machines ? '对话提供' : '交付记录')
     : (realPlan ? '已保存任务方案' : snapshot?.mode === 'skill-mock' ? '模拟探测' : '演示数据')
 
   return <div className="tab-content">

@@ -94,7 +94,7 @@ function deploymentSnippets(sections: Section[]): DeploymentSnippet[] {
 }
 
 export function OfficialPlan({ model, section, version, onMode }: {
-  model: string; section: string; version: string; onMode?: (mode: string) => void
+  model: string; section: string; version: string; onMode?: (mode: string, source: string) => void
 }) {
   const [result, setResult] = useState<PlanResult>()
   const [error, setError] = useState('')
@@ -112,7 +112,7 @@ export function OfficialPlan({ model, section, version, onMode }: {
   }, [model, version, section, attempt])
 
   useEffect(() => {
-    if (result?.status === 'selected') onMode?.(officialDeploymentMode(result.selected))
+    if (result?.status === 'selected') onMode?.(officialDeploymentMode(result.selected), result.selected.url)
   }, [result, onMode])
 
   const snippets = result?.status === 'selected' ? deploymentSnippets(result.sections) : []

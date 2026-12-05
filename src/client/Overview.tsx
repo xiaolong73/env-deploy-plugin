@@ -5,7 +5,9 @@ import { Badge, deploymentApprovalCopy, Disclosure, Meter } from './ui'
 import { DeploymentProgress } from './DeploymentProgress'
 import { PlanDistribution, type SessionOperationsData } from './SessionOperations'
 import { Topology } from './Topology'
-import { realDeploymentApproval, type RealDeploymentTask } from './real-deployment-summary'
+import { realDeploymentApproval, realDeploymentHistory, realDeploymentReview, type RealDeploymentTask } from './real-deployment-summary'
+import { orderedRuns, RunList, RunLoadStatus } from './DeploymentRuns'
+import type { DeploymentRuns } from './use-deployment-runs'
 
 const reviewRows = [
   { id: 'hardware', title: '硬件与并行度' },
@@ -20,7 +22,7 @@ const artifactRows = [
   { id: 'scripts', name: '脚本分发', Icon: FileCode2 },
 ]
 
-export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, confirm, operations, mock, realTask }: {
+export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, confirm, operations, mock, realTask, runMonitor }: {
   source: string
   selectedPlan?: ReactNode
   snapshot: Snapshot
@@ -30,6 +32,7 @@ export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, c
   operations?: SessionOperationsData
   mock: boolean
   realTask?: RealDeploymentTask
+  runMonitor: DeploymentRuns
 }) {
   const { plan, runtime } = snapshot
   const skillMode = snapshot.mode === 'skill-mock'
@@ -40,6 +43,11 @@ export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, c
     ['任务 ID', plan.id || (!mock && plan.model ? '未创建部署任务' : '')],
   ]
   const taskApproval = realDeploymentApproval(realTask, Boolean(realTask && operations?.planApprovalActive))
+  const reviewItems = mock ? snapshot.review : realDeploymentReview(realTask?.plan, operations?.machines, operations?.probe)
+  const history = mock ? snapshot.history : realDeploymentHistory(realTask)
+  const failedSteps = Object.entries(realTask?.steps ?? {}).filter(([, step]) => step.status === 'failed' || step.status === 'warning')
+  const targetNames = plan.machines.length ? plan.machines.map(({ hostname }) => hostname)
+    : (operations?.machines ?? []).map(({ hostname, target }) => hostname ?? target)
   const awaitingApproval = runtime.status === 'approval'
   const approval = runtime.approval ? deploymentApprovalCopy[runtime.approval] : {
     title: '部署方案待确认',
@@ -94,7 +102,7 @@ export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, c
       </header>
       <div className="deployment-review-items">
         {reviewRows.map(({ id, title }) => {
-          const review = snapshot.review?.find((item) => item.id === id)
+          const review = reviewItems?.find((item) => item.id === id)
           return <details key={id}>
             <summary><strong>{title}</strong><Badge status={review?.status ?? 'pending'}>{review?.statusLabel ?? '暂无记录'}</Badge><ChevronDown size={15} aria-hidden="true" /></summary>
             <div className="deployment-review-detail">
@@ -109,7 +117,11 @@ export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, c
     <div className="overview-aside">
       <section className="surface incident-card" aria-label="异常摘要">
         <header className="card-header"><div className="card-title"><TriangleAlert size={17} /><h3>异常摘要</h3></div></header>
-        {!runtime.incidents.length && <p className="slot-empty">暂无异常记录</p>}
+        {!runtime.incidents.length && !failedSteps.length && realTask?.status !== 'failed' && <p className="slot-empty">暂无异常记录</p>}
+        {realTask?.status === 'failed' && <p className="slot-empty">{realTask.outcomeEvidence || '部署任务失败'}</p>}
+        {failedSteps.length > 0 && <ul className="events-list">{failedSteps.map(([id, step]) => (
+          <li key={id}><Badge status={step.status} />{step.detail || '请查看部署进度'}</li>
+        ))}</ul>}
       {runtime.incidents.map((incident) => {
         const component = plan.components.find((item) => item.id === incident.componentId)
         return <article key={`${incident.componentId}-${incident.kind}`}>
@@ -155,12 +167,22 @@ export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, c
         </div>}
       </section>
     </div>
+    {!mock && runMonitor.state !== 'untracked' && <section className="surface" aria-label="最近脚本执行">
+      <header className="card-header"><h3>最近脚本执行</h3>
+        <button className="text-button" onClick={() => navigate({ tab: 'scripts' })}>全部执行记录 <ArrowRight size={13} /></button>
+      </header>
+      <div className="progress-content">
+        <RunLoadStatus view={runMonitor} />
+        <RunList runs={orderedRuns(runMonitor.runs).slice(0, 3)} sampledAt={runMonitor.sampledAt} navigate={navigate} />
+        {runMonitor.state === 'ready' && !runMonitor.runs.length && <p className="run-notice">暂无脚本执行记录。</p>}
+      </div>
+    </section>}
     <div className="overview-details">
       <Disclosure title="完整部署参数" id="plan-parameters" meta={plan.version}>
         <dl className="detail-grid">
-          <div><dt>模型版本</dt><dd>{plan.revision || '—'}</dd></div>
+          {(mock || plan.revision) && <div><dt>模型版本</dt><dd>{plan.revision || '—'}</dd></div>}
           {Object.entries(plan.parameters).map(([label, value]) => <div key={label}><dt>{label}</dt><dd className="mono">{value || '—'}</dd></div>)}
-          <div><dt>目标机器</dt><dd className="mono">{plan.machines.map((machine) => machine.hostname).join('、') || '—'}</dd></div>
+          <div><dt>目标机器</dt><dd className="mono">{targetNames.join('、') || '—'}</dd></div>
         </dl>
       </Disclosure>
       <Disclosure title="参考文档与社区资料" id="plan-references" meta={`${plan.sources.length} 项`}>
@@ -170,7 +192,9 @@ export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, c
         </a>)}
       </Disclosure>
       <Disclosure title="历史执行事件">
-        {snapshot.history.length ? <ul className="events-list">{snapshot.history.map((log) => <li key={log.id}><span className="mono">{log.time}</span>{log.message}</li>)}</ul> : <p className="muted">暂时没有执行事件</p>}
+        {history.length ? <ul className="events-list">{history.map((log) => <li key={log.id}>
+          <span className="mono">{mock ? log.time : new Date(log.time).toLocaleString('zh-CN', { hour12: false })}</span>{log.message}
+        </li>)}</ul> : <p className="muted">暂时没有执行事件</p>}
       </Disclosure>
       <Disclosure title="服务验证结果">
         <p className="verification">{runtime.status === 'success' && <CheckCircle2 size={16} />}{runtime.verification}</p>

@@ -100,12 +100,21 @@ test('sampler reports unparseable output as unavailable', async () => {
 })
 
 test('sampler builds machine metrics with host details from one sample', async () => {
-  const run = async (target, [command]) => {
-    if (command === 'npu-smi') return fixture
-    if (command === 'free') return '               total        used        free\nMem:          515560       21708      458313'
-    return 'Filesystem     1G-blocks  Used Available Use% Mounted on\n/dev/vda1           100G   20G       75G  21% /'
+  let calls = 0
+  const run = async (_target, [shell, flag, command]) => {
+    calls++
+    assert.equal(shell, 'sh')
+    assert.equal(flag, '-c')
+    assert.match(command, /npu-smi info/)
+    assert.match(command, /timeout 2s free -m/)
+    assert.match(command, /timeout 2s df -BG \//)
+    return [
+      fixture, '__DSH_METRICS_MEMORY__', 'Mem: 515560 21708 458313',
+      '__DSH_METRICS_DISK__', '/dev/vda1 100G 20G 75G 21% /',
+    ].join('\n')
   }
-  const sample = await createMetricsSampler({ run, resolveTarget: async () => ({ port: 2222, transport: 'ssh2' }) }).sample({ target: 'a3-node-01', machineId: 'node-1' })
+  const sample = await createMetricsSampler({ run }).sample({ target: 'a3-node-01', machineId: 'node-1' })
+  assert.equal(calls, 1)
   assert.equal(sample.status, 'current')
   assert.equal(sample.devices.length, 16)
   assert.equal(sample.machineId, 'node-1')
@@ -115,16 +124,37 @@ test('sampler builds machine metrics with host details from one sample', async (
   assert.equal(sample.details['NPU 拓扑'], '8 卡 × 2 芯片')
 })
 
-test('sampler caches per target inside the ttl and never runs on a bad target', async () => {
+test('sampler shares a fresh sample across machine IDs and never runs on a bad target', async () => {
   let calls = 0
-  const run = async (target, [command]) => { calls++; return command === 'npu-smi' ? fixture : '' }
+  const run = async () => { calls++; return fixture }
   const sampler = createMetricsSampler({ run, ttl: 60000 })
   await sampler.sample({ target: 'a3-node-01', machineId: 'node-1' })
-  const afterFirst = calls
-  await sampler.sample({ target: 'a3-node-01', machineId: 'node-1' })
-  assert.equal(calls, afterFirst)
+  const reused = await sampler.sample({ target: 'a3-node-01', machineId: 'node-2' })
+  assert.equal(reused.machineId, 'node-2')
+  assert.equal(calls, 1)
   await assert.rejects(() => sampler.sample({ target: 'evil; id', machineId: 'x' }))
-  assert.equal(calls, afterFirst)
+  assert.equal(calls, 1)
+})
+
+test('manual refresh bypasses the probe cache and shares concurrent reads', async () => {
+  let time = 1000
+  let calls = 0
+  let finish
+  const sampler = createMetricsSampler({
+    now: () => time, run: async () => { calls++; return new Promise((resolve) => { finish = resolve }) },
+  })
+  sampler.rememberProbe('root@node', parseNpuSmi(fixture))
+  const cached = await sampler.sample({ target: 'root@node', machineId: 'm1' })
+  assert.equal(cached.sampledAt, 1000)
+  assert.equal(calls, 0)
+  const resource = metricsResource(sampler)
+  const first = resource(new Request('http://127.0.0.1/model-deployment/metrics?target=root%40node&machineId=m2&refresh=1'))
+  const second = sampler.sample({ target: 'root@node', machineId: 'm3' })
+  assert.equal(calls, 1)
+  time = 2000
+  finish(fixture)
+  assert.equal((await (await first).json()).sampledAt, 2000)
+  assert.equal((await second).machineId, 'm3')
 })
 
 test('metrics endpoint is read-only and validates its query', async () => {
@@ -172,7 +202,9 @@ test('probe builds a machine record from read-only commands only', async () => {
     if (command === 'npu-smi') return fixture
     return '24.0.7'
   }
-  const record = await probeMachine({ target: '10.0.0.5', username: 'root', role: 'colocated' }, { run, resolveTarget: async () => ({ port: 2222, transport: 'ssh2' }) })
+  const sampler = createMetricsSampler({ run: () => assert.fail('first monitor read should reuse the probe') })
+  const record = await probeMachine({ target: '10.0.0.5', username: 'root', role: 'colocated' },
+    { run, resolveTarget: async () => ({ port: 2222, transport: 'ssh2' }), rememberProbe: sampler.rememberProbe })
   assert.equal(record.hostname, 'a3-node-01')
   assert.equal(record.address, '10.0.0.5')
   assert.equal(record.npuCount, 16)
@@ -181,6 +213,8 @@ test('probe builds a machine record from read-only commands only', async () => {
   assert.equal(record.docker, '24.0.7')
   assert.equal(record.port, 2222)
   assert.equal(record.reachable, true)
+  const warm = await sampler.sample({ target: record.ssh })
+  assert.equal(warm.devices.length, 16)
 })
 
 test('probe reports unreachable machines instead of inventing numbers', async () => {

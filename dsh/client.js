@@ -32,7 +32,7 @@ window.__ModuleLoader__.load({
             const section = lookup?.section ?? (lookup?.status === 'selected' && lookup.selected?.id)
             if (section && lookup.model && lookup.version) {
               return { seq: event.seq, startedAt: event.time, model: lookup.model, version: lookup.version, section,
-                framework: lookup.framework, deploymentMode: lookup.deploymentMode }
+                framework: lookup.framework, deploymentMode: lookup.deploymentMode, source: lookup.source ?? lookup.selected?.url }
             }
           } else {
             const task = toolPayload(event.data, calls, 'mock_ascend_deployment', 'modelDeployment')
@@ -49,7 +49,8 @@ window.__ModuleLoader__.load({
         const match = text.match(/^已创建「([A-Za-z0-9][A-Za-z0-9._/+\-]{0,95})」的模拟部署任务。/)
         if (!official && match) return { seq: event.seq, model: match[1], startedAt: event.time }
         const section = text.match(/^已选定「([A-Za-z0-9][A-Za-z0-9._/+\-]{0,95})」的官方部署方案。\s+\[[^\n]+\]\(https:\/\/docs\.vllm\.ai\/projects\/ascend\/zh-cn\/(v\d+\.\d+\.\d+(?:rc\d+)?)\/tutorials\/models\/[\w.\-]+\.html#([\w.%\-]+)\)/)
-        if (official && section) return { seq: event.seq, model: section[1], version: section[2], section: section[3], startedAt: event.time }
+        if (official && section) return { seq: event.seq, model: section[1], version: section[2], section: section[3], startedAt: event.time,
+          source: section[0].slice(section[0].indexOf('(https:') + 1, -1) }
       }
     }
 
@@ -60,12 +61,52 @@ window.__ModuleLoader__.load({
         const task = toolPayload(event.data, calls, 'record_ascend_deployment_task', 'modelDeploymentRealTask')
         if (!task?.id || !task.model || !task.createdAt || !Number.isInteger(task.revision)) continue
         // Updating an old task must not replace a newer task in the same session.
-        if (!latest || (task.id === latest.task.id ? task.revision >= latest.task.revision
-          : task.createdAt > latest.task.createdAt || (task.createdAt === latest.task.createdAt && event.seq > latest.seq))) {
+        if (latest?.task.id === task.id) {
+          const seq = Math.min(event.seq, latest.seq)
+          const newest = task.revision > latest.task.revision ? task : latest.task
+          if (seq !== latest.seq || newest !== latest.task) latest = { seq, task: newest }
+        } else if (!latest || task.createdAt > latest.task.createdAt
+          || (task.createdAt === latest.task.createdAt && event.seq > latest.seq)) {
           latest = { seq: event.seq, task }
         }
       }
       return latest
+    }
+
+    function scriptPreviews(entries, calls, previous, replacing, oldestSeq) {
+      let batches = previous
+      if (replacing && previous) {
+        const retained = new Map([...previous].filter(([seq]) => seq < oldestSeq))
+        if (retained.size !== previous.size) batches = retained
+      }
+      for (const { event } of entries) {
+        if (event?.type !== 'tool/result' || event.data.message.isError || batches?.has(event.seq)) continue
+        const preview = toolPayload(event.data, calls, 'record_ascend_scripts', 'modelDeploymentScripts')
+        const call = calls.get(event.data.message.toolCallId)
+        let files = preview?.files
+        // Historical tool results can have only the manifest, with the body in the successful call.
+        if (Array.isArray(files) && files.some((file) => typeof file?.body !== 'string') && call?.name === 'record_ascend_scripts') {
+          try { files = JSON.parse(call.arguments).files } catch { continue }
+        }
+        if (!Array.isArray(files) || !files.length
+          || !files.every((file) => typeof file?.path === 'string' && typeof file.body === 'string')) continue
+        if (batches === previous) batches = new Map(previous)
+        batches.set(event.seq, files)
+      }
+      return batches?.size ? batches : undefined
+    }
+
+    function scriptFiles(batches) {
+      if (!batches) return
+      const scripts = new Map()
+      for (const [seq, files] of [...batches].sort(([left], [right]) => left - right)) {
+        for (const { path, body } of files) {
+          if (!scripts.has(path)) scripts.set(path, { path, versions: [] })
+          const { versions } = scripts.get(path)
+          if (versions[0]?.body !== body) versions.unshift({ id: String(seq), body })
+        }
+      }
+      return [...scripts.values()]
     }
 
     function latestModelRegistration(entries, calls) {
@@ -102,10 +143,10 @@ window.__ModuleLoader__.load({
       let machines
       let delivery
       let batchDelivery
-      let scripts
+      let probe
       let logView
       let runView
-      for (let index = entries.length - 1; index >= 0 && (!machines || !delivery || !batchDelivery || !scripts || !logView || !runView); index--) {
+      for (let index = entries.length - 1; index >= 0 && (!machines || !delivery || !batchDelivery || !probe || !logView || !runView); index--) {
         const event = entries[index].event
         if (event?.type !== 'tool/result' || event.data.message.isError) continue
         const run = event.data.meta?.modelDeploymentRunView
@@ -116,10 +157,10 @@ window.__ModuleLoader__.load({
         if (!machines && machineList?.source === 'user' && machineList.machines?.length) {
           machines = { seq: event.seq, startedAt: event.time, items: machineList.machines }
         }
-        const preview = !scripts && toolPayload(event.data, calls, 'record_ascend_scripts', 'modelDeploymentScripts')
-        if (Array.isArray(preview?.files) && preview.files.length
-          && preview.files.every((file) => typeof file?.path === 'string' && typeof file.body === 'string')) {
-          scripts = { seq: event.seq, files: preview.files }
+        const detected = !probe && toolPayload(event.data, calls, 'probe_ascend_machines', 'modelDeploymentProbe')
+        if (detected?.mode === 'probe' && Array.isArray(detected.machines)
+          && detected.machines.every((machine) => typeof machine?.target === 'string')) {
+          probe = { seq: event.seq, items: detected.machines }
         }
         if (!delivery || !batchDelivery) {
           const record = toolPayload(event.data, calls, 'ascend_script_delivery', 'modelDeploymentDelivery')
@@ -132,7 +173,7 @@ window.__ModuleLoader__.load({
           }
         }
       }
-      return { machines, delivery, batchDelivery, scripts, logView, runView }
+      return { machines, delivery, batchDelivery, probe, logView, runView }
     }
 
     function deliveryProgress(entries, delivery, taskScoped = false) {
@@ -199,12 +240,16 @@ window.__ModuleLoader__.load({
           // The sidebar body slot injects tabInfo, not a top-level sessionId.
           const sessionId = useSyncExternalStore(subscribeCurrent, currentSessionId)
           const state = useSyncExternalStore(subscribe, () => sessions.get(sessionId))
-          const { job: latestJob, official: latestOfficial, real: latestReal, registration, machines, delivery, batchDelivery, scripts, progress, logView, runView, planApproval, taskDelivery } = state ?? {}
+          const { job: latestJob, official: latestOfficial, real: latestReal, registration, machines, probe, delivery, batchDelivery, scripts, progress, logView, runView, planApproval, taskDelivery, hasMore } = state ?? {}
           const jobModel = latestJob?.task?.model ?? latestJob?.model
-          const model = registration?.model ?? latestReal?.task.model ?? jobModel ?? latestOfficial?.model
+          const realContext = latestReal && { seq: latestReal.seq, model: latestReal.task.model }
+          const context = [{ seq: latestJob?.seq, model: jobModel }, realContext, latestOfficial, registration]
+            .filter((item) => item?.model).sort((left, right) => right.seq - left.seq)[0]
+          const model = latestReal?.task.status === 'running' ? latestReal.task.model : context?.model
           const selected = latestOfficial?.model === model ? latestOfficial : undefined
           const real = latestReal && latestReal.task.model === model && (latestReal.task.status === 'running' || !selected ||
-            (selected.section === latestReal.task.section && selected.version === latestReal.task.version)) ? latestReal : undefined
+            selected.seq < latestReal.seq || (selected.section === latestReal.task.section && selected.version === latestReal.task.version))
+            && !(jobModel === model && latestJob.seq > latestReal.seq && latestReal.task.status !== 'running') ? latestReal : undefined
           const job = !real && jobModel === model && (!selected || (latestJob?.seq ?? -1) > selected.seq) ? latestJob : undefined
           const official = real?.task ?? selected
           const frame = useRef(null)
@@ -240,14 +285,27 @@ window.__ModuleLoader__.load({
                 official, model,
                 demo: job && !job.task ? { key: `${sessionId}/${job.seq}`, model: job.model, startedAt: job.startedAt } : undefined,
                 machines: machines?.items,
+                probe: probe?.items,
                 delivery: delivery?.record,
-                scripts: scripts?.files,
+                scripts,
+                olderScripts: hasMore && typeof activeSession?.loadOlder === 'function',
                 progress,
               }, origin)
             }
             const onReady = (event) => {
-              if (event.origin === origin && event.source === frame.current?.contentWindow
-                && event.data?.type === 'model-deployment:ready') send()
+              if (event.origin !== origin || event.source !== frame.current?.contentWindow) return
+              if (event.data?.type === 'model-deployment:ready') send()
+              if (event.data?.type === 'model-deployment:older-scripts' && sessionId && currentSessionId() === sessionId) {
+                const target = frame.current?.contentWindow
+                const done = (error) => target?.postMessage({ type: 'model-deployment:older-scripts-result', error }, origin)
+                const session = activeSession
+                if (typeof session?.loadOlder !== 'function') return done('当前会话无法读取更早的历史。')
+                const before = sessions.get(sessionId)?.oldestSeq
+                void session.loadOlder().then(() => {
+                  const next = sessions.get(sessionId)
+                  done(next?.hasMore && next.oldestSeq === before ? '未能加载更早的历史，请重试。' : undefined)
+                }, () => done('未能加载更早的历史，请重试。'))
+              }
             }
             sendSession.current = send
             window.addEventListener('message', onReady)
@@ -256,7 +314,7 @@ window.__ModuleLoader__.load({
               sendSession.current = undefined
               window.removeEventListener('message', onReady)
             }
-          }, [sessionId, job, official, real, model, machines, delivery, batchDelivery, scripts, progress, logView, runView, planApproval, taskDelivery])
+          }, [sessionId, job, official, real, model, machines, probe, delivery, batchDelivery, scripts, progress, logView, runView, planApproval, taskDelivery, hasMore])
 
           if (!ready) {
             return createElement('div', { style: { padding: '14px', fontSize: '12px', opacity: 0.65 } }, '正在加载部署工作台…')
@@ -287,6 +345,7 @@ window.__ModuleLoader__.load({
           locale: namespace,
         }, Panel)))
 
+        let activeSession
         ctx.effect(() => {
           let watchedId
           let releaseSession = () => {}
@@ -294,9 +353,11 @@ window.__ModuleLoader__.load({
             const sessionId = current.getSnapshot().key
             if (watchedId === sessionId) return
             releaseSession()
+            activeSession = undefined
             watchedId = sessionId
             if (!sessionId) return
             const reference = ctx.sessions.retain(sessionId, { source: 'sidebarView' })
+            activeSession = reference.binding.session
             const events = reference.binding.eventSource
             const update = (initial = false) => {
               const { entries, change, hasMore } = events.getSnapshot()
@@ -321,21 +382,24 @@ window.__ModuleLoader__.load({
               const official = merge(latestDeployment(candidates, calls, true), previous.official)
               const registration = merge(latestModelRegistration(candidates, calls), previous.registration)
               const machines = merge(operations.machines, previous.machines)
+              const probe = merge(operations.probe, previous.probe)
               const delivery = merge(operations.delivery, previous.delivery)
               const batchDelivery = merge(operations.batchDelivery, previous.batchDelivery)
               const planApproval = pendingPlanApproval(entries, calls)
-              const scripts = merge(operations.scripts, previous.scripts)
+              const oldestSeq = entries.find(({ event }) => event)?.event.seq
+              const batches = scriptPreviews(candidates, calls, previous.batches, replacing, hasMore ? oldestSeq ?? Infinity : -Infinity)
+              const scripts = batches === previous.batches ? previous.scripts : scriptFiles(batches)
               const logView = merge(operations.logView, previous.logView)
               const runView = merge(operations.runView, previous.runView)
               const progress = deliveryProgress(entries, delivery)
               const taskDelivery = deliveryProgress(entries, undefined, true)
-              if (taskDelivery === previous.taskDelivery && planApproval === previous.planApproval && batchDelivery === previous.batchDelivery && real === previous.real && runView === previous.runView && logView === previous.logView && job === previous.job && official === previous.official && machines === previous.machines
+              if (hasMore === previous.hasMore && oldestSeq === previous.oldestSeq && probe === previous.probe && taskDelivery === previous.taskDelivery && planApproval === previous.planApproval && batchDelivery === previous.batchDelivery && real === previous.real && runView === previous.runView && logView === previous.logView && job === previous.job && official === previous.official && machines === previous.machines
                 && registration === previous.registration && delivery === previous.delivery && scripts === previous.scripts && progress === previous.progress) return
-              if (job || official || real || registration || machines || delivery || batchDelivery || scripts || logView || runView || progress || planApproval || taskDelivery) sessions.set(sessionId, { job, official, real, registration, machines, delivery, batchDelivery, scripts, progress, logView, runView, planApproval, taskDelivery })
+              if (hasMore || job || official || real || registration || machines || probe || delivery || batchDelivery || scripts || logView || runView || progress || planApproval || taskDelivery) sessions.set(sessionId, { job, official, real, registration, machines, probe, delivery, batchDelivery, scripts, batches, progress, logView, runView, planApproval, taskDelivery, hasMore, oldestSeq })
               else sessions.delete(sessionId)
               for (const listener of listeners) listener()
             }
-            const unsubscribe = events.subscribe(update)
+              const unsubscribe = events.subscribe(() => update())
             releaseSession = () => { unsubscribe(); reference.release() }
             update(true)
           }

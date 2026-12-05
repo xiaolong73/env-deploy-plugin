@@ -13,7 +13,7 @@ const file = {
 export function registerScriptPreviewTool(ctx) {
   return ctx.tools.register({
     name: 'record_ascend_scripts',
-    description: '把当前会话已保存到工作区的脚本和配置同步到右侧工作台「脚本」页。每次提交完整的本次交付文件清单，内容使用保存后的原文，不包含凭据。',
+    description: '把当前会话已保存到工作区的脚本和配置同步到右侧工作台「脚本」页。提交本次新增或修改的文件，按工作区相对路径保留历史版本，正文使用保存后的原文且不包含凭据。',
     parameters: {
       type: 'object', required: ['files'], additionalProperties: false,
       properties: { files: { type: 'array', minItems: 1, maxItems: 32, items: file } },

@@ -22,7 +22,7 @@ export function registerAscendTool(ctx, lookupDeployment) {
       render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }],
       presentationMeta: (_args, result) => result.status === 'selected'
         ? { modelDeploymentSection: { model: result.model, version: result.version, section: result.selected.id,
-          framework: ascendFramework, deploymentMode: officialDeploymentMode(result.selected) } }
+          framework: ascendFramework, deploymentMode: officialDeploymentMode(result.selected), source: result.selected.url } }
         : {},
     },
     timeoutMs: 35_000,

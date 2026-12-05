@@ -29,6 +29,10 @@ function NpuCard({ device }: { device: NpuMetrics }) {
 
 type RegisteredMachine = { target: string; address?: string; username?: string; hostname?: string }
 
+const registrationFor = (machine: Machine | undefined, registered?: RegisteredMachine[]) => machine && registered?.find((row) =>
+  row.target === machine.target || row.target === machine.target?.split('@').at(-1)
+  || (machine.ip && [row.target, row.address].includes(machine.ip)) || row.hostname === machine.hostname)
+
 const ageText = (ms: number) => {
   // 刷新拿到的新样本可能比上一次 5 秒 tick 更新，夹到 0 避免出现「-3 秒前」。
   const elapsed = Math.max(0, ms)
@@ -53,9 +57,8 @@ export function Monitoring({ machines, metrics, initialMachineId, registered }: 
   const machine = machines.find((item) => item.id === machineId) ?? machines[0]
   const snapshotSample = metrics.find((item) => item.machineId === machine?.id)
   // 登记时的用户名（如 root）决定 SSH 登录身份；缺省时退回快照里的目标。
-  const record = registered?.find((item) => [item.target, item.address].includes(machine?.ip ?? '')
-    || [item.target, item.address].includes(machine?.hostname ?? ''))
-  const base = machine?.target ?? machine?.ip
+  const record = registrationFor(machine, registered)
+  const base = machine?.target ?? record?.target
   const sshTarget = base && !base.includes('@') && record?.username ? `${record.username}@${base}` : base
   const { sample, error, at, loading, reload } = useMachineMetrics({ target: sshTarget, machineId: machine?.id })
   const current = sample ?? snapshotSample
@@ -75,8 +78,9 @@ export function Monitoring({ machines, metrics, initialMachineId, registered }: 
     if (at) setNow(Date.now())
   }, [at])
 
-  const badge = loading && !sample ? ['pending', '采集中']
+  const badge = loading ? ['pending', sample ? '刷新中' : '采集中']
     : error && !sample ? ['failed', '采集失败']
+      : error && sample ? ['warning', '刷新失败']
       : sample && stale ? ['warning', '数据过期']
         : sample ? ['success', '实时采样']
           : ['pending', machine ? '未采样' : '未采集']
@@ -89,12 +93,12 @@ export function Monitoring({ machines, metrics, initialMachineId, registered }: 
           <select aria-label="选择目标机器" disabled={!machine} value={machine?.id ?? ''} onChange={(event) => setMachineId(event.target.value)}>
             {!machine && <option value="">暂无机器</option>}
             {machines.map((item) => <option value={item.id} key={item.id}>
-              {displayName(item, registered?.find((row) => [row.target, row.address].includes(item.ip) || [row.target, row.address].includes(item.hostname)))}
+              {displayName(item, registrationFor(item, registered))}
             </option>)}
           </select>
         </label>
         <button type="button" className="text-button" onClick={reload} disabled={!sshTarget || loading}>
-          <RefreshCw size={14} />{loading ? '采集中' : '刷新'}
+          <RefreshCw size={14} />{loading ? (sample ? '刷新中' : '采集中') : '刷新'}
         </button>
       </div>
     </header>

@@ -79,13 +79,15 @@ export async function apply(ctx) {
   }
   const ssh = await createSshService()
   ctx.effect(() => () => ssh.dispose())
+  const metrics = createMetricsSampler({ run: ssh.run })
+  ctx.effect(() => () => metrics.clear())
   registerAscendTool(ctx, lookupDeployment)
   const deploymentTasks = createDeploymentTaskService({ request: requestTaskService, lookup: lookupDeployment })
   ctx.effect(() => registerModelInfoTool(ctx))
   ctx.effect(() => registerAscendMockTool(ctx))
   ctx.effect(() => registerAscendLogTool(ctx))
   ctx.effect(() => registerMachineInfoTool(ctx))
-  ctx.effect(() => registerMachineProbeTool(ctx, ssh))
+  ctx.effect(() => registerMachineProbeTool(ctx, { run: ssh.run, resolveTarget: ssh.resolveTarget, rememberProbe: metrics.rememberProbe }))
   ctx.effect(() => registerScriptPreviewTool(ctx))
   ctx.effect(() => registerRealLogQuery(ctx))
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/logs`, auth: 'required', resource: liveLogResponse }))
@@ -101,7 +103,7 @@ export async function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/official`, auth: 'required', resource: officialResponse }))
   // 监控页按需采样：只读执行，短 TTL 缓存，需要登录会话。
   ctx.effect(() => ctx.webServer.register({
-    kind: 'exact', path: `${route}/metrics`, auth: 'required', resource: metricsResource(createMetricsSampler({ run: ssh.run })),
+    kind: 'exact', path: `${route}/metrics`, auth: 'required', resource: metricsResource(metrics),
   }))
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
