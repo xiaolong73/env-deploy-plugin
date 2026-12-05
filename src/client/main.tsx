@@ -283,7 +283,7 @@ function App({ embedded }: { embedded: boolean }) {
           <DeploymentPanel snapshot={displaySnapshot} selectedPlan={selectedPlan} destination={navigation.destination} navigationId={navigation.id} navigate={navigate}
             askAgent={askAgent} confirm={snapshot && !skillMode && (embedded || activeJob) ? openApproval : undefined}
             source={skillMode ? 'Skill 演练 · Mock' : example || activeJob ? '演示数据' : '当前会话'} operations={sessionView ? operations : undefined}
-            realTask={currentReal} previewPlan={previewPlan} />
+            realTask={currentReal} previewPlan={previewPlan} manageConnections={embedded && sessionView && sessionConnected === true} />
         </div>
         <div className="workbench-view" id="testing-workbench-view" hidden={workbench !== 'testing'}>
           <TestingPanel />

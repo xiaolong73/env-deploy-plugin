@@ -1,12 +1,10 @@
 #!/usr/bin/env node
 // Check the login with the same SSH2 service as DSH before saving it.
-import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { validateTarget } from '../dsh/domain/ssh-target.js'
-import { passwordFile, sshConfigDirectory, targetPasswordFile, trustFile } from '../dsh/infrastructure/ssh/ssh-credentials.js'
+import { passwordFile, saveSshFile, sshConfigDirectory, targetPasswordFile, trustFile } from '../dsh/infrastructure/ssh/ssh-credentials.js'
 import { createSshService, parseTrustedHosts } from '../dsh/infrastructure/ssh/ssh-service.js'
 import { createSsh2Backend } from '../dsh/infrastructure/ssh/ssh2-backend.js'
 
@@ -31,22 +29,6 @@ function readLocalTrust(path) {
   }
   parseTrustedHosts(raw, 'ssh-trust.json')
   return JSON.parse(raw)
-}
-
-function saveLocalFile(path, content, secret = false) {
-  const temporary = `${path}.${randomUUID()}.tmp`
-  try {
-    writeFileSync(temporary, '', { flag: 'wx', mode: 0o600 })
-    if (secret && process.platform === 'win32') {
-      const user = [process.env.USERDOMAIN, process.env.USERNAME].filter(Boolean).join('\\')
-      if (!user) throw new Error('无法确定当前 Windows 账户，未保存口令。')
-      execFileSync('icacls', [temporary, '/inheritance:r', '/grant:r', `${user}:(R,W)`], { stdio: 'ignore', windowsHide: true })
-    }
-    writeFileSync(temporary, content, 'utf8')
-    renameSync(temporary, path)
-  } finally {
-    rmSync(temporary, { force: true })
-  }
 }
 
 async function main() {
@@ -114,9 +96,9 @@ async function main() {
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   if (password) {
     mkdirSync(dirname(passwordPath), { recursive: true, mode: 0o700 })
-    saveLocalFile(passwordPath, password, true)
+    saveSshFile(passwordPath, password, { secret: true })
   }
-  saveLocalFile(trustPath, JSON.stringify({ ...entries, [alias]: entry }, null, 2) + '\n')
+  saveSshFile(trustPath, JSON.stringify({ ...entries, [alias]: entry }, null, 2) + '\n')
   console.log(`SSH2 自检通过，已保存目标 ${alias}。重启 DSH Host 或独立任务服务后生效。`)
 }
 

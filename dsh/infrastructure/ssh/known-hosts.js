@@ -80,6 +80,9 @@ export function loadKnownHosts(file) {
       if (entry.matches(endpoint)) (entry.revoked ? revoked : trusted).add(entry.pin)
     }
     if (!trusted.size && !revoked.size) return undefined
-    return [...trusted].filter((pin) => !revoked.has(pin)).map((pin) => Buffer.from(pin, 'hex'))
+    return {
+      pins: [...trusted].filter((pin) => !revoked.has(pin)).map((pin) => Buffer.from(pin, 'hex')),
+      revoked,
+    }
   }
 }

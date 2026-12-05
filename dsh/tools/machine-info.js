@@ -13,6 +13,29 @@ export function machineId(machine) {
   return `m-${String(machine.target).toLowerCase()}`
 }
 
+export function registerMachineConnectionsTool(ctx, listConnections) {
+  return ctx.tools.register({
+    name: 'list_ascend_ssh_connections',
+    description: '列出用户在机器页接入的 SSH 机器。按用户提供的地址和端口找到准确的 target，把它用于探测、日志、上传或执行。此工具只读取本机连接列表。',
+    parameters: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        address: { type: 'string', maxLength: 253 },
+        port: { type: 'integer', minimum: 1, maximum: 65535 },
+      },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }],
+    },
+    execute({ address, port }, { agent }) {
+      if (!agent?.session?.id) throw new Error('请在 DSH 会话中查询已接入的机器。')
+      return { machines: listConnections().filter((machine) => (!address || machine.address === address.toLowerCase())
+        && (port === undefined || machine.port === port)) }
+    },
+  })
+}
+
 export function registerMachineInfoTool(ctx) {
   const hostname = { type: 'string', minLength: 1, maxLength: 253, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_.:%-]*$' }
   const address = { ...hostname, pattern: '^(?:[a-zA-Z0-9][a-zA-Z0-9_.-]*|[a-fA-F0-9]*:[a-fA-F0-9:.]+(?:%[a-zA-Z0-9_.-]+)?)$' }

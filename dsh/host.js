@@ -7,7 +7,7 @@ import { registerAscendLogTool } from './tools/ascend-log-tool.js'
 import { registerScriptDeliveryTool } from './tools/script-delivery.js'
 import { createScriptRuns } from './service/script-runs.js'
 import { registerScriptRunTool } from './tools/script-run-tool.js'
-import { registerMachineInfoTool } from './tools/machine-info.js'
+import { registerMachineConnectionsTool, registerMachineInfoTool } from './tools/machine-info.js'
 import { registerModelInfoTool } from './tools/model-info.js'
 import { createDeploymentTaskService } from './service/deployment-task.js'
 import { requestTaskService } from './infrastructure/http/task-client.js'
@@ -16,6 +16,7 @@ import { registerDeploymentPreviewTool } from './tools/deployment-preview.js'
 import { registerMachineProbeTool } from './tools/machine-probe-tool.js'
 import { createMetricsSampler } from './service/metrics-sampler.js'
 import { metricsResource } from './infrastructure/http/metrics-resource.js'
+import { sshConnectionsResource } from './infrastructure/http/ssh-connections-resource.js'
 import { createSshService } from './infrastructure/ssh/ssh-service.js'
 import { registerScriptPreviewTool } from './tools/script-preview.js'
 import { liveLogResponse, registerLogWatchTool, registerRealLogQuery } from './tools/live-log-tools.js'
@@ -80,7 +81,7 @@ export async function apply(ctx) {
   }
   const ssh = await createSshService()
   ctx.effect(() => () => ssh.dispose())
-  const { dispose: _dispose, ...sshOperations } = ssh
+  const { dispose: _dispose, listConnections, registerConnection, ...sshOperations } = ssh
   ctx.provide('modelDeploymentSsh', Object.freeze(sshOperations))
   const metrics = createMetricsSampler({ run: ssh.run })
   ctx.effect(() => () => metrics.clear())
@@ -91,6 +92,7 @@ export async function apply(ctx) {
   ctx.effect(() => registerAscendMockTool(ctx))
   ctx.effect(() => registerAscendLogTool(ctx))
   ctx.effect(() => registerMachineInfoTool(ctx))
+  ctx.effect(() => registerMachineConnectionsTool(ctx, listConnections))
   ctx.effect(() => registerMachineProbeTool(ctx, { run: ssh.run, resolveTarget: ssh.resolveTarget, rememberProbe: metrics.rememberProbe }))
   ctx.effect(() => registerScriptPreviewTool(ctx))
   ctx.effect(() => registerRealLogQuery(ctx))
@@ -108,6 +110,10 @@ export async function apply(ctx) {
   // 监控页按需采样：只读执行，短 TTL 缓存，需要登录会话。
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: `${route}/metrics`, auth: 'required', resource: metricsResource(metrics),
+  }))
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: `${route}/ssh-connections`, auth: 'required',
+    resource: sshConnectionsResource({ listConnections, registerConnection }),
   }))
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',

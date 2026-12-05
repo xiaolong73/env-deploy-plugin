@@ -10,7 +10,7 @@ export function registerScriptRunTool(ctx, tracker, deploymentTasks) {
     parameters: {
       type: 'object', required: ['target', 'path', 'kind'], additionalProperties: false,
       properties: {
-        target: { type: 'string', description: '已配置 SSH 连接的目标别名或 user@host。' },
+        target: { type: 'string', description: '用 list_ascend_ssh_connections 找到的机器 target，或现有 SSH 别名、user@host。' },
         path: { type: 'string', description: '远端已存在的 .sh 脚本绝对路径。' },
         taskId: { type: 'string', description: '作为真实部署的一部分执行时，绑定部署任务 ID。' },
         planVersion: { type: 'integer', minimum: 1, description: '与 taskId 一起提供当前已确认方案版本。' },

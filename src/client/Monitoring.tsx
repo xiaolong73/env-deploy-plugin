@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Activity, Clock3, Cpu, Gauge, RefreshCw, Server, Thermometer, Zap } from 'lucide-react'
 import type { Machine, MachineMetrics, NpuMetrics } from './model'
+import type { TargetMachine } from './SessionOperations'
 import { Badge, Meter } from './ui'
 import { STALE_AFTER, useMachineMetrics } from './use-machine-metrics'
 
@@ -27,11 +28,14 @@ function NpuCard({ device }: { device: NpuMetrics }) {
   </article>
 }
 
-type RegisteredMachine = { target: string; address?: string; username?: string; hostname?: string }
-
-const registrationFor = (machine: Machine | undefined, registered?: RegisteredMachine[]) => machine && registered?.find((row) =>
-  row.target === machine.target || row.target === machine.target?.split('@').at(-1)
-  || (machine.ip && [row.target, row.address].includes(machine.ip)) || row.hostname === machine.hostname)
+function registrationFor(machine: Machine | undefined, registered?: TargetMachine[]) {
+  if (!machine || !registered) return undefined
+  const parts = machine.target?.split('@')
+  return registered.find((row) => row.target === machine.target)
+    ?? registered.find((row) => parts?.length === 2 && row.target === parts[1] && (!row.trustSource || parts[0] === row.username))
+    ?? registered.find((row) => !row.trustSource && ((machine.ip && [row.target, row.address].includes(machine.ip))
+      || row.hostname === machine.hostname))
+}
 
 const ageText = (ms: number) => {
   // 刷新拿到的新样本可能比上一次 5 秒 tick 更新，夹到 0 避免出现「-3 秒前」。
@@ -40,7 +44,7 @@ const ageText = (ms: number) => {
 }
 
 /** 展示用机器名：去掉演练环境的前缀，优先用登记或探测到的真实主机名。 */
-function displayName(machine: Machine | undefined, registered: RegisteredMachine | undefined) {
+function displayName(machine: Machine | undefined, registered: TargetMachine | undefined) {
   const real = registered?.hostname?.trim()
   if (real) return real
   return (machine?.hostname ?? '').replace(/^demo-/, '')
@@ -50,7 +54,7 @@ export function Monitoring({ machines, metrics, initialMachineId, registered }: 
   machines: Machine[]
   metrics: MachineMetrics[]
   initialMachineId?: string
-  registered?: RegisteredMachine[]
+  registered?: TargetMachine[]
 }) {
   const [machineId, setMachineId] = useState(initialMachineId)
   const [now, setNow] = useState(Date.now)
@@ -59,7 +63,7 @@ export function Monitoring({ machines, metrics, initialMachineId, registered }: 
   // 登记时的用户名（如 root）决定 SSH 登录身份；缺省时退回快照里的目标。
   const record = registrationFor(machine, registered)
   const base = machine?.target ?? record?.target
-  const sshTarget = base && !base.includes('@') && record?.username ? `${record.username}@${base}` : base
+  const sshTarget = base && !base.includes('@') && record?.username && !record.trustSource ? `${record.username}@${base}` : base
   const { sample, error, at, loading, reload } = useMachineMetrics({ target: sshTarget, machineId: machine?.id })
   const current = sample ?? snapshotSample
   const devices = current?.devices ?? []
@@ -92,9 +96,13 @@ export function Monitoring({ machines, metrics, initialMachineId, registered }: 
         <label className="machine-select"><Server size={16} />
           <select aria-label="选择目标机器" disabled={!machine} value={machine?.id ?? ''} onChange={(event) => setMachineId(event.target.value)}>
             {!machine && <option value="">暂无机器</option>}
-            {machines.map((item) => <option value={item.id} key={item.id}>
-              {displayName(item, registrationFor(item, registered))}
-            </option>)}
+            {machines.map((item) => {
+              const registration = registrationFor(item, registered)
+              const label = displayName(item, registration)
+              return <option value={item.id} key={item.id}>
+                {label}{registration?.trustSource && registration.hostname ? ` · ${registration.address}:${registration.port}` : ''}
+              </option>
+            })}
           </select>
         </label>
         <button type="button" className="text-button" onClick={reload} disabled={!sshTarget || loading}>

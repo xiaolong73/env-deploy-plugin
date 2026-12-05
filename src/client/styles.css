@@ -534,6 +534,8 @@ mark { padding: 0 1px; border-radius: 2px; background: #ffe8a8; color: #533309; 
 .preparation-fields code { color: var(--muted); overflow-wrap: anywhere; }
 .preparation-fields input { border: 1px solid var(--border-strong); border-radius: 6px; min-height: 34px; min-width: 0; padding: 6px 8px; }
 .preparation-fields input[aria-invalid="true"] { border-color: var(--red); }
+.preparation-fields.ssh-connection-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.preparation .delivery-error { color: var(--red); }
 .preparation-fields .preparation-error { color: var(--red); }
 .preparation footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 10px; }
 .preparation footer span { margin-right: auto; color: var(--muted); font-size: 12px; }

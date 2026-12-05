@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash, createHmac } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -9,6 +9,13 @@ import { test } from 'node:test'
 import { readSshPassword, targetPasswordFile } from '../dsh/infrastructure/ssh/ssh-credentials.js'
 import { createSshService } from '../dsh/infrastructure/ssh/ssh-service.js'
 import { createSsh2Backend } from '../dsh/infrastructure/ssh/ssh2-backend.js'
+import { sshConnectionsResource } from '../dsh/infrastructure/http/ssh-connections-resource.js'
+import { metricsResource } from '../dsh/infrastructure/http/metrics-resource.js'
+import { createMetricsSampler } from '../dsh/service/metrics-sampler.js'
+import { probeMachine } from '../dsh/service/machine-probe.js'
+import { createScriptRuns } from '../dsh/service/script-runs.js'
+import { registerMachineConnectionsTool } from '../dsh/tools/machine-info.js'
+import { registerScriptRunTool } from '../dsh/tools/script-run-tool.js'
 
 const key = Buffer.concat([Buffer.from('\0\0\0\x0bssh-ed25519\0\0\0\x20'), Buffer.alloc(32, 1)])
 const pin = `SHA256:${createHash('sha256').update(key).digest('base64url').replace(/-/g, '+').replace(/_/g, '/')}`
@@ -24,8 +31,8 @@ class Client extends EventEmitter {
     callback(null, channel)
     queueMicrotask(() => channel.emit('close', 0))
   }
-  ready() {
-    if (!this.options.hostVerifier || this.options.hostVerifier(key)) this.emit('ready')
+  ready(hostKey = key) {
+    if (!this.options.hostVerifier || this.options.hostVerifier(hostKey)) this.emit('ready')
     else this.emit('error', new Error('host verifier rejected key'))
   }
 }
@@ -57,6 +64,122 @@ test('SSH2 operations reject missing or malformed trust without starting a conne
   await assert.rejects(empty.run('unconfigured', ['hostname']), /可信指纹/)
   const missing = await createSshService({ trust, configPath: null, knownHostsPath: null, available: async () => false })
   await assert.rejects(missing.run('user@node.test', ['hostname']), /ssh2 不可用/)
+})
+
+const connectionUrl = 'http://localhost:7331/model-deployment/ssh-connections'
+const workbenchInput = { hostname: '192.0.2.50', port: 51022, username: 'ops', password: 'fixture-unique-password' }
+const pause = () => new Promise((resolve) => setImmediate(resolve))
+
+function postConnection(resource, body, origin = new URL(connectionUrl).origin) {
+  return resource(new Request(connectionUrl, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body }))
+}
+
+test('one workbench enrollment persists and shares an exact SSH target across discovery, probe, metrics and approved script runs', async (t) => {
+  const workbenchPath = await mkdtemp(join(tmpdir(), 'dsh-ssh2-workbench-'))
+  t.after(() => rm(workbenchPath, { recursive: true, force: true }))
+  const { service, clients } = await fixture(t, { trust: '{}', workbenchPath })
+  const resource = sshConnectionsResource(service)
+  const enrolled = postConnection(resource, JSON.stringify(workbenchInput))
+  await pause()
+  assert.equal(service.listConnections().length, 0)
+  assert.equal(clients[0].options.port, 51022)
+  assert.equal(clients[0].options.password, workbenchInput.password)
+  clients[0].ready()
+  const response = await enrolled
+  assert.equal(response.status, 200)
+  const payload = await response.text()
+  assert.ok(!payload.includes(workbenchInput.password))
+  const { machine } = JSON.parse(payload)
+  assert.equal(machine.trustSource, 'tofu')
+  assert.equal(clients[0].destroyed, true)
+  await assert.rejects(service.resolveTarget(`another@${machine.target}`), /绑定登录账号/)
+  assert.deepEqual(await service.resolveTarget(machine.target), { hostname: '192.0.2.50', port: 51022, user: 'ops', transport: 'ssh2' })
+
+  const context = { agent: { session: { id: 'session-test' } } }
+  const ctx = { tools: { register: (tool) => tool }, approval: { request: async () => 'allowed-once' } }
+  const list = registerMachineConnectionsTool(ctx, service.listConnections)
+  assert.deepEqual(list.execute({ address: '192.0.2.50', port: 22 }, context).machines, [])
+  assert.deepEqual(list.execute({ address: '192.0.2.50', port: 51022 }, context).machines, [machine])
+
+  const { service: reopened, clients: newClients } = await fixture(t, { trust: '{}', workbenchPath })
+  const metrics = metricsResource(createMetricsSampler({ run: reopened.run }))
+  const tracker = createScriptRuns({ launch: reopened.stream })
+  t.after(() => tracker.dispose())
+  const script = registerScriptRunTool(ctx, tracker)
+  const npu = await readFile(new URL('./fixtures/npu-smi-info-a3.txt', import.meta.url), 'utf8')
+  const run = await script.execute({ target: machine.target, path: '/opt/run.sh', kind: 'script' }, context)
+  const probe = probeMachine({ target: machine.target }, reopened)
+  const sample = metrics(new Request(`http://localhost/metrics?target=${machine.target}`))
+  await pause()
+  assert.equal(newClients.length, 1)
+  assert.equal(newClients[0].options.port, 51022)
+  assert.equal(newClients[0].options.password, workbenchInput.password)
+  newClients[0].exec = (command, callback) => {
+    const channel = new PassThrough()
+    channel.stderr = new PassThrough()
+    channel.end = () => channel
+    callback(null, channel)
+    queueMicrotask(() => {
+      const marker = command.match(/DSH_SCRIPT_START_[0-9a-f-]+/)?.[0]
+      if (marker) channel.write(`${marker}\n`)
+      else if (command.includes('npu-smi')) channel.write(npu)
+      else if (command === 'hostname') channel.write('fixture-node\n')
+      channel.emit('close', 0)
+    })
+  }
+  newClients[0].ready()
+  assert.equal((await probe).port, 51022)
+  assert.equal((await (await sample).json()).devices.length, 16)
+  const page = await tracker.response(new Request('http://localhost/runs', { headers: { 'x-run-view': run.viewId } })).json()
+  assert.equal(page.runs[0].status, 'succeeded')
+
+  newClients[0].destroy()
+  const changed = assert.rejects(reopened.run(machine.target, ['hostname']), /SSH 主机密钥校验失败.*51022/)
+  await pause()
+  assert.equal(newClients[1].options.hostVerifier(Buffer.from('another host key')), false)
+  newClients[1].emit('error', new Error('handshake failure'))
+  await changed
+
+  const rejected = postConnection(resource, JSON.stringify({ ...workbenchInput, username: 'new-user' }))
+  await pause()
+  assert.equal(clients[1].options.hostVerifier(Buffer.from('another host key')), false)
+  clients[1].emit('error', new Error('handshake failure'))
+  assert.match((await (await rejected).json()).error, /SSH 主机密钥校验失败/)
+  assert.deepEqual(service.listConnections(), [machine])
+
+  const otherPort = postConnection(resource, JSON.stringify({ ...workbenchInput, port: 51023 }))
+  await pause()
+  clients[2].ready(Buffer.from('distinct port host key'))
+  const { machine: second } = await (await otherPort).json()
+  assert.notEqual(second.target, machine.target)
+  assert.deepEqual(list.execute({ address: machine.address, port: 51022 }, context).machines, [machine])
+  assert.deepEqual(list.execute({ address: machine.address, port: 51023 }, context).machines, [second])
+})
+
+test('workbench rejects cross-origin, failed and cancelled enrollments without publishing credentials or trust', async (t) => {
+  const workbenchPath = await mkdtemp(join(tmpdir(), 'dsh-ssh2-enrollment-'))
+  t.after(() => rm(workbenchPath, { recursive: true, force: true }))
+  const { service, clients } = await fixture(t, { trust: '{}', workbenchPath })
+  const resource = sshConnectionsResource(service)
+  const crossOrigin = await postConnection(resource, JSON.stringify(workbenchInput), 'http://example.test')
+  assert.equal(crossOrigin.status, 403)
+  const malformed = await postConnection(resource, `{ "password": ${workbenchInput.password} }`)
+  assert.doesNotMatch(await malformed.text(), /fixture-unique-password/)
+  assert.equal(clients.length, 0)
+
+  const failed = assert.rejects(service.registerConnection(workbenchInput), /SSH 认证失败/)
+  await pause()
+  assert.equal(clients[0].options.hostVerifier(key), true)
+  clients[0].emit('error', Object.assign(new Error('authentication failed'), { level: 'client-authentication' }))
+  await failed
+  const abort = new AbortController()
+  const cancelled = assert.rejects(service.registerConnection(workbenchInput, { signal: abort.signal }), { name: 'AbortError' })
+  await pause()
+  assert.equal(clients[1].options.hostVerifier(Buffer.from('different first key')), true)
+  abort.abort()
+  await cancelled
+  assert.equal(clients[1].destroyed, true)
+  assert.deepEqual(service.listConnections(), [])
 })
 
 test('configured direct targets use their own passwords and keep separate verified connections', async (t) => {

@@ -6,3 +6,14 @@ export function validateTarget(target) {
   }
   return target
 }
+
+export function validateSshEndpoint({ hostname, port, username } = {}) {
+  if (typeof hostname !== 'string' || validateTarget(hostname).includes('@')) {
+    throw new Error('请提供有效的 SSH 主机名或 IPv4 地址。')
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('SSH 端口必须为 1 到 65535 的整数。')
+  if (typeof username !== 'string' || !/^[a-zA-Z0-9_][\w.-]{0,63}$/.test(username)) {
+    throw new Error('请提供有效的 SSH 用户名。')
+  }
+  return { hostname: hostname.toLowerCase(), port, username }
+}

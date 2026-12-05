@@ -15,6 +15,15 @@ export interface TargetMachine {
   role?: 'prefill' | 'decode' | 'colocated' | 'support'
   npuModel?: string
   npuCount?: number
+  trustSource?: 'manual' | 'known_hosts' | 'tofu'
+}
+
+export interface SshConnection extends TargetMachine {
+  id: string
+  address: string
+  username: string
+  port: number
+  trustSource: NonNullable<TargetMachine['trustSource']>
 }
 
 export interface ProbedMachine extends TargetMachine {
@@ -83,7 +92,8 @@ export interface SessionOperationsData {
 }
 
 /** 展示用名称：优先真实主机名，去掉演练环境的前缀。 */
-const displayName = (machine: TargetMachine) => (machine.hostname ?? machine.target).replace(/^demo-/, '')
+const displayName = (machine: TargetMachine) => (machine.hostname
+  ?? (machine.trustSource && machine.address ? `${machine.address}:${machine.port}` : machine.target)).replace(/^demo-/, '')
 
 function MachineList({ targets, source, titleId }: {
   targets: TargetMachine[]; source: string; titleId: string
@@ -93,10 +103,11 @@ function MachineList({ targets, source, titleId }: {
       <div className="card-title"><Server size={18} aria-hidden="true" /><h2 id={titleId}>目标机器</h2></div>
       <span className="version-chip">{targets.length ? source : '暂无记录'}</span>
     </header>
-    {!targets.length && <p className="slot-empty">还没有机器。在对话里给出 IP 与账号，或运行机器探测后即可在此查看。</p>}
+    {!targets.length && <p className="slot-empty">还没有机器。</p>}
     <ul className="operation-content operation-machines">
       {targets.map((machine, index) => <li key={`${machine.target}-${index}`}>
-        <h3 className="mono">{displayName(machine)}</h3>
+        <div className="card-title"><h3 className="mono">{displayName(machine)}</h3>
+          {machine.trustSource && <Badge status="success">已接入</Badge>}</div>
         <dl className="detail-grid">
           <div><dt>连接目标</dt><dd className="mono">{machine.target}</dd></div>
           <div><dt>主机地址</dt><dd className="mono">{machine.address ?? '—'}</dd></div>
@@ -110,7 +121,9 @@ function MachineList({ targets, source, titleId }: {
   </section>
 }
 
-export function Machines({ operations, snapshot, realPlan, preview }: { operations?: SessionOperationsData; snapshot?: Snapshot; realPlan: boolean; preview?: boolean }) {
+export function Machines({ operations, snapshot, realPlan, preview, connectionForm }: {
+  operations?: SessionOperationsData; snapshot?: Snapshot; realPlan: boolean; preview?: boolean; connectionForm?: import('react').ReactNode
+}) {
   const registered: TargetMachine[] = operations?.machines
     ?? (operations?.delivery ? [{ target: operations.delivery.target }] : [])
   const planned: TargetMachine[] = (snapshot?.plan.machines ?? []).map(({ target, hostname, ip, npuType, npuCount }) => ({
@@ -135,11 +148,13 @@ export function Machines({ operations, snapshot, realPlan, preview }: { operatio
     })
     : planned
 
-  const source = registered.length
+  const source = registered.some((machine) => machine.trustSource) ? '工作台接入'
+    : registered.length
     ? (operations?.probe?.length ? '机器探测' : operations?.machines ? '对话提供' : '交付记录')
     : (realPlan ? '已保存任务方案' : preview ? '方案预览' : snapshot?.mode === 'skill-mock' ? '模拟探测' : '演示数据')
 
   return <div className="tab-content">
+    {connectionForm}
     <MachineList targets={targets} source={source} titleId="target-machines-title" />
   </div>
 }

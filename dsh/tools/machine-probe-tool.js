@@ -13,7 +13,7 @@ export function registerMachineProbeTool(ctx, { run, resolveTarget, rememberProb
           type: 'array', minItems: 1, maxItems: 16, items: {
             type: 'object', required: ['target'], additionalProperties: false,
             properties: {
-              target: { ...field, description: '已配置 SSH 连接的别名、主机名或 IP，也可传 user@目标。' },
+              target: { ...field, description: '用 list_ascend_ssh_connections 找到的机器 target，或现有 SSH 别名、主机名、IP。' },
               username: { ...field, maxLength: 64, description: '登录账号。使用已配置登录账号的目标时可省略。' },
               role: { type: 'string', enum: ['prefill', 'decode', 'colocated', 'support'] },
             },

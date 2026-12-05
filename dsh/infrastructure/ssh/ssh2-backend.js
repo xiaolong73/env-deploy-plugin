@@ -7,6 +7,7 @@ import { execCommand, execStream } from './ssh2-exec-channel.js'
 import { uploadFiles } from './ssh2-sftp.js'
 import { createConnectionPool } from './ssh-connection-pool.js'
 import { passwordFile, readSshPassword, targetPasswordFile } from './ssh-credentials.js'
+import { waitFor } from './ssh2-operation.js'
 
 const CONNECT_TIMEOUT_MS = 15_000
 
@@ -50,62 +51,97 @@ function defaultPrivateKey() {
  * 命令、日志和文件传输复用同一条连接的独立通道。
  */
 export function createSsh2Backend({
-  password = readSshPassword(passwordFile())?.trim(), idleTtl,
+  password, idleTtl,
   getTargetPassword = (target) => readSshPassword(targetPasswordFile(target)),
   createClient = async () => new (await loadSsh2()).Client(),
 } = {}) {
   const pool = createConnectionPool({ createClient, idleTtl })
+  const probes = new Set()
+
+  function connectionConfig(target, enrollment) {
+    const { hostname: host, user, port, pins } = target
+    let verified
+    let observed
+    const options = {
+      host, port, username: user,
+      readyTimeout: CONNECT_TIMEOUT_MS,
+      keepaliveInterval: 15_000,
+      keepaliveCountMax: 3,
+    }
+    if (pins || enrollment) {
+      options.hostVerifier = (key) => {
+        const actual = createHash('sha256').update(key).digest()
+        verified = pins ? pins.some((pin) => timingSafeEqual(pin, actual)) : !observed || timingSafeEqual(observed, actual)
+        if (verified) observed = actual
+        return verified
+      }
+    }
+    let loginPassword
+    if (enrollment) loginPassword = enrollment.password
+    else if (target.readPassword) loginPassword = target.readPassword()
+    else loginPassword = getTargetPassword(target) || (pins && (password === undefined ? readSshPassword(passwordFile())?.trim() : password))
+    if (loginPassword) options.password = loginPassword
+    else if (target.readPassword) throw new Error('找不到该机器保存的 SSH 密码，请重新测试并保存连接。')
+    else if (process.env.SSH_AUTH_SOCK) options.agent = process.env.SSH_AUTH_SOCK
+    else {
+      const key = defaultPrivateKey()
+      if (!key) throw new Error('没有可用凭据：请配置 SSH agent、私钥或本机 SSH 口令。')
+      options.privateKey = key
+    }
+    return {
+      options,
+      observed: () => observed,
+      verified: () => (!pins && !enrollment) || verified === true,
+      failure(error) {
+        if (verified === false) return new Error(`SSH 主机密钥校验失败：${host}:${port}。`)
+        if (error?.code === 'ECONNREFUSED') return new Error(`端口不通：${host}:${port}。`)
+        if (error?.code === 'ETIMEDOUT' || error?.level === 'client-timeout') return new Error(`SSH 连接超时：${host}:${port}。`)
+        if (error?.level === 'client-authentication') return new Error(`SSH 认证失败：${host}:${port}。`)
+        return new Error(`SSH 连接失败或已断开：${host}:${port}。`)
+      },
+    }
+  }
 
   function acquire(target) {
-    const { hostname: host, user, port, pins } = target
-    // An existing connection can only satisfy an alias with the same trust policy.
-    const key = JSON.stringify([user, host, port, pins?.map((pin) => pin.toString('hex')).sort()])
-    return pool.acquire(key, () => {
-      let verified
-      const options = {
-        host, port, username: user,
-        readyTimeout: CONNECT_TIMEOUT_MS,
-        keepaliveInterval: 15_000,
-        keepaliveCountMax: 3,
+    const { hostname, user, port, pins, connectionId } = target
+    const key = JSON.stringify([user, hostname, port, pins?.map((pin) => pin.toString('hex')).sort(), connectionId])
+    return pool.acquire(key, () => connectionConfig(target))
+  }
+
+  async function testLogin(target, password, { signal } = {}) {
+    signal?.throwIfAborted()
+    // Always authenticate the submitted password on a fresh connection.
+    const probePool = createConnectionPool({ createClient })
+    probes.add(probePool)
+    try {
+      const config = connectionConfig(target, { password })
+      const lease = probePool.acquire('test-login', () => config)
+      try {
+        await waitFor(lease.client, signal)
+        signal?.throwIfAborted()
+        return config.observed()
+      } finally {
+        lease.release()
       }
-      if (pins) {
-        options.hostVerifier = (key) => {
-          const actual = createHash('sha256').update(key).digest()
-          verified = pins.some((pin) => timingSafeEqual(pin, actual))
-          return verified
-        }
-      }
-      const loginPassword = getTargetPassword(target) || (pins && password)
-      if (loginPassword) options.password = loginPassword
-      else if (process.env.SSH_AUTH_SOCK) options.agent = process.env.SSH_AUTH_SOCK
-      else {
-        const key = defaultPrivateKey()
-        if (!key) throw new Error('没有可用凭据：请配置 SSH agent、私钥或本机 SSH 口令。')
-        options.privateKey = key
-      }
-      return {
-        options,
-        verified: () => !pins || verified === true,
-        failure(error) {
-          if (verified === false) return new Error(`SSH 主机密钥校验失败：${host}:${port}。`)
-          if (error?.code === 'ECONNREFUSED') return new Error(`端口不通：${host}:${port}。`)
-          if (error?.code === 'ETIMEDOUT' || error?.level === 'client-timeout') return new Error(`SSH 连接超时：${host}:${port}。`)
-          if (error?.level === 'client-authentication') return new Error(`SSH 认证失败：${host}:${port}。`)
-          return new Error(`SSH 连接失败或已断开：${host}:${port}。`)
-        },
-      }
-    })
+    } finally {
+      probes.delete(probePool)
+      probePool.dispose()
+    }
   }
 
   return {
     kind: 'ssh2',
+    testLogin,
     async run(target, command, options) {
       options?.signal?.throwIfAborted()
       return execCommand(acquire(target), command, options)
     },
     stream(target, command) { return execStream(acquire(target), command) },
     upload(target, request, options) { return uploadFiles(() => acquire(target), request, options) },
-    dispose: pool.dispose,
+    dispose() {
+      pool.dispose()
+      for (const probe of probes) probe.dispose()
+    },
     stats: pool.stats,
   }
 }

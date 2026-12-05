@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs'
-import { validateTarget } from '../../domain/ssh-target.js'
+import { dirname, join } from 'node:path'
+import { validateSshEndpoint, validateTarget } from '../../domain/ssh-target.js'
 import { knownHostsFile, trustFile } from './ssh-credentials.js'
 import { loadKnownHosts } from './known-hosts.js'
 import { createSsh2Backend, ssh2Available } from './ssh2-backend.js'
+import { isWorkbenchTarget, openSshWorkbenchStore, workbenchTargetId } from './ssh-workbench-store.js'
 
 /** @typedef {string | string[]} RemoteCommand */
 /** @typedef {Pick<import('node:events').EventEmitter, 'on' | 'once'> & {
@@ -14,10 +16,21 @@ import { createSsh2Backend, ssh2Available } from './ssh2-backend.js'
  *   upload(target: string, request: { directory: string, files: { name: string, body: string | Uint8Array }[], verify?: boolean },
  *          options?: { signal?: AbortSignal }): Promise<{ destination: string, files: { name: string, sha256?: string }[] }>,
  *   resolveTarget(target: string): Promise<{ hostname: string | null, user: string | null, port: number | null, transport: string }>,
+ *   registerConnection(request: { hostname: string, port: number, username: string, password: string }, options?: { signal?: AbortSignal }): Promise<object>,
+ *   listConnections(): object[],
  *   dispose(): void
  * }} SshService */
 
 const fingerprintPattern = /^SHA256:[A-Za-z0-9+/]{43}$/
+
+function decodeFingerprint(pin) {
+  if (typeof pin !== 'string' || !fingerprintPattern.test(pin)) throw new Error('SSH 主机指纹格式无效。')
+  const digest = Buffer.from(pin.slice(7), 'base64')
+  if (fingerprintOf(digest) !== pin) throw new Error('SSH 主机指纹格式无效。')
+  return digest
+}
+
+const fingerprintOf = (digest) => `SHA256:${digest.toString('base64').replace(/=$/, '')}`
 
 export function parseTrustedHosts(raw, source = 'DSH_DEPLOY_SSH_TRUST') {
   if (raw === undefined) return new Map()
@@ -34,12 +47,7 @@ export function parseTrustedHosts(raw, source = 'DSH_DEPLOY_SSH_TRUST') {
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error()
       if (typeof allowUnverified !== 'boolean') throw new Error()
       if (fingerprints !== undefined && (!Array.isArray(fingerprints) || !fingerprints.length)) throw new Error()
-      const pins = fingerprints?.map((pin) => {
-        if (typeof pin !== 'string' || !fingerprintPattern.test(pin)) throw new Error()
-        const digest = Buffer.from(pin.slice(7), 'base64')
-        if (`SHA256:${digest.toString('base64').replace(/=$/, '')}` !== pin) throw new Error()
-        return digest
-      })
+      const pins = fingerprints?.map(decodeFingerprint)
       entries.set(alias, { hostname: hostname.toLowerCase(), username, port, pins, allowUnverified })
     }
     return entries
@@ -69,22 +77,46 @@ export async function createSshService({
   trust = process.env.DSH_DEPLOY_SSH_TRUST,
   configPath = trustFile(),
   knownHostsPath = knownHostsFile(),
+  workbenchPath = configPath && join(dirname(configPath), 'ssh-workbench'),
   available = ssh2Available,
   createBackend = createSsh2Backend,
 } = {}) {
   const trusted = loadTrustedHosts(trust, configPath)
-  const knownHostPins = loadKnownHosts(knownHostsPath)
-  const ssh2 = (trusted.size || knownHostPins) && await available() ? createBackend() : null
+  const knownHosts = loadKnownHosts(knownHostsPath)
+  const workbench = workbenchPath && openSshWorkbenchStore(workbenchPath)
+  const ssh2 = (workbench || trusted.size || knownHosts) && await available() ? createBackend() : null
+  const enrolling = new Set()
   let disposed = false
+
+  function allowedPins(hostname, port, pins, known) {
+    const allowed = pins && known?.revoked.size ? pins.filter((pin) => !known.revoked.has(pin.toString('hex'))) : pins
+    if (allowed?.length === 0) {
+      throw new Error(`SSH 目标 ${hostname}:${port} 在本机 known_hosts 中的主机密钥已撤销。`)
+    }
+    return allowed
+  }
 
   function requireTarget(target) {
     if (disposed) throw new Error('SSH 服务已停止。')
     const parts = validateTarget(target).split('@')
     const name = parts.pop().toLowerCase()
-    const { hostname, username, port, allowUnverified, pins = knownHostPins?.(hostname, port) } = trusted.get(name) ?? { hostname: name, port: 22 }
-    if (pins?.length === 0) {
-      throw new Error(`SSH 目标 ${hostname}:${port} 在本机 known_hosts 中的主机密钥已撤销。`)
+    const connection = workbench?.read(name)
+    if (connection) {
+      if (parts[0] && parts[0] !== connection.username) throw new Error('SSH 目标已绑定登录账号，请使用登记的机器标识。')
+      const { address: hostname, port, username: user } = connection
+      const pins = workbench.identity({ hostname, port })?.fingerprints.map(decodeFingerprint)
+      if (!pins?.length) throw new Error(`SSH 目标 ${hostname}:${port} 缺少已保存的主机指纹。`)
+      if (!ssh2) throw new Error('ssh2 不可用，请检查插件的 ssh2 依赖。')
+      return {
+        hostname, port, user, connectionId: name,
+        pins: allowedPins(hostname, port, pins, knownHosts?.(hostname, port)),
+        readPassword: () => workbench.password(name),
+      }
     }
+    if (isWorkbenchTarget(name) && !trusted.has(name)) throw new Error('找不到已接入的 SSH 机器。')
+    const { hostname, username, port, allowUnverified, pins: configured } = trusted.get(name) ?? { hostname: name, port: 22 }
+    const known = configured ? undefined : knownHosts?.(hostname, port)
+    const pins = allowedPins(hostname, port, configured ?? known?.pins, known)
     if (!pins && !allowUnverified) {
       throw new Error(`SSH 目标 ${hostname}:${port} 缺少可信指纹或直连配置。请检查本机 known_hosts、ssh-trust.json 或 DSH_DEPLOY_SSH_TRUST。`)
     }
@@ -95,6 +127,39 @@ export async function createSshService({
   }
 
   return {
+    listConnections: () => workbench?.list() ?? [],
+    async registerConnection(request, { signal } = {}) {
+      if (disposed) throw new Error('SSH 服务已停止。')
+      if (!workbench) throw new Error('找不到本机 SSH 配置目录。')
+      if (!ssh2) throw new Error('ssh2 不可用，请检查插件的 ssh2 依赖。')
+      const endpoint = validateSshEndpoint(request)
+      const { hostname, port, username } = endpoint
+      if (trusted.has(workbenchTargetId(endpoint))) throw new Error('SSH 机器标识与现有别名冲突。')
+      const password = request.password
+      if (typeof password !== 'string' || !password.length || password.length > 1024) throw new Error('请提供有效的 SSH 密码。')
+      const key = JSON.stringify([hostname, port])
+      if (enrolling.has(key)) throw new Error(`正在测试 ${hostname}:${port} 的 SSH 连接，请稍后再试。`)
+      enrolling.add(key)
+      try {
+        const known = knownHosts?.(hostname, port)
+        const identity = workbench.identity(endpoint)
+        const explicit = [...trusted.values()].filter((entry) => entry.hostname === hostname && entry.port === port && entry.pins)
+          .flatMap((entry) => entry.pins)
+        const knownPins = explicit.length ? explicit : known?.pins
+        const pins = allowedPins(hostname, port, identity?.fingerprints.map(decodeFingerprint) ?? knownPins, known)
+        const observed = await ssh2.testLogin({ hostname, port, user: username, pins }, password, { signal })
+        signal?.throwIfAborted()
+        if (disposed) throw new Error('SSH 服务已停止。')
+        const observedFingerprint = fingerprintOf(observed)
+        return workbench.save(endpoint, password, identity ?? {
+          fingerprints: pins ? [...new Set(pins.map(fingerprintOf))] : [observedFingerprint],
+          source: explicit.length ? 'manual' : knownPins ? 'known_hosts' : 'tofu',
+          establishedAt: new Date().toISOString(),
+        }, observedFingerprint)
+      } finally {
+        enrolling.delete(key)
+      }
+    },
     async run(target, command, { timeout, signal } = {}) {
       const config = requireTarget(target)
       return ssh2.run(config, command, { timeout, signal })
