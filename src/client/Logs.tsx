@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Clipboard, History, Pause, Play, ScrollText, Search, Sparkles, X } from 'lucide-react'
-import type { AgentRequest, Log, LogFilter, Snapshot } from './model'
+import type { AgentRequest, DeploymentPlan, Log, LogFilter } from './model'
 import { formatLogEvidence } from './model'
 import { copyText } from './ui'
 import { useLiveLogs, type LiveLogView } from './use-live-logs'
@@ -15,13 +15,11 @@ function Match({ text, query }: { text: string; query: string }) {
   return <>{text.slice(0, index)}<mark>{text.slice(index, index + query.length)}</mark>{text.slice(index + query.length)}</>
 }
 
-const emptyLogs: Log[] = []
-
 type LogMode = 'runs' | 'service'
 
 interface LogsProps {
   liveView?: LiveLogView
-  snapshot?: Snapshot
+  plan?: DeploymentPlan
   initialFilter?: LogFilter
   askAgent: (request: AgentRequest) => void
 }
@@ -32,7 +30,7 @@ export function Logs({ initialMode, runMonitor, ...props }: LogsProps & {
 }) {
   const [choice, setChoice] = useState<LogMode>()
   const mode = choice ?? initialMode ?? (runMonitor.state !== 'untracked' ? 'runs' : 'service')
-  const { initialFilter, liveView, snapshot, askAgent } = props
+  const { initialFilter, liveView, plan, askAgent } = props
   const directRun = initialMode === 'runs' ? initialFilter?.componentId : undefined
   const [runView, setRunView] = useState<'list' | 'terminal'>(directRun ? 'terminal' : 'list')
   return <div className="tab-content">
@@ -45,13 +43,13 @@ export function Logs({ initialMode, runMonitor, ...props }: LogsProps & {
       <button type="button" className="secondary-button" aria-pressed={runView === 'terminal'} onClick={() => setRunView('terminal')}>终端原文</button>
     </div>}
     {mode === 'runs' && runView === 'terminal' ? <RunLogTerminal view={runMonitor} initialFilter={initialMode === 'runs' ? initialFilter : undefined} />
-      : <LogViewer key={`${mode}:${mode === 'service' ? liveView?.taskId ?? snapshot?.plan.id ?? '' : ''}`}
-      askAgent={askAgent} snapshot={mode === 'service' ? snapshot : undefined} liveView={mode === 'service' ? liveView : undefined}
+      : <LogViewer key={`${mode}:${mode === 'service' ? liveView?.taskId ?? plan?.id ?? '' : ''}`}
+      askAgent={askAgent} plan={mode === 'service' && !liveView ? plan : undefined} liveView={mode === 'service' ? liveView : undefined}
       runMonitor={mode === 'runs' ? runMonitor : undefined} initialFilter={mode === (initialMode ?? mode) ? initialFilter : undefined} />}
   </div>
 }
 
-function LogViewer({ snapshot, initialFilter, askAgent, liveView, runMonitor }: LogsProps & { runMonitor?: DeploymentRuns }) {
+function LogViewer({ plan, initialFilter, askAgent, liveView, runMonitor }: LogsProps & { runMonitor?: DeploymentRuns }) {
   const [filters, setFilters] = useState({
     machineId: '', componentId: '', level: '', scriptId: '', source: '', ...initialFilter,
   })
@@ -62,9 +60,7 @@ function LogViewer({ snapshot, initialFilter, askAgent, liveView, runMonitor }: 
   const [copyStatus, setCopyStatus] = useState('')
   const viewport = useRef<HTMLDivElement>(null)
   const live = useLiveLogs(liveView, history, filters.machineId)
-  const plan = liveView ? undefined : snapshot?.plan
-  const currentLogs = runMonitor?.logs ?? (liveView ? live.logs : snapshot?.logs ?? emptyLogs)
-  const pastLogs = liveView || runMonitor ? emptyLogs : snapshot?.history ?? emptyLogs
+  const currentLogs = runMonitor?.logs ?? live.logs
   const machines = new Map(plan?.machines.map((m) => [m.id, m.hostname]))
   const components = new Map(plan?.components.map((c) => [c.id, c.name]))
   const status = runMonitor ? runLoadMessage(runMonitor) : liveView ? `${live.status} · ${liveView.taskId}` : ''
@@ -73,22 +69,19 @@ function LogViewer({ snapshot, initialFilter, askAgent, liveView, runMonitor }: 
     components.set(run.id, run.id)
   }
   if (filters.componentId && !components.has(filters.componentId)) components.set(filters.componentId, filters.componentId)
-  for (const entry of [...(liveView?.sources ?? []), ...pastLogs, ...currentLogs]) {
+  for (const entry of [...(liveView?.sources ?? []), ...currentLogs]) {
     if (!machines.has(entry.machineId)) machines.set(entry.machineId, entry.machineId)
     if (entry.componentId && !components.has(entry.componentId)) components.set(entry.componentId, entry.componentId)
   }
   const search = query.trim().toLowerCase()
-  const filtered = useMemo(() => {
-    const logs = history ? [...pastLogs, ...currentLogs] : currentLogs
-    return logs.filter((log) =>
+  const filtered = useMemo(() => currentLogs.filter((log) =>
       (!filters.machineId || filters.machineId === log.machineId)
       && (!filters.componentId || filters.componentId === log.componentId)
       && (!filters.level || filters.level === (log.level ?? 'unknown'))
       && (!filters.scriptId || filters.scriptId === log.scriptId)
       && (!filters.source || filters.source === log.source)
       && (!search || formatLogEvidence(log).toLowerCase().includes(search)),
-    ).sort((a, b) => a.time.localeCompare(b.time))
-  }, [filters, history, search, pastLogs, currentLogs])
+    ).sort((a, b) => a.time.localeCompare(b.time)), [filters, search, currentLogs])
   const selectedLogs = filtered.filter((log) => selected.includes(log.id))
 
   useEffect(() => {
@@ -167,7 +160,7 @@ function LogViewer({ snapshot, initialFilter, askAgent, liveView, runMonitor }: 
               setSelected((items) => event.target.checked ? [...items, log.id] : items.filter((id) => id !== log.id))
               setCopyStatus('')
             }} /></td>
-            <td title={log.time}>{liveView || runMonitor ? log.time.slice(11, 23) + 'Z' : log.time}</td><td><span className="log-level">{log.level ?? '—'}</span></td>
+            <td title={log.time}>{log.time.slice(11, 23) + 'Z'}</td><td><span className="log-level">{log.level ?? '—'}</span></td>
             <td className="log-machine"><Match text={machines.get(log.machineId) ?? log.machineId} query={search} /></td>
             <td>{components.get(log.componentId ?? '') ?? '—'}</td>
             <td>{log.source}<small>{log.stream}</small></td>

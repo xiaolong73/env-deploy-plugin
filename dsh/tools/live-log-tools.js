@@ -24,6 +24,7 @@ export function registerLogWatchTool(ctx) {
           type: 'object', required: ['target', 'componentId', 'kind', 'name'], additionalProperties: false,
           properties: {
             target: { type: 'string', description: 'SSH 别名或 user@host' }, machineId: { type: 'string' },
+            port: { type: 'integer', minimum: 1, maximum: 65535, description: '用户明确指定的 SSH 端口。省略时沿用目标的 SSH 配置。' },
             componentId: { type: 'string' }, kind: { enum: ['docker', 'systemd', 'file'], type: 'string' },
             name: { type: 'string', description: '容器名、unit 名或绝对日志文件路径' },
           },
@@ -38,7 +39,7 @@ export function registerLogWatchTool(ctx) {
         const sources = validateSources(input)
         if (!model?.trim()) throw new Error('请提供模型名。')
         const approval = await ctx.approval.request({ agent, callId, signal, toolName: 'watch_deployment_logs',
-          reason: '通过 SSH 持续采集并归档以下日志，直至停止采集：\n' + sources.map((s) => `${s.target} · ${s.componentId} · ${s.kind} ${s.name}`).join('\n') })
+          reason: '通过 SSH 持续采集并归档以下日志，直至停止采集：\n' + sources.map((s) => `${s.target}${s.port === undefined ? '' : `:${s.port}`} · ${s.componentId} · ${s.kind} ${s.name}`).join('\n') })
         if (approval !== 'allowed-once') throw new Error('日志采集未获批准。')
         return service('/log-watches', { body: { model, owner, sources }, signal })
       }

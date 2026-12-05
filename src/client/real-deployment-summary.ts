@@ -18,6 +18,7 @@ export interface RealDeploymentPlan {
     target: string
     hostname?: string
     address?: string
+    port?: number
     role: DeploymentRole
     devices?: number[]
     npuCount?: number

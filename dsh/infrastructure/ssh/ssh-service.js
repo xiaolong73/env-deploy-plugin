@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { validateSshEndpoint, validateTarget } from '../../domain/ssh-target.js'
+import { validateSshEndpoint, validateSshPort, validateTarget } from '../../domain/ssh-target.js'
 import { knownHostsFile, trustFile } from './ssh-credentials.js'
 import { loadKnownHosts } from './known-hosts.js'
 import { createSsh2Backend, ssh2Available } from './ssh2-backend.js'
@@ -11,11 +11,11 @@ import { isWorkbenchTarget, openSshWorkbenchStore, workbenchTargetId } from './s
  *   stdout: import('node:stream').Readable, stderr: import('node:stream').Readable, kill(): unknown
  * }} RemoteStream */
 /** @typedef {{
- *   run(target: string, command: RemoteCommand, options?: { timeout?: number, signal?: AbortSignal }): Promise<string>,
- *   stream(target: string, command: RemoteCommand): RemoteStream,
+ *   run(target: string, command: RemoteCommand, options?: { port?: number, timeout?: number, signal?: AbortSignal }): Promise<string>,
+ *   stream(target: string, command: RemoteCommand, options?: { port?: number }): RemoteStream,
  *   upload(target: string, request: { directory: string, files: { name: string, body: string | Uint8Array }[], verify?: boolean },
- *          options?: { signal?: AbortSignal }): Promise<{ destination: string, files: { name: string, sha256?: string }[] }>,
- *   resolveTarget(target: string): Promise<{ hostname: string | null, user: string | null, port: number | null, transport: string }>,
+ *          options?: { port?: number, signal?: AbortSignal }): Promise<{ destination: string, files: { name: string, sha256?: string }[] }>,
+ *   resolveTarget(target: string, options?: { port?: number }): Promise<{ hostname: string | null, user: string | null, port: number | null, transport: string }>,
  *   registerConnection(request: { hostname: string, port: number, username: string, password: string }, options?: { signal?: AbortSignal }): Promise<object>,
  *   listConnections(): object[],
  *   dispose(): void
@@ -96,14 +96,18 @@ export async function createSshService({
     return allowed
   }
 
-  function requireTarget(target) {
+  function requireTarget(target, requestedPort) {
     if (disposed) throw new Error('SSH 服务已停止。')
     const parts = validateTarget(target).split('@')
     const name = parts.pop().toLowerCase()
+    if (requestedPort !== undefined) validateSshPort(requestedPort)
     const connection = workbench?.read(name)
     if (connection) {
       if (parts[0] && parts[0] !== connection.username) throw new Error('SSH 目标已绑定登录账号，请使用登记的机器标识。')
       const { address: hostname, port, username: user } = connection
+      if (requestedPort !== undefined && requestedPort !== port) {
+        throw new Error(`SSH 目标 ${hostname} 已绑定端口 ${port}，与对话指定的端口 ${requestedPort} 不一致。`)
+      }
       const pins = workbench.identity({ hostname, port })?.fingerprints.map(decodeFingerprint)
       if (!pins?.length) throw new Error(`SSH 目标 ${hostname}:${port} 缺少已保存的主机指纹。`)
       if (!ssh2) throw new Error('ssh2 不可用，请检查插件的 ssh2 依赖。')
@@ -114,14 +118,21 @@ export async function createSshService({
       }
     }
     if (isWorkbenchTarget(name) && !trusted.has(name)) throw new Error('找不到已接入的 SSH 机器。')
-    const { hostname, username, port, allowUnverified, pins: configured } = trusted.get(name) ?? { hostname: name, port: 22 }
-    const known = configured ? undefined : knownHosts?.(hostname, port)
+    const entry = trusted.get(name)
+    const hostname = entry?.hostname ?? name
+    const port = requestedPort ?? entry?.port ?? 22
+    const configured = entry?.port === port ? entry.pins : undefined
+    const allowUnverified = entry?.port === port && entry.allowUnverified
+    const known = knownHosts?.(hostname, port)
     const pins = allowedPins(hostname, port, configured ?? known?.pins, known)
     if (!pins && !allowUnverified) {
+      if (entry && requestedPort !== undefined && requestedPort !== entry.port) {
+        throw new Error(`SSH 别名 ${name} 登记的端口是 ${entry.port}，与对话指定的端口 ${requestedPort} 不一致。请确认端口，或为 ${hostname}:${requestedPort} 单独配置主机信任。`)
+      }
       throw new Error(`SSH 目标 ${hostname}:${port} 缺少可信指纹或直连配置。请检查本机 known_hosts、ssh-trust.json 或 DSH_DEPLOY_SSH_TRUST。`)
     }
     if (!ssh2) throw new Error('ssh2 不可用，请检查插件的 ssh2 依赖。')
-    const user = parts[0] ?? username ?? (process.env.USERNAME || process.env.USER)
+    const user = parts[0] ?? entry?.username ?? (process.env.USERNAME || process.env.USER)
     if (!user) throw new Error(`请为 SSH 目标 ${name} 配置登录用户名。`)
     return { hostname, user, port, pins }
   }
@@ -147,35 +158,44 @@ export async function createSshService({
           .flatMap((entry) => entry.pins)
         const knownPins = explicit.length ? explicit : known?.pins
         const pins = allowedPins(hostname, port, identity?.fingerprints.map(decodeFingerprint) ?? knownPins, known)
-        const observed = await ssh2.testLogin({ hostname, port, user: username, pins }, password, { signal })
-        signal?.throwIfAborted()
-        if (disposed) throw new Error('SSH 服务已停止。')
-        const observedFingerprint = fingerprintOf(observed)
-        return workbench.save(endpoint, password, identity ?? {
-          fingerprints: pins ? [...new Set(pins.map(fingerprintOf))] : [observedFingerprint],
-          source: explicit.length ? 'manual' : knownPins ? 'known_hosts' : 'tofu',
-          establishedAt: new Date().toISOString(),
-        }, observedFingerprint)
+        const target = { hostname, port, user: username, pins }
+        const save = (observed) => {
+          signal?.throwIfAborted()
+          if (disposed) throw new Error('SSH 服务已停止。')
+          const observedFingerprint = fingerprintOf(observed)
+          return workbench.save(endpoint, password, identity ?? {
+            fingerprints: pins ? [...new Set(pins.map(fingerprintOf))] : [observedFingerprint],
+            source: explicit.length ? 'manual' : knownPins ? 'known_hosts' : 'tofu',
+            establishedAt: new Date().toISOString(),
+          }, observedFingerprint)
+        }
+        return await ssh2.connectPassword(target, password, {
+          signal,
+          commit(observed) {
+            const record = save(observed)
+            return { record, connection: requireTarget(record.target) }
+          },
+        })
       } finally {
         enrolling.delete(key)
       }
     },
-    async run(target, command, { timeout, signal } = {}) {
-      const config = requireTarget(target)
+    async run(target, command, { port, timeout, signal } = {}) {
+      const config = requireTarget(target, port)
       return ssh2.run(config, command, { timeout, signal })
     },
-    stream(target, command) {
-      const config = requireTarget(target)
+    stream(target, command, { port } = {}) {
+      const config = requireTarget(target, port)
       return ssh2.stream(config, command)
     },
-    async upload(target, request, { signal } = {}) {
-      const config = requireTarget(target)
+    async upload(target, request, { port, signal } = {}) {
+      const config = requireTarget(target, port)
       return ssh2.upload(config, request, { signal })
     },
     /** Resolve connection metadata without opening an SSH connection. */
-    async resolveTarget(target) {
-      const { hostname, user, port } = requireTarget(target)
-      return { hostname, user, port, transport: 'ssh2' }
+    async resolveTarget(target, { port } = {}) {
+      const { hostname, user, port: resolvedPort } = requireTarget(target, port)
+      return { hostname, user, port: resolvedPort, transport: 'ssh2' }
     },
     dispose() {
       if (disposed) return

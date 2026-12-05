@@ -1,5 +1,5 @@
 import { StringDecoder } from 'node:string_decoder'
-import { validateTarget } from '../domain/ssh-target.js'
+import { validateSshPort, validateTarget } from '../domain/ssh-target.js'
 
 const namePattern = /^[a-zA-Z0-9][\w.@-]{0,127}$/
 const filePattern = /^\/(?:[\w.-]+\/)*[\w.-]+\.log$/
@@ -7,18 +7,19 @@ const filePattern = /^\/(?:[\w.-]+\/)*[\w.-]+\.log$/
 export function validateSources(sources) {
   if (!Array.isArray(sources) || !sources.length || sources.length > 32) throw new Error('请选择 1–32 个日志来源。')
   const seen = new Set()
-  return sources.map(({ target, machineId = target, componentId, kind, name }) => {
+  return sources.map(({ target, machineId = target, componentId, kind, name, port }) => {
     validateTarget(target)
+    if (port !== undefined) validateSshPort(port)
     if (typeof machineId !== 'string' || !machineId.trim() || machineId.length > 253
       || typeof componentId !== 'string' || !componentId.trim() || componentId.length > 128
       || typeof name !== 'string' || !['docker', 'file', 'systemd'].includes(kind)
       || !(kind === 'file' ? filePattern.test(name) && name.length <= 1024 && !name.split('/').includes('..') : namePattern.test(name))) {
       throw new Error('请提供 SSH 别名、机器、组件以及有效的容器名、systemd unit 或 .log 绝对路径。')
     }
-    const key = JSON.stringify([target, kind, name])
+    const key = JSON.stringify([port, target, kind, name])
     if (seen.has(key)) throw new Error('同一远端日志来源只能登记一次。')
     seen.add(key)
-    return { target, machineId, componentId, kind, name }
+    return { target, machineId, componentId, kind, name, ...(port !== undefined && { port }) }
   })
 }
 
@@ -101,7 +102,7 @@ export function createLogCollectors(store, stream) {
         const since = source.kind === 'docker' ? Object.values(resume ?? {}).map((pos) => pos.value).sort()[0] : resume?.value
         if (source.kind === 'file' && since && !child) save({ source: '日志采集', level: 'WARN', message: '文件跟读恢复，中断期间可能缺失记录。' })
         try {
-          child = stream(source.target, command(source, since))
+          child = stream(source.target, command(source, since), { port: source.port })
         } catch (error) {
           reportError(error)
           reconnect(null, '连接未建立')

@@ -24,7 +24,7 @@ function readRecord(path) {
   }
 }
 
-export function openSshWorkbenchStore(directory) {
+export function openSshWorkbenchStore(directory, { warn = console.warn } = {}) {
   const targets = join(directory, 'targets')
   const identities = join(directory, 'host-keys')
   const passwords = join(directory, 'passwords')
@@ -33,7 +33,8 @@ export function openSshWorkbenchStore(directory) {
   function read(id) {
     if (!isWorkbenchTarget(id)) return undefined
     const record = readRecord(targetPath(id))
-    if (!record) return undefined
+    if (record === undefined) return undefined
+    if (!record || typeof record !== 'object' || Array.isArray(record)) throw new Error('本机的 SSH 连接配置无效。')
     const { address, port, username, trustSource } = record
     const endpoint = validateSshEndpoint({ hostname: address, port, username })
     if (workbenchTargetId(endpoint) !== id || !['manual', 'known_hosts', 'tofu'].includes(trustSource)) {
@@ -54,8 +55,19 @@ export function openSshWorkbenchStore(directory) {
         if (error.code === 'ENOENT') return []
         throw new Error('无法读取本机的 SSH 连接列表。', { cause: error })
       }
-      return entries.filter((name) => name.endsWith('.json'))
-        .map((name) => read(name.slice(0, -5))).filter(Boolean)
+      const records = []
+      for (const name of entries) {
+        if (!name.endsWith('.json')) continue
+        const id = name.slice(0, -5)
+        if (!isWorkbenchTarget(id)) continue
+        try {
+          const record = read(id)
+          if (record) records.push(record)
+        } catch {
+          warn(`已跳过无法读取或格式无效的 SSH 连接记录 ${id}。`)
+        }
+      }
+      return records
     },
     save(endpoint, password, identity, observed) {
       const { hostname, port, username } = endpoint

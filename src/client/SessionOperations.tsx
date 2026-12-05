@@ -1,4 +1,5 @@
 import { Server } from 'lucide-react'
+import { machineRoleLabels } from './deployment-preparation'
 import type { Snapshot, Status } from './model'
 import type { RealDeploymentPlan, RealDeploymentTask } from './real-deployment-summary'
 import { Badge } from './ui'
@@ -37,12 +38,14 @@ export function sessionMachines(registered?: TargetMachine[], probe?: ProbedMach
   if (!registered?.length) return probe ?? []
   return registered.map((machine) => {
     const detected = probe?.find((row) => row.target === machine.target
-      && (!machine.username || row.username === machine.username))
+      && (!machine.username || row.username === machine.username)
+      && (machine.port === undefined || row.port === machine.port))
     if (!detected) return machine
-    const { hostname, address, port, networkInterface, npuModel, npuCount } = detected
+    const { hostname, address, username, port, networkInterface, npuModel, npuCount } = detected
     return {
       ...machine,
-      hostname: machine.hostname ?? hostname, address: machine.address ?? address, port: machine.port ?? port,
+      hostname: machine.hostname ?? hostname, address: machine.address ?? address,
+      username: machine.username ?? username, port: machine.port ?? port,
       networkInterface: machine.networkInterface ?? networkInterface, npuModel: machine.npuModel ?? npuModel,
       npuCount: machine.npuCount ?? npuCount,
     }
@@ -78,6 +81,7 @@ interface BatchDelivery {
 }
 
 export interface SessionOperationsData {
+  sshConnectionRevision?: number
   logView?: import('./use-live-logs').LiveLogView
   runView?: string
   machines?: TargetMachine[]
@@ -91,9 +95,8 @@ export interface SessionOperationsData {
   progress?: 'approving' | 'transferring' | 'denied'
 }
 
-/** 展示用名称：优先真实主机名，去掉演练环境的前缀。 */
-const displayName = (machine: TargetMachine) => (machine.hostname
-  ?? (machine.trustSource && machine.address ? `${machine.address}:${machine.port}` : machine.target)).replace(/^demo-/, '')
+const displayName = (machine: TargetMachine) => machine.hostname
+  ?? (machine.trustSource && machine.address ? `${machine.address}:${machine.port}` : machine.target)
 
 function MachineList({ targets, source, titleId }: {
   targets: TargetMachine[]; source: string; titleId: string
@@ -101,9 +104,9 @@ function MachineList({ targets, source, titleId }: {
   return <section className="surface" aria-labelledby={titleId}>
     <header className="card-header">
       <div className="card-title"><Server size={18} aria-hidden="true" /><h2 id={titleId}>目标机器</h2></div>
-      <span className="version-chip">{targets.length ? source : '暂无记录'}</span>
+      <span className="version-chip">{targets.length ? `${targets.length} 台 · ${source}` : '暂无记录'}</span>
     </header>
-    {!targets.length && <p className="slot-empty">还没有机器。</p>}
+    {!targets.length && <p className="slot-empty">当前会话的目标机器将从对话同步到这里。</p>}
     <ul className="operation-content operation-machines">
       {targets.map((machine, index) => <li key={`${machine.target}-${index}`}>
         <div className="card-title"><h3 className="mono">{displayName(machine)}</h3>
@@ -113,6 +116,7 @@ function MachineList({ targets, source, titleId }: {
           <div><dt>主机地址</dt><dd className="mono">{machine.address ?? '—'}</dd></div>
           <div><dt>SSH 用户名</dt><dd className="mono">{machine.username ?? '—'}</dd></div>
           <div><dt>SSH 端口</dt><dd className="mono">{machine.port ?? '—'}</dd></div>
+          {machine.role && <div><dt>节点角色</dt><dd>{machineRoleLabels[machine.role]}</dd></div>}
           <div><dt>网卡</dt><dd className="mono">{machine.networkInterface ?? '—'}</dd></div>
           <div><dt>NPU</dt><dd>{[machine.npuModel, machine.npuCount !== undefined ? `${machine.npuCount} 张` : undefined].filter(Boolean).join(' · ') || '—'}</dd></div>
         </dl>
@@ -121,8 +125,8 @@ function MachineList({ targets, source, titleId }: {
   </section>
 }
 
-export function Machines({ operations, snapshot, realPlan, preview, connectionForm }: {
-  operations?: SessionOperationsData; snapshot?: Snapshot; realPlan: boolean; preview?: boolean; connectionForm?: import('react').ReactNode
+export function Machines({ operations, snapshot, realPlan, preview }: {
+  operations?: SessionOperationsData; snapshot?: Snapshot; realPlan: boolean; preview?: boolean
 }) {
   const registered: TargetMachine[] = operations?.machines
     ?? (operations?.delivery ? [{ target: operations.delivery.target }] : [])
@@ -148,13 +152,11 @@ export function Machines({ operations, snapshot, realPlan, preview, connectionFo
     })
     : planned
 
-  const source = registered.some((machine) => machine.trustSource) ? '工作台接入'
-    : registered.length
+  const source = registered.length
     ? (operations?.probe?.length ? '机器探测' : operations?.machines ? '对话提供' : '交付记录')
-    : (realPlan ? '已保存任务方案' : preview ? '方案预览' : snapshot?.mode === 'skill-mock' ? '模拟探测' : '演示数据')
+    : (realPlan ? '已保存任务方案' : preview ? '方案预览' : '当前会话')
 
   return <div className="tab-content">
-    {connectionForm}
     <MachineList targets={targets} source={source} titleId="target-machines-title" />
   </div>
 }

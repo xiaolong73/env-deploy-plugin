@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Activity, Clock3, Cpu, Gauge, RefreshCw, Server, Thermometer, Zap } from 'lucide-react'
-import type { Machine, MachineMetrics, NpuMetrics } from './model'
+import type { Machine, NpuMetrics } from './model'
 import type { TargetMachine } from './SessionOperations'
 import { Badge, Meter } from './ui'
 import { STALE_AFTER, useMachineMetrics } from './use-machine-metrics'
@@ -43,30 +43,28 @@ const ageText = (ms: number) => {
   return elapsed < 60000 ? `${Math.round(elapsed / 1000)} 秒前` : `${Math.round(elapsed / 60000)} 分钟前`
 }
 
-/** 展示用机器名：去掉演练环境的前缀，优先用登记或探测到的真实主机名。 */
+/** 展示用机器名优先采用登记或探测到的主机名。 */
 function displayName(machine: Machine | undefined, registered: TargetMachine | undefined) {
   const real = registered?.hostname?.trim()
   if (real) return real
-  return (machine?.hostname ?? '').replace(/^demo-/, '')
+  return machine?.hostname ?? ''
 }
 
-export function Monitoring({ machines, metrics, initialMachineId, registered }: {
+export function Monitoring({ machines, initialMachineId, registered }: {
   machines: Machine[]
-  metrics: MachineMetrics[]
   initialMachineId?: string
   registered?: TargetMachine[]
 }) {
   const [machineId, setMachineId] = useState(initialMachineId)
   const [now, setNow] = useState(Date.now)
   const machine = machines.find((item) => item.id === machineId) ?? machines[0]
-  const snapshotSample = metrics.find((item) => item.machineId === machine?.id)
   // 登记时的用户名（如 root）决定 SSH 登录身份；缺省时退回快照里的目标。
   const record = registrationFor(machine, registered)
   const base = machine?.target ?? record?.target
   const sshTarget = base && !base.includes('@') && record?.username && !record.trustSource ? `${record.username}@${base}` : base
-  const { sample, error, at, loading, reload } = useMachineMetrics({ target: sshTarget, machineId: machine?.id })
-  const current = sample ?? snapshotSample
-  const devices = current?.devices ?? []
+  const port = record?.port
+  const { sample, error, at, loading, reload } = useMachineMetrics({ target: sshTarget, machineId: machine?.id, port })
+  const devices = sample?.devices ?? []
   const age = at ? Math.max(0, now - at) : Infinity
   const stale = Boolean(sample) && age > STALE_AFTER
   const name = displayName(machine, record)
@@ -113,10 +111,10 @@ export function Monitoring({ machines, metrics, initialMachineId, registered }: 
 
     <section className="surface machine-summary">
       <span className="summary-icon"><Server size={23} /></span>
-      <div><h3 className="mono">{name || '暂无监控数据'}</h3><p className="mono">{machine ? `${machine.ip} · ${machine.npuType} × ${machine.npuCount}` : '—'}</p></div>
+      <div><h3 className="mono">{name || '暂无监控数据'}</h3><p className="mono">{machine ? `${machine.ip}${port === undefined ? '' : ` · SSH ${port}`} · ${machine.npuType} × ${machine.npuCount}` : '—'}</p></div>
       <Badge status={badge[0] as 'pending' | 'failed' | 'warning' | 'success'}>{badge[1]}</Badge>
-      <small className="quiet machine-time"><Clock3 size={14} />{current?.collectedAt
-        ? `更新于 ${current.collectedAt}${at && Number.isFinite(age) ? ` · ${ageText(age)}` : ''}`
+      <small className="quiet machine-time"><Clock3 size={14} />{sample?.collectedAt
+        ? `更新于 ${sample.collectedAt}${at && Number.isFinite(age) ? ` · ${ageText(age)}` : ''}`
         : '采集时间未知'}</small>
     </section>
 

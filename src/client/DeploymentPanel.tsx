@@ -9,7 +9,6 @@ import { emptySnapshot } from './model'
 import { WorkbenchTabs } from './WorkbenchTabs'
 import { Badge } from './ui'
 import { BatchDistribution, DistributionFiles, Machines, sessionMachines, type SessionOperationsData, type SshConnection } from './SessionOperations'
-import { SshConnectionForm } from './SshConnectionForm'
 import { useDeploymentRuns } from './use-deployment-runs'
 import type { DeploymentPlanPreview, RealDeploymentTask } from './real-deployment-summary'
 
@@ -21,54 +20,51 @@ export const tabs = [
   { id: 'logs', label: '日志', Icon: ScrollText },
 ] as const
 
-export function DeploymentPanel({ snapshot, selectedPlan, destination, navigationId, navigate, askAgent, confirm, source, operations, realTask, previewPlan, manageConnections = false }: {
+export function DeploymentPanel({ snapshot, selectedPlan, destination, navigationId, navigate, askAgent, operations, realTask, previewPlan, loadSavedConnections = false }: {
   snapshot?: Snapshot
   selectedPlan?: ReactNode
   destination: Destination
   navigationId: number
   navigate: (destination: Destination) => void
   askAgent: (request: AgentRequest) => void
-  confirm?: () => void
-  source: string
   operations?: SessionOperationsData
   realTask?: RealDeploymentTask
   previewPlan?: DeploymentPlanPreview
-  manageConnections?: boolean
+  loadSavedConnections?: boolean
 }) {
   const scroll = useRef<HTMLDivElement>(null)
   const view = snapshot ?? emptySnapshot
   const runMonitor = useDeploymentRuns(operations?.runView)
-  const mock = source !== '当前会话'
   const [connections, setConnections] = useState<SshConnection[]>([])
   useEffect(() => {
-    if (!manageConnections) return
+    if (!loadSavedConnections) return
     const controller = new AbortController()
     void fetch('./ssh-connections', { signal: controller.signal, credentials: 'same-origin', cache: 'no-store' })
       .then((response) => response.ok ? response.json() : null)
       .then((result) => {
         if (controller.signal.aborted || !Array.isArray(result?.machines)) return
-        setConnections((current) => [...new Map([...result.machines as SshConnection[], ...current].map((machine) => [machine.id, machine])).values()])
+        setConnections(result.machines)
       }).catch(() => {})
     return () => controller.abort()
-  }, [manageConnections])
+  }, [loadSavedConnections, operations?.sshConnectionRevision])
   const registered = useMemo(() => {
     const records = sessionMachines(operations?.machines, operations?.probe)
-    if (!manageConnections || !connections.length) return records
+    if (!loadSavedConnections || !connections.length) return records
     const used = new Set<string>()
-    const merged = records.flatMap((record) => {
+    return records.map((record) => {
       const parts = record.target.split('@')
       const name = parts.pop()
       const username = parts[0] ?? record.username
       const matches = connections.filter((connection) => (!username || username === connection.username)
-        && (connection.target === name || ((record.address ?? name) === connection.address && (record.port ?? 22) === connection.port)))
-      if (matches.length !== 1) return [record]
+        && (record.port === undefined || record.port === connection.port)
+        && (connection.target === name || ((record.address ?? name)?.toLowerCase() === connection.address && (record.port ?? 22) === connection.port)))
+      if (matches.length !== 1) return record
       const [connection] = matches
-      if (used.has(connection.id)) return []
+      if (used.has(connection.id)) return record
       used.add(connection.id)
-      return [{ ...record, ...connection }]
+      return { ...record, ...connection, id: record.id ?? connection.id }
     })
-    return [...connections.filter((connection) => !used.has(connection.id)), ...merged]
-  }, [operations?.machines, operations?.probe, connections, manageConnections])
+  }, [operations?.machines, operations?.probe, connections, loadSavedConnections])
   const viewOperations = operations || registered.length ? { ...operations, machines: registered.length ? registered : undefined } : undefined
   // 登记过的机器就是可见机器：没有方案时监控页也按它采样，有方案时用真实信息覆盖方案里的占位值。
   const machines = useMemo(() => {
@@ -130,17 +126,15 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
     <div className="panel-scroll" ref={scroll} id="deployment-tab-panel" role="tabpanel" aria-labelledby={`tab-${destination.tab}`}>
       <div className="panel-container">
         <div hidden={destination.tab !== 'overview'}>
-          <Overview snapshot={view} source={source} selectedPlan={selectedPlan}
-            navigate={navigate} askAgent={askAgent} confirm={confirm} operations={viewOperations} mock={mock} realTask={realTask}
+          <Overview snapshot={view} selectedPlan={selectedPlan}
+            navigate={navigate} operations={viewOperations} realTask={realTask}
             previewPlan={previewPlan} runMonitor={runMonitor} />
         </div>
         <Fragment key={navigationId}>
-          {destination.tab === 'machines' && <Machines operations={viewOperations} snapshot={snapshot} realPlan={Boolean(realTask?.plan)} preview={Boolean(previewPlan)}
-            connectionForm={manageConnections && <SshConnectionForm onConnected={(connection) =>
-              setConnections((current) => [connection, ...current.filter((item) => item.id !== connection.id)])} />} />}
+          {destination.tab === 'machines' && <Machines operations={viewOperations} snapshot={snapshot} realPlan={Boolean(realTask?.plan)} preview={Boolean(previewPlan)} />}
           {destination.tab === 'scripts' && <div className="tab-content">
-            <Scripts plan={view.plan} localScripts={localScripts} executions={view.runtime.scriptExecutions}
-              initialScriptId={destination.scriptId} navigate={navigate} runMonitor={runMonitor} mock={mock} olderScripts={operations?.olderScripts} />
+            <Scripts plan={view.plan} localScripts={localScripts}
+              initialScriptId={destination.scriptId} navigate={navigate} runMonitor={runMonitor} olderScripts={operations?.olderScripts} />
             {operations?.batchDelivery && <BatchDistribution batch={operations.batchDelivery} task={realTask} />}
             <section className="surface" aria-label="单机分发文件">
               <header className="card-header"><h3>单机分发文件</h3>{standalone && <Badge status={standalone[0]}>{standalone[1]}</Badge>}</header>
@@ -156,9 +150,9 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
               </> : <p className="slot-empty">暂无上传记录</p>}
             </section>
           </div>}
-          {destination.tab === 'monitoring' && <Monitoring machines={machines} metrics={snapshot?.metrics ?? []} initialMachineId={destination.machineId} registered={registered} />}
+          {destination.tab === 'monitoring' && <Monitoring machines={machines} initialMachineId={destination.machineId} registered={registered} />}
           {destination.tab === 'logs' && <Logs key={operations?.runView}
-            liveView={operations?.logView} snapshot={snapshot} runMonitor={runMonitor} initialMode={destination.logMode ?? (destination.filter ? 'service' : undefined)}
+            liveView={operations?.logView} plan={snapshot?.plan} runMonitor={runMonitor} initialMode={destination.logMode ?? (destination.filter ? 'service' : undefined)}
             initialFilter={destination.filter} askAgent={askAgent} />}
         </Fragment>
       </div>

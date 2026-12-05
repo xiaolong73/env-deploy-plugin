@@ -9,6 +9,142 @@ window.__ModuleLoader__.load({
       zh: { title: '模型部署', description: '查看目标机器、脚本交付、部署拓扑、NPU 监控和日志' },
       en: { title: 'Model deployment', description: 'View target machines, script delivery, deployment topology, NPU metrics, and logs' },
     }
+    const loginTool = 'connect_ascend_ssh_password'
+
+    function submitSshLogin(token, body, signal) {
+      return fetch(new URL('model-deployment/ssh-login', document.baseURI), {
+        method: 'POST', redirect: 'error', cache: 'no-store', signal,
+        headers: { 'content-type': 'application/json', 'x-model-deployment-ssh-token': token },
+        body: JSON.stringify(body),
+      })
+    }
+
+    async function sshLoginError(response, fallback) {
+      const data = await response.json().catch(() => null)
+      if (typeof data?.error === 'string') return data.error
+      if (response.status === 401) return 'DSH 登录已失效，请重新登录后重试。'
+      if (response.status === 403) return '当前 DSH 页面无权提交这次 SSH 登录。'
+      if (response.status === 410) return '这次 SSH 登录请求已结束或过期。'
+      return fallback
+    }
+
+    function SshPasswordCard({ request }) {
+      const [status, setStatus] = useState('checking')
+      const [error, setError] = useState('')
+      const [result, setResult] = useState()
+      const [checkAttempt, setCheckAttempt] = useState(0)
+      useEffect(() => {
+        if (request.expiresAt <= Date.now()) {
+          setStatus('expired')
+          return
+        }
+        const controller = new AbortController()
+        void submitSshLogin(request.token, { check: true }, controller.signal).then(async (response) => {
+          if (!response.ok) {
+            const message = await sshLoginError(response, '无法打开 SSH 登录。')
+            if (controller.signal.aborted) return
+            setStatus(response.status === 410 ? 'expired' : 'unavailable')
+            setError(message)
+            return
+          }
+          const data = await response.json()
+          if (!controller.signal.aborted) {
+            if (data.status === 'expired') setStatus('expired')
+            else if (data.status === 'awaiting-credentials') setStatus('waiting')
+            else {
+              setStatus('unavailable')
+              setError(data.error ?? '无法打开 SSH 登录。')
+            }
+          }
+        }).catch(() => {
+          if (!controller.signal.aborted) {
+            setStatus('unavailable')
+            setError('无法打开 SSH 登录。')
+          }
+        })
+        return () => controller.abort()
+      }, [request.token, request.expiresAt, checkAttempt])
+
+      async function submit(form, cancel = false) {
+        if (status !== 'waiting') return
+        const fields = cancel ? null : new FormData(form)
+        if (!cancel) form.elements.namedItem('password').value = ''
+        setStatus('connecting')
+        setError('')
+        try {
+          const body = cancel ? { cancel: true } : {
+            username: fields.get('username') ?? request.username,
+            password: fields.get('password'),
+          }
+          const response = await submitSshLogin(request.token, body, AbortSignal.timeout(30000))
+          if (!response.ok) {
+            setError(await sshLoginError(response, 'SSH 登录失败。'))
+            setStatus(response.status === 410 ? 'expired' :
+              [401, 403].includes(response.status) ? 'unavailable' : 'waiting')
+            return
+          }
+          const result = await response.json()
+          setResult(result)
+          setStatus(result.status)
+        } catch {
+          setError('未收到 SSH 登录结果。')
+          setStatus('checking')
+          setCheckAttempt((attempt) => attempt + 1)
+        }
+      }
+
+      const box = { display: 'grid', gap: 8, padding: 12, margin: '6px 0', border: '1px solid color-mix(in srgb, currentColor 25%, transparent)', borderRadius: 8 }
+      const field = { display: 'grid', gap: 4 }
+      const heading = status === 'ready' ? 'SSH 已连接' : status === 'partial' ? '部分机器已连接'
+        : status === 'failed' ? 'SSH 登录失败' : status === 'cancelled' ? 'SSH 登录已取消'
+          : status === 'expired' ? 'SSH 登录请求已结束'
+            : status === 'unavailable' ? '暂时无法打开密码卡片' : 'SSH 密码登录'
+      const active = status === 'waiting' || status === 'connecting'
+      return createElement('section', { style: box, 'aria-label': heading },
+        createElement('strong', null, heading),
+        active && createElement('div', null, request.hosts.map(({ hostname, port }) => `${hostname}:${port}`).join('、')),
+        status === 'checking' && createElement('span', { role: 'status' }, '正在检查登录请求…'),
+        active && createElement('form', { method: 'post', autoComplete: 'off', onSubmit: (event) => {
+          event.preventDefault()
+          void submit(event.currentTarget)
+        }, style: { display: 'grid', gap: 8 } },
+          request.username ? createElement('span', null, `账号 ${request.username}`)
+            : createElement('label', { style: field }, 'SSH 账号', createElement('input', {
+              name: 'username', type: 'text', autoComplete: 'off', required: true, maxLength: 64,
+              pattern: '[a-zA-Z0-9_][a-zA-Z0-9_.\\-]*', spellCheck: false, disabled: status === 'connecting',
+            })),
+          createElement('label', { style: field }, 'SSH 密码', createElement('input', {
+            name: 'password', type: 'password', autoComplete: 'new-password', required: true, maxLength: 1024, disabled: status === 'connecting',
+          })),
+          createElement('div', { style: { display: 'flex', gap: 8 } },
+            createElement('button', { type: 'submit', disabled: status === 'connecting' }, status === 'connecting' ? '连接中…' : '连接'),
+            createElement('button', { type: 'button', disabled: status === 'connecting', onClick: (event) =>
+              void submit(event.currentTarget.form, true) }, '取消'))),
+        error && createElement('span', { role: 'alert' }, error),
+        status === 'unavailable' && createElement('button', { type: 'button', onClick: () => {
+          setError('')
+          setStatus('checking')
+          setCheckAttempt((attempt) => attempt + 1)
+        } }, '重试'),
+        result?.failed?.length > 0 && createElement('ul', null, result.failed.map(({ hostname, port, error }) =>
+          createElement('li', { key: `${hostname}:${port}` }, `${hostname}:${port} · ${error}`))),
+      )
+    }
+
+    function SshLoginToolView({ phase, block }) {
+      const result = phase === 'result' && block.meta?.modelDeploymentSshLogin
+      if (result?.status === 'awaiting-credentials' && result.token) {
+        return createElement(SshPasswordCard, { key: result.requestId, request: result })
+      }
+      const status = result?.status
+      const label = status === 'ready' ? 'SSH 已连接' : status === 'partial' ? '部分 SSH 连接已就绪'
+        : status === 'failed' || block?.isError ? 'SSH 登录失败'
+          : status === 'expired' || status === 'cancelled' ? 'SSH 登录请求已结束' : '等待 SSH 登录'
+      return createElement('div', { role: 'status' }, label,
+        result?.failed?.length > 0 && createElement('ul', null, result.failed.map(({ hostname, port, error }) =>
+          createElement('li', { key: `${hostname}:${port}` }, `${hostname}:${port} · ${error}`))),
+      )
+    }
 
     function toolPayload(data, calls, toolName, metaKey) {
       const meta = data.meta?.[metaKey]
@@ -23,34 +159,16 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function latestDeployment(entries, calls, official = false) {
+    function latestOfficialSelection(entries, calls) {
       for (let index = entries.length - 1; index >= 0; index--) {
         const event = entries[index].event
-        if (event?.type === 'tool/result' && !event.data.message.isError) {
-          if (official) {
-            const lookup = toolPayload(event.data, calls, 'lookup_ascend_deployment', 'modelDeploymentSection')
-            const section = lookup?.section ?? (lookup?.status === 'selected' && lookup.selected?.id)
-            if (section && lookup.model && lookup.version) {
-              return { seq: event.seq, startedAt: event.time, model: lookup.model, version: lookup.version, section,
-                framework: lookup.framework, deploymentMode: lookup.deploymentMode, source: lookup.source ?? lookup.selected?.url }
-            }
-          } else {
-            const task = toolPayload(event.data, calls, 'mock_ascend_deployment', 'modelDeployment')
-            if (task?.mode === 'mock' && task.jobId && task.model && Array.isArray(task.machines)
-              && Array.isArray(task.evidence?.inspect) && task.times) {
-              return { seq: event.seq, startedAt: event.time, task }
-            }
-          }
+        if (event?.type !== 'tool/result' || event.data.message.isError) continue
+        const lookup = toolPayload(event.data, calls, 'lookup_ascend_deployment', 'modelDeploymentSection')
+        const section = lookup?.section ?? (lookup?.status === 'selected' && lookup.selected?.id)
+        if (section && lookup.model && lookup.version) {
+          return { seq: event.seq, model: lookup.model, version: lookup.version, section,
+            framework: lookup.framework, deploymentMode: lookup.deploymentMode, source: lookup.source ?? lookup.selected?.url }
         }
-        // Restore the workbench for historical sessions created by the retired demo model.
-        const message = event?.type === 'assistant/message' && event.data.message
-        if (message?.source?.provider !== 'model-deployment-demo') continue
-        const text = message.content.filter((part) => part.type === 'text').map((part) => part.text).join('')
-        const match = text.match(/^已创建「([A-Za-z0-9][A-Za-z0-9._/+\-]{0,95})」的模拟部署任务。/)
-        if (!official && match) return { seq: event.seq, model: match[1], startedAt: event.time }
-        const section = text.match(/^已选定「([A-Za-z0-9][A-Za-z0-9._/+\-]{0,95})」的官方部署方案。\s+\[[^\n]+\]\(https:\/\/docs\.vllm\.ai\/projects\/ascend\/zh-cn\/(v\d+\.\d+\.\d+(?:rc\d+)?)\/tutorials\/models\/[\w.\-]+\.html#([\w.%\-]+)\)/)
-        if (official && section) return { seq: event.seq, model: section[1], version: section[2], section: section[3], startedAt: event.time,
-          source: section[0].slice(section[0].indexOf('(https:') + 1, -1) }
       }
     }
 
@@ -134,38 +252,6 @@ window.__ModuleLoader__.load({
       return left.model === right.model && left.version === right.version && left.section === right.section
     }
 
-    function matchesMockPlan(job, selection) {
-      const plan = job?.task?.plan
-      if (!plan || plan.docsVersion !== selection.version) return false
-      if (selection.source) return plan.section === selection.source
-      try {
-        return decodeURIComponent(new URL(plan.section).hash.slice(1)) === decodeURIComponent(selection.section)
-      } catch {
-        return false
-      }
-    }
-
-    function restorePlan(job, previous, entries, calls) {
-      if (!job?.task?.evidence.save_plan || job.task.plan) return job
-      const task = job.task
-      let plan = previous?.task?.jobId === task.jobId ? previous.task.plan : undefined
-      for (let index = entries.length - 1; !plan && index >= 0; index--) {
-        const event = entries[index].event
-        if (event?.type !== 'tool/result' || event.data.message.isError || event.seq > job.seq) continue
-        const call = calls.get(event.data.message.toolCallId)
-        if (call?.name !== 'mock_ascend_deployment') continue
-        const result = toolPayload(event.data, calls, 'mock_ascend_deployment', 'modelDeployment')
-        if (result?.jobId !== task.jobId || !result.evidence?.save_plan) continue
-        try {
-          const args = JSON.parse(call.arguments)
-          if (args.action === 'save_plan' && args.jobId === task.jobId) plan = args.plan
-        } catch {
-          // Ignore malformed historical arguments.
-        }
-      }
-      return plan ? { ...job, task: { ...task, plan } } : job
-    }
-
     function latestOperations(entries, calls) {
       let machines
       let delivery
@@ -173,10 +259,13 @@ window.__ModuleLoader__.load({
       let probe
       let logView
       let runView
-      for (let index = entries.length - 1; index >= 0 && (!machines || !delivery || !batchDelivery || !probe || !logView || !runView); index--) {
+      let sshLogin
+      for (let index = entries.length - 1; index >= 0 && (!machines || !delivery || !batchDelivery || !probe || !logView || !runView || !sshLogin); index--) {
         const event = entries[index].event
         if (event?.type !== 'tool/result' || event.data.message.isError) continue
         const run = event.data.meta?.modelDeploymentRunView
+        const login = event.data.meta?.modelDeploymentSshLogin
+        if (!sshLogin && login?.machines?.length) sshLogin = { seq: event.seq }
         if (!runView && typeof run?.viewId === 'string') runView = { seq: event.seq, viewId: run.viewId }
         const view = !logView && toolPayload(event.data, calls, 'watch_deployment_logs', 'modelDeploymentLogView')
         if (view?.taskId && view.viewKey && Array.isArray(view.sources)) logView = { seq: event.seq, view }
@@ -200,7 +289,7 @@ window.__ModuleLoader__.load({
           }
         }
       }
-      return { machines, delivery, batchDelivery, probe, logView, runView }
+      return { machines, delivery, batchDelivery, probe, logView, runView, sshLogin }
     }
 
     function deliveryProgress(entries, delivery, taskScoped = false) {
@@ -267,20 +356,16 @@ window.__ModuleLoader__.load({
           // The sidebar body slot injects tabInfo, not a top-level sessionId.
           const sessionId = useSyncExternalStore(subscribeCurrent, currentSessionId)
           const state = useSyncExternalStore(subscribe, () => sessions.get(sessionId))
-          const { job: latestJob, official: latestOfficial, real: latestReal, preview, registration, machines, probe, delivery, batchDelivery, scripts, progress, logView, runView, planApproval, taskDelivery, hasMore } = state ?? {}
-          const jobModel = latestJob?.task?.model ?? latestJob?.model
+          const { official: latestOfficial, real: latestReal, preview, registration, machines, probe, delivery, batchDelivery, scripts, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore } = state ?? {}
           const realContext = latestReal && { seq: latestReal.seq, model: latestReal.task.model }
-          const context = [{ seq: latestJob?.seq, model: jobModel }, realContext, preview, latestOfficial, registration]
+          const context = [realContext, preview, latestOfficial, registration]
             .filter((item) => item?.model).sort((left, right) => right.seq - left.seq)[0]
           const model = latestReal?.task.status === 'running' ? latestReal.task.model : context?.model
           const selected = latestOfficial?.model === model ? latestOfficial : undefined
           const real = latestReal && latestReal.task.model === model && (latestReal.task.status === 'running' || !selected ||
-            selected.seq < latestReal.seq || (selected.section === latestReal.task.section && selected.version === latestReal.task.version))
-            && !(jobModel === model && latestJob.seq > latestReal.seq && latestReal.task.status !== 'running') ? latestReal : undefined
+            selected.seq < latestReal.seq || sameSelection(selected, latestReal.task)) ? latestReal : undefined
           const draft = preview && preview.model === model && (!selected || sameSelection(preview, selected) || preview.seq > selected.seq)
             && (!real || sameSelection(preview, real.task)) ? preview : undefined
-          const job = !real && jobModel === model && (!draft || (latestJob?.seq ?? -1) > draft.seq)
-            && (!selected || (latestJob?.seq ?? -1) > selected.seq || matchesMockPlan(latestJob, selected)) ? latestJob : undefined
           const official = real?.task ?? (draft && (!selected || !sameSelection(draft, selected))
             ? { model: draft.model, version: draft.version, section: draft.section } : selected)
           const frame = useRef(null)
@@ -306,17 +391,16 @@ window.__ModuleLoader__.load({
               target?.postMessage({
                 type: 'model-deployment:session',
                 sessionConnected: Boolean(sessionId),
-                task: job?.task,
                 realTask: real?.task,
-                planPreview: !job && !real?.task.plan && draft ? { seq: draft.seq, plan: draft.plan } : undefined,
+                planPreview: !real?.task.plan && draft ? { seq: draft.seq, plan: draft.plan } : undefined,
                 planApprovalActive: Boolean(real && planApproval === `${real.task.id}:${real.task.planVersion}`),
                 planDeliveryProgress: real && taskDelivery?.startsWith([real.task.id, real.task.planVersion, ''].join(':')) ? taskDelivery.split(':').at(-1) : undefined,
                 batchDelivery: batchDelivery?.record,
                 logView: logView?.view,
                 runView: runView?.viewId,
                 official, model,
-                demo: job && !job.task ? { key: `${sessionId}/${job.seq}`, model: job.model, startedAt: job.startedAt } : undefined,
                 machines: machines?.items,
+                sshConnectionRevision: sshLogin?.seq,
                 probe: probe?.items,
                 delivery: delivery?.record,
                 scripts,
@@ -346,7 +430,7 @@ window.__ModuleLoader__.load({
               sendSession.current = undefined
               window.removeEventListener('message', onReady)
             }
-          }, [sessionId, job, official, real, draft, model, machines, probe, delivery, batchDelivery, scripts, progress, logView, runView, planApproval, taskDelivery, hasMore])
+          }, [sessionId, official, real, draft, model, machines, probe, delivery, batchDelivery, scripts, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore])
 
           if (!ready) {
             return createElement('div', { style: { padding: '14px', fontSize: '12px', opacity: 0.65 } }, '正在加载部署工作台…')
@@ -376,6 +460,9 @@ window.__ModuleLoader__.load({
           key: id,
           locale: namespace,
         }, Panel)))
+        ctx.effect(() => ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
+          name: 'tool.call.toolview', key: loginTool, locale: namespace,
+        }, SshLoginToolView)))
 
         let activeSession
         ctx.effect(() => {
@@ -408,11 +495,9 @@ window.__ModuleLoader__.load({
                 if (!replacing || !before || (hasMore && !entries.some(({ event }) => event && event.seq <= before.seq))) return before
               }
               const operations = latestOperations(candidates, calls)
-              const latestJob = merge(latestDeployment(candidates, calls), previous.job)
-              const job = restorePlan(latestJob, previous.job, entries, calls)
               const real = latestRealTask(candidates, calls, replacing ? merge(undefined, previous.real) : previous.real)
               const preview = merge(latestPreview(candidates, calls), previous.preview)
-              const official = merge(latestDeployment(candidates, calls, true), previous.official)
+              const official = merge(latestOfficialSelection(candidates, calls), previous.official)
               const registration = merge(latestModelRegistration(candidates, calls), previous.registration)
               const machines = merge(operations.machines, previous.machines)
               const probe = merge(operations.probe, previous.probe)
@@ -424,11 +509,12 @@ window.__ModuleLoader__.load({
               const scripts = batches === previous.batches ? previous.scripts : scriptFiles(batches)
               const logView = merge(operations.logView, previous.logView)
               const runView = merge(operations.runView, previous.runView)
+              const sshLogin = merge(operations.sshLogin, previous.sshLogin)
               const progress = deliveryProgress(entries, delivery)
               const taskDelivery = deliveryProgress(entries, undefined, true)
-              if (hasMore === previous.hasMore && oldestSeq === previous.oldestSeq && probe === previous.probe && taskDelivery === previous.taskDelivery && planApproval === previous.planApproval && batchDelivery === previous.batchDelivery && real === previous.real && runView === previous.runView && logView === previous.logView && job === previous.job && official === previous.official && machines === previous.machines
+              if (hasMore === previous.hasMore && oldestSeq === previous.oldestSeq && probe === previous.probe && taskDelivery === previous.taskDelivery && planApproval === previous.planApproval && batchDelivery === previous.batchDelivery && real === previous.real && runView === previous.runView && sshLogin === previous.sshLogin && logView === previous.logView && official === previous.official && machines === previous.machines
                 && preview === previous.preview && registration === previous.registration && delivery === previous.delivery && scripts === previous.scripts && progress === previous.progress) return
-              if (hasMore || job || official || real || preview || registration || machines || probe || delivery || batchDelivery || scripts || logView || runView || progress || planApproval || taskDelivery) sessions.set(sessionId, { job, official, real, preview, registration, machines, probe, delivery, batchDelivery, scripts, batches, progress, logView, runView, planApproval, taskDelivery, hasMore, oldestSeq })
+              if (hasMore || official || real || preview || registration || machines || probe || delivery || batchDelivery || scripts || logView || runView || sshLogin || progress || planApproval || taskDelivery) sessions.set(sessionId, { official, real, preview, registration, machines, probe, delivery, batchDelivery, scripts, batches, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore, oldestSeq })
               else sessions.delete(sessionId)
               for (const listener of listeners) listener()
             }

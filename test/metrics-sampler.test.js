@@ -170,6 +170,25 @@ test('metrics endpoint is read-only and validates its query', async () => {
   assert.equal(body.devices.length, 16)
 })
 
+test('metrics requests and cached samples distinguish SSH ports for the same target', async () => {
+  const ports = []
+  const sampler = createMetricsSampler({ run: async (target, _command, { port }) => {
+    assert.equal(target, 'ops@node')
+    ports.push(port)
+    return fixture
+  } })
+  const resource = metricsResource(sampler)
+  const request = (port) => resource(new Request(`http://localhost/metrics?target=ops@node&machineId=m1&port=${port}`))
+  const invalid = await request(65536)
+  assert.equal(invalid.status, 400)
+  assert.match((await invalid.json()).error, /SSH 端口/)
+
+  const samples = await Promise.all([request(22), request(2222), request(2222)])
+  for (const sample of samples) assert.equal((await sample.json()).devices.length, 16)
+  await request(2222)
+  assert.deepEqual(ports, [22, 2222])
+})
+
 test('probe accepts an explicit login user or a configured SSH2 target', () => {
   assert.equal(sshTargetFor({ target: 'node-alias' }), 'node-alias')
   assert.equal(sshTargetFor({ target: '10.0.0.5', username: 'root' }), 'root@10.0.0.5')
@@ -178,8 +197,9 @@ test('probe accepts an explicit login user or a configured SSH2 target', () => {
 })
 
 test('probe builds a machine record from read-only commands only', async () => {
-  const run = async (target, [command, ...rest]) => {
+  const run = async (target, [command, ...rest], { port }) => {
     assert.equal(target, 'root@a3-alias')
+    assert.equal(port, 2222)
     if (command === 'hostname' && rest.length === 0) return 'a3-node-01' + String.fromCharCode(10)
     if (command === 'hostname') return '10.0.0.5 192.168.1.9 '
     if (command === 'npu-smi') return fixture
@@ -205,6 +225,31 @@ test('probe builds a machine record from read-only commands only', async () => {
   assert.equal(record.reachable, true)
   const warm = await sampler.sample({ target: record.ssh })
   assert.equal(warm.devices.length, 16)
+  const warmOnPort = await sampler.sample({ target: record.ssh, port: 2222 })
+  assert.equal(warmOnPort.devices.length, 16)
+})
+
+test('an explicit probe port warms only that port and is passed to every SSH command', async () => {
+  const sampler = createMetricsSampler({ run: async (_target, _command, { port }) => {
+    assert.equal(port, undefined)
+    throw new Error('默认端口没有样本')
+  } })
+  const record = await probeMachine({ target: 'node', username: 'ops', port: 2222 }, {
+    resolveTarget: async (target, { port }) => {
+      assert.equal(target, 'ops@node')
+      assert.equal(port, 2222)
+      return { user: 'ops', port, transport: 'ssh2' }
+    },
+    run: async (target, [command], { port }) => {
+      assert.equal(target, 'ops@node')
+      assert.equal(port, 2222)
+      return command === 'npu-smi' ? fixture : 'node'
+    },
+    rememberProbe: sampler.rememberProbe,
+  })
+  assert.equal(record.port, 2222)
+  assert.equal((await sampler.sample({ target: record.ssh, port: 2222 })).devices.length, 16)
+  assert.match((await sampler.sample({ target: record.ssh })).error, /默认端口没有样本/)
 })
 
 test('probe reports unreachable machines instead of inventing numbers', async () => {

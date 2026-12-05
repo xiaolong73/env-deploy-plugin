@@ -1,13 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { validateTarget } from '../domain/ssh-target.js'
+import { approvedPort } from '../domain/deployment-plan.js'
+import { validateSshPort, validateTarget } from '../domain/ssh-target.js'
 import { uploadDirectory, uploadFileName } from '../domain/upload-path.js'
 
 const toolName = 'ascend_script_delivery'
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const errorMessage = (error) => error?.message ?? String(error)
-const groupKey = (target, destination) => `${target}\0${destination}`
+const groupKey = (target, destination, port) => `${target}\0${port ?? ''}\0${destination}`
+const endpointLabel = ({ target, port }) => port === undefined ? target : `${target} (SSH 端口 ${port})`
 
 const targetParameter = { type: 'string', description: '上传目标的已配置 SSH 别名或 user@host。' }
+const portParameter = { type: 'integer', minimum: 1, maximum: 65535, description: '用户明确指定的 SSH 端口。省略时沿用目标的 SSH 配置。' }
 const destinationParameter = { type: 'string', description: '用户已明确指定的远端绝对目录；缺失时经本次审批创建，不使用 SSH 家目录默认值。' }
 const filesParameter = {
   type: 'array', minItems: 1, maxItems: 32, items: {
@@ -17,8 +20,9 @@ const filesParameter = {
 }
 
 function bindTarget(input) {
-  const { target, destination, files } = input ?? {}
+  const { target, destination, files, port } = input ?? {}
   validateTarget(target)
+  if (port !== undefined) validateSshPort(port)
   const directory = uploadDirectory(destination)
   if (!Array.isArray(files) || !files.length || files.length > 32) throw new Error('每组需提供 1–32 个 .sh 脚本。')
   const seen = new Set()
@@ -33,7 +37,7 @@ function bindTarget(input) {
     const normalized = body.replace(/\r\n/g, '\n')
     return { name, body: normalized, bytes: Buffer.byteLength(normalized), sha256: sha256(normalized) }
   })
-  return { target, directory, scripts }
+  return { target, ...(port !== undefined && { port }), directory, scripts }
 }
 
 const fileMetadata = ({ scripts }) => scripts.map(({ name, bytes }) => ({ name, bytes }))
@@ -54,20 +58,25 @@ function approvalBinding(deploymentTasks, owner, taskId, planVersion) {
       if (summary?.id !== taskId || summary.planVersion !== planVersion || !Array.isArray(distribution)) {
         throw new Error('已确认的任务版本没有可用的脚本分发授权。')
       }
-      for (const { target, directory, scripts } of groups) {
+      const nodes = new Map((summary.plan.nodes ?? []).map((node) => [node.target, node]))
+      return groups.map((group) => {
+        const { target, directory, scripts } = group
         // A subset is permitted, but a single approved group must cover every requested file.
         const matches = distribution.some((entry) => entry?.target === target && entry.destination === directory
           && Array.isArray(entry.files) && scripts.every(({ name, sha256 }) =>
             entry.files.some((file) => file?.name === name && file.sha256 === sha256)))
         if (!matches) throw new Error(`${target}:${directory} 的目标目录、脚本名称或 SHA-256 与已确认的分发授权不一致。`)
-      }
+        // 远程写入的端口取自已确认方案的节点，调用方不能临时改成计划外的端口。
+        const approved = approvedPort(nodes.get(target), group.port)
+        return { ...group, ...(approved !== undefined && { port: approved }) }
+      })
     },
   }
 }
 
-async function transfer(upload, { target, directory, scripts }, verify, signal, requireReceipt = false) {
+async function transfer(upload, { target, port, directory, scripts }, verify, signal, requireReceipt = false) {
   try {
-    const uploaded = await upload(target, { directory, files: scripts.map(({ name, body }) => ({ name, body })), verify }, { signal })
+    const uploaded = await upload(target, { directory, files: scripts.map(({ name, body }) => ({ name, body })), verify }, { port, signal })
     if (uploaded?.destination !== directory) throw new Error('后端报告的写入路径与批准的目录不一致')
     if (requireReceipt && (!Array.isArray(uploaded.files) || uploaded.files.length !== scripts.length
       || !scripts.every(({ name }) => uploaded.files.some((file) => file?.name === name)))) {
@@ -96,13 +105,14 @@ export function registerScriptDeliveryTool(ctx, { upload }, deploymentTasks) {
       properties: {
         action: { type: 'string', enum: ['upload', 'batch_upload', 'status'] },
         target: targetParameter,
+        port: portParameter,
         destination: destinationParameter,
         files: filesParameter,
         targets: {
           type: 'array', minItems: 1, maxItems: 16, description: 'batch_upload 使用：每组指定唯一的 SSH 目标和目录组合，以及待上传脚本。',
           items: {
             type: 'object', required: ['target', 'destination', 'files'], additionalProperties: false,
-            properties: { target: targetParameter, destination: destinationParameter, files: filesParameter },
+            properties: { target: targetParameter, port: portParameter, destination: destinationParameter, files: filesParameter },
           },
         },
         verify: { type: 'boolean', description: '仅在用户明确请求回读 SHA-256 校验时设为 true，默认不回读。批量时适用于所有目标。' },
@@ -121,7 +131,7 @@ export function registerScriptDeliveryTool(ctx, { upload }, deploymentTasks) {
     },
     timeoutMs: 180_000,
     async execute(args, { agent, signal, callId }) {
-      const { action, target, destination, verify = false, files, targets, deliveryId, taskId, planVersion } = args
+      const { action, target, destination, verify = false, files, targets, deliveryId, taskId, planVersion, port } = args
       const sessionId = agent?.session?.id
       if (!sessionId) throw new Error('请在 DSH 会话中发起脚本上传。')
       if (action === 'status') {
@@ -132,18 +142,18 @@ export function registerScriptDeliveryTool(ctx, { upload }, deploymentTasks) {
       if (action !== 'upload' && action !== 'batch_upload') throw new Error('请使用 upload 或 batch_upload 发起上传。')
       const batch = action === 'batch_upload'
       if (typeof verify !== 'boolean') throw new Error('verify 必须为布尔值。')
-      if (batch ? target !== undefined || destination !== undefined || files !== undefined : targets !== undefined) {
-        throw new Error('upload 使用 target、destination、files；batch_upload 仅使用 targets 指定分发清单。')
+      if (batch ? target !== undefined || destination !== undefined || files !== undefined || port !== undefined : targets !== undefined) {
+        throw new Error('upload 使用 target、port、destination、files；batch_upload 仅使用 targets 指定分发清单。')
       }
       if (batch && (!Array.isArray(targets) || !targets.length || targets.length > 16)) throw new Error('请提供 1–16 组批量上传目标。')
-      const groups = batch ? Array.from(targets, bindTarget) : [bindTarget({ target, destination, files })]
+      let groups = batch ? Array.from(targets, bindTarget) : [bindTarget({ target, destination, files, port })]
       if (groups.reduce((count, group) => count + group.scripts.length, 0) > 32) throw new Error('一次最多分发 32 个文件项。')
-      if (new Set(groups.map((group) => groupKey(group.target, group.directory))).size !== groups.length) {
+      if (new Set(groups.map((group) => groupKey(group.target, group.directory, group.port))).size !== groups.length) {
         throw new Error('批量上传不能重复指定相同的目标和目录。')
       }
       const binding = approvalBinding(deploymentTasks, sessionId, taskId, planVersion)
       signal?.throwIfAborted()
-      if (binding) await binding.assert(groups, signal)
+      if (binding) groups = await binding.assert(groups, signal)
       signal?.throwIfAborted()
 
       const record = {
@@ -151,9 +161,9 @@ export function registerScriptDeliveryTool(ctx, { upload }, deploymentTasks) {
         ...(binding && { taskId, planVersion }),
         ...(batch
           ? { action, status: 'pending', targets: groups.map((group) => ({
-            target: group.target, destination: group.directory, status: 'pending', files: fileMetadata(group),
+            target: group.target, ...(group.port !== undefined && { port: group.port }), destination: group.directory, status: 'pending', files: fileMetadata(group),
           })) }
-          : { target, destination: groups[0].directory, files: fileMetadata(groups[0]) }),
+          : { target, ...(groups[0].port !== undefined && { port: groups[0].port }), destination: groups[0].directory, files: fileMetadata(groups[0]) }),
       }
       const remember = () => deliveries.set(record.deliveryId, { sessionId, record })
       const updateRecord = (result) => {
@@ -188,8 +198,8 @@ export function registerScriptDeliveryTool(ctx, { upload }, deploymentTasks) {
         for (const entry of record.targets) if (entry.status === 'pending') entry.status = status
       }
       const reason = batch
-        ? `批量上传（${record.deliveryId}）：\n${groups.map((group) => `${group.target}:${group.directory} — ${group.scripts.map(({ name, bytes, sha256 }) => `${name} (${bytes} 字节，SHA-256 ${sha256})`).join('、')}`).join('\n')}`
-        : `上传 ${record.files.map(({ name }) => name).join('、')} 到 ${target}:${record.destination}。`
+        ? `批量上传（${record.deliveryId}）：\n${groups.map((group) => `${endpointLabel(group)}:${group.directory} — ${group.scripts.map(({ name, bytes, sha256 }) => `${name} (${bytes} 字节，SHA-256 ${sha256})`).join('、')}`).join('\n')}`
+        : `上传 ${record.files.map(({ name }) => name).join('、')} 到 ${endpointLabel(groups[0])}:${record.destination}。`
       const safeguards = `若目录不存在，将创建该路径中缺失的目录；不覆盖同名文件，不执行脚本。${verify ? '上传后回读校验 SHA-256。' : ''}`
       if (batch) remember()
       let approval
@@ -211,7 +221,7 @@ export function registerScriptDeliveryTool(ctx, { upload }, deploymentTasks) {
         signal?.throwIfAborted()
         if (binding) {
           try {
-            await binding.assert(groups, signal)
+            groups = await binding.assert(groups, signal)
           } catch (error) {
             return finish({ status: signal?.aborted ? 'cancelled' : 'failed', error: errorMessage(error) })
           }
@@ -221,7 +231,7 @@ export function registerScriptDeliveryTool(ctx, { upload }, deploymentTasks) {
       }
 
       try {
-        if (binding) await binding.assert(groups, signal)
+        if (binding) groups = await binding.assert(groups, signal)
         signal?.throwIfAborted()
       } catch (error) {
         skipPending('skipped')

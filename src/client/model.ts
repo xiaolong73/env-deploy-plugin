@@ -7,7 +7,7 @@ export interface Machine {
   npuType: string
   npuCount: number
   online: boolean
-  /** 登记过的 SSH 目标；缺失时监控页只能展示快照数据，无法真采样。 */
+  /** 已登记的 SSH 采样目标。 */
   target?: string
 }
 
@@ -48,25 +48,11 @@ export interface Script extends ScriptLocation {
   versions: { id: string; body: string }[]
 }
 
-export interface ScriptExecution {
-  status: Status
-  distributed: boolean
-  exitCode: number | null
-}
-
 export interface Phase {
   id: string
   name: string
   status: Status
   detail?: string
-}
-
-export interface Artifact {
-  id: string
-  name: string
-  detail: string
-  status: Status
-  progress?: number
 }
 
 export interface DeploymentPlan {
@@ -102,8 +88,7 @@ export interface MachineMetrics {
   status: 'current' | 'stale' | 'unavailable'
   devices: NpuMetrics[]
   details: Record<string, string>
-  /** sampled 表示真机采集，缺失表示演示或快照数据。 */
-  source?: 'sampled' | 'mock'
+  source?: 'sampled'
   /** 采集失败原因；有值时不展示空指标。 */
   error?: string
 }
@@ -127,39 +112,16 @@ export interface Log {
   message: string
 }
 
-export interface Incident {
-  componentId: string
-  machineId: string
-  kind: string
-  title: string
-  description: string
-  logIds: string[]
-}
-
-export type DeploymentApproval = 'prepare' | 'execute'
-
 export interface DeploymentRuntime {
   status: Status
   statusLabel: string
-  approval?: DeploymentApproval
   elapsed: string
-  phases: Phase[]
-  artifacts: Artifact[]
-  scriptExecutions: Record<string, ScriptExecution>
-  componentStatuses: Record<string, Status>
-  connectionStatuses: Record<string, Status>
-  incidents: Incident[]
   verification: string
 }
 
 export interface Snapshot {
-  mode?: 'skill-mock'
   plan: DeploymentPlan
   runtime: DeploymentRuntime
-  review?: DeploymentReviewItem[]
-  metrics: MachineMetrics[]
-  logs: Log[]
-  history: Log[]
 }
 
 // Display values for a session that has not received a deployment snapshot yet.
@@ -169,11 +131,9 @@ export const emptySnapshot: Snapshot = {
     machines: [], components: [], connections: [], scripts: [], parameters: {}, sources: [],
   },
   runtime: {
-    status: 'pending', statusLabel: '待部署', elapsed: '', phases: [], artifacts: [],
-    scriptExecutions: {}, componentStatuses: {}, connectionStatuses: {}, incidents: [],
+    status: 'pending', statusLabel: '待部署', elapsed: '',
     verification: '暂无验证结果',
   },
-  metrics: [], logs: [], history: [],
 }
 
 export function pendingModelSnapshot(model: string): Snapshot {

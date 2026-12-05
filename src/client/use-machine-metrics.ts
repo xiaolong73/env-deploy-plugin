@@ -15,10 +15,11 @@ interface Entry {
 const EMPTY: Entry = { error: '', at: 0 }
 // 模块级缓存：切走页签会卸载组件，但结果要留着，回来先显示再后台刷新。
 const cache = new Map<string, Entry>()
-const keyOf = (machineId: string, target: string) => `${machineId}\u0000${target}`
+const keyOf = (machineId: string, target: string, port?: number) => JSON.stringify([machineId, target, port])
 
-async function sampleOnce(target: string, machineId: string, signal: AbortSignal, refresh: boolean): Promise<Entry> {
+async function sampleOnce(target: string, machineId: string, port: number | undefined, signal: AbortSignal, refresh: boolean): Promise<Entry> {
   const query = new URLSearchParams({ target, machineId })
+  if (port !== undefined) query.set('port', String(port))
   if (refresh) query.set('refresh', '1')
   const response = await fetch(`./metrics?${query}`, {
     signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
@@ -37,8 +38,8 @@ async function sampleOnce(target: string, machineId: string, signal: AbortSignal
  * 只在「监控」页挂载时轮询：缓存新鲜就直接用，不新鲜就先显示旧值再后台刷新，
  * 失败时保留上一次的样本并同时给出原因。
  */
-export function useMachineMetrics({ target, machineId }: { target?: string; machineId?: string }) {
-  const cacheKey = target && machineId ? keyOf(machineId, target) : ''
+export function useMachineMetrics({ target, machineId, port }: { target?: string; machineId?: string; port?: number }) {
+  const cacheKey = target && machineId ? keyOf(machineId, target, port) : ''
   const [result, setResult] = useState<{ key: string; entry: Entry }>()
   const [loadingKey, setLoadingKey] = useState('')
   const [tick, setTick] = useState(0)
@@ -74,7 +75,7 @@ export function useMachineMetrics({ target, machineId }: { target?: string; mach
       }
       setLoadingKey(cacheKey)
       try {
-        const next = await sampleOnce(target!, machineId!, signal, first && refresh)
+        const next = await sampleOnce(target!, machineId!, port, signal, first && refresh)
         if (!signal.aborted) publish(next)
       } catch (cause) {
         if (signal.aborted) return
@@ -91,7 +92,7 @@ export function useMachineMetrics({ target, machineId }: { target?: string; mach
       controller.abort()
       window.clearTimeout(timer)
     }
-  }, [cacheKey, target, machineId, tick])
+  }, [cacheKey, target, machineId, port, tick])
 
   const entry = (result?.key === cacheKey ? result.entry : cache.get(cacheKey)) ?? EMPTY
   return { sample: entry.sample, error: entry.error, at: entry.at, loading: Boolean(cacheKey && loadingKey === cacheKey), reload }

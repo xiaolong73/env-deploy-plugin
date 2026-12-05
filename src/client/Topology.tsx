@@ -4,30 +4,24 @@ import {
   type Edge, type Node, type NodeProps, type NodeTypes,
 } from '@xyflow/react'
 import { Activity, ArrowUpRight, Cpu, Network, Server, Terminal, X } from 'lucide-react'
-import type { Component, Connection, DeploymentPlan, DeploymentRuntime, Destination, Machine, Status } from './model'
+import type { Component, Connection, DeploymentPlan, Destination, Machine } from './model'
 import type { SessionOperationsData } from './SessionOperations'
 import { Badge } from './ui'
 import '@xyflow/react/dist/style.css'
 
 type TopologyNode = Node<{
   component: Component
-  status: Status
   machines: Machine[]
-  isRouter: boolean
-  real: boolean
   onSelect: (id: string) => void
 }, 'component'>
 
-const componentStatus = { success: '运行中', running: '启动中', warning: '需关注', pending: '待部署' }
-
 function ComponentNode({ data }: NodeProps<TopologyNode>) {
-  const { component, status, machines, isRouter, real, onSelect } = data
-  const Icon = isRouter ? Network : Cpu
+  const { component, machines, onSelect } = data
   const npuCount = component.placements.reduce((count, placement) => count + placement.devices.length, 0)
   const hosts = component.placements.map((placement) =>
     machines.find((machine) => machine.id === placement.machineId)?.hostname ?? placement.machineId)
   return (
-    <div className={`topology-node node-${status}`}>
+    <div className="topology-node node-pending">
       <Handle type="target" position={Position.Top} id="top" />
       <Handle type="target" position={Position.Left} id="left" />
       <Handle type="target" position={Position.Right} id="right-target" />
@@ -38,15 +32,15 @@ function ComponentNode({ data }: NodeProps<TopologyNode>) {
       <Handle type="source" position={Position.Left} id="left-source" />
       <button type="button" className="node-button nopan nodrag" onClick={() => onSelect(component.id)} aria-label={`查看 ${component.name} 组件`}>
         <span className="node-title">
-          <span className="node-symbol"><Icon size={17} /></span>
+          <span className="node-symbol"><Cpu size={17} /></span>
           <span><strong>{component.name}</strong><small>{component.role}</small></span>
           <ArrowUpRight className="node-arrow" size={14} />
         </span>
         <span className="node-meta">
           <span title={hosts.join('、')}><Server size={12} />{hosts.length > 1 ? `${hosts.length} 台机器` : hosts[0] ?? '待分配'}</span>
-          <span><Cpu size={12} />{real && !npuCount ? 'NPU 未分配' : `${npuCount} NPU`}</span>
+          <span><Cpu size={12} />{npuCount ? `${npuCount} NPU` : 'NPU 未分配'}</span>
         </span>
-        <Badge status={status}>{real ? '方案分配' : componentStatus[status as keyof typeof componentStatus]}</Badge>
+        <Badge status="pending">方案分配</Badge>
       </button>
     </div>
   )
@@ -94,9 +88,9 @@ function createLayout(components: Component[], connections: Connection[]) {
   }))
 }
 
-export function Topology({ plan, runtime, navigate, real, savedPlan, preview, registered }: {
-  plan: DeploymentPlan; runtime: DeploymentRuntime; navigate: (destination: Destination) => void
-  real: boolean; savedPlan: boolean; preview?: boolean; registered?: SessionOperationsData['machines']
+export function Topology({ plan, navigate, savedPlan, preview, registered }: {
+  plan: DeploymentPlan; navigate: (destination: Destination) => void
+  savedPlan: boolean; preview?: boolean; registered?: SessionOperationsData['machines']
 }) {
   const [selectedId, setSelectedId] = useState<string>()
   const positions = useMemo(() => createLayout(plan.components, plan.connections), [plan.components, plan.connections])
@@ -110,10 +104,7 @@ export function Topology({ plan, runtime, navigate, real, savedPlan, preview, re
     height: nodeHeight,
     data: {
       component,
-      status: runtime.componentStatuses[component.id] ?? 'pending',
       machines: plan.machines,
-      real,
-      isRouter: !real && plan.connections.some((connection) => connection.source === component.id && connection.type === 'http'),
       onSelect: (id) => setSelectedId((current) => current === id ? undefined : id),
     },
   }))
@@ -123,7 +114,6 @@ export function Topology({ plan, runtime, navigate, real, savedPlan, preview, re
     if (!source || !target) return []
     const horizontal = source.y === target.y
     const forwards = horizontal ? source.x <= target.x : source.y < target.y
-    const status = runtime.connectionStatuses[connection.id] ?? 'pending'
     const color = connection.type === 'kv' ? '#82531d' : connection.type === 'control' ? '#6843a6' : '#2d5fca'
     return [{
       id: connection.id, source: connection.source, target: connection.target,
@@ -132,7 +122,7 @@ export function Topology({ plan, runtime, navigate, real, savedPlan, preview, re
       type: horizontal ? 'straight' : 'smoothstep',
       pathOptions: { borderRadius: 10 },
       label: connection.protocol,
-      style: { stroke: color, strokeWidth: 1.55, strokeDasharray: real || status === 'success' ? undefined : '5 5', opacity: status === 'pending' ? 0.63 : 0.84 },
+      style: { stroke: color, strokeWidth: 1.55, opacity: 0.63 },
       markerEnd: { type: MarkerType.ArrowClosed, color, width: 15, height: 15 },
       labelStyle: { fill: color, fontSize: 11, fontWeight: 600 },
       labelBgStyle: { fill: 'var(--canvas)', fillOpacity: 1 },
@@ -142,7 +132,7 @@ export function Topology({ plan, runtime, navigate, real, savedPlan, preview, re
     }]
   })
 
-  if (real && !savedPlan && !preview) return <section className="surface topology-card" id="topology" aria-labelledby="topology-title">
+  if (!savedPlan && !preview) return <section className="surface topology-card" id="topology" aria-labelledby="topology-title">
     <header className="card-header">
       <div className="card-title"><Server size={18} /><h3 id="topology-title">已登记机器</h3></div>
       <span className="version-chip">非部署拓扑</span>
@@ -160,7 +150,7 @@ export function Topology({ plan, runtime, navigate, real, savedPlan, preview, re
     <header className="card-header">
       <div className="card-title"><Network size={18} /><h3 id="topology-title">部署拓扑</h3></div>
       {preview ? <span className="version-chip">方案预览</span>
-        : plan.version && <span className="version-chip">方案 {plan.version}{real ? ' · 分配图' : ''}</span>}
+        : plan.version && <span className="version-chip">方案 {plan.version} · 分配图</span>}
     </header>
     <div className="topology-canvas">
       {nodes.length > 0 ? <ReactFlow<TopologyNode, Edge>
@@ -190,20 +180,18 @@ export function Topology({ plan, runtime, navigate, real, savedPlan, preview, re
           <button className="icon-button" aria-label="关闭组件详情" onClick={() => setSelectedId(undefined)}><X size={15} /></button>
         </div>
         {selected.placements.map((placement) => <div key={placement.machineId}>
-          {real && <small className="mono">{placement.devices.length ? `分配 NPU：${placement.devices.join('、')}` : '未指定 NPU 设备'}</small>}
+          <small className="mono">{placement.devices.length ? `分配 NPU：${placement.devices.join('、')}` : '未指定 NPU 设备'}</small>
           {!preview && <button className="text-button" onClick={() => navigate({ tab: 'monitoring', machineId: placement.machineId })}>
             <Activity size={14} />{placement.machineId} 监控</button>}
         </div>)}
-        {!preview && <button className="text-button" onClick={() => navigate(real ? { tab: 'logs', logMode: 'service' } : { tab: 'logs', filter: { componentId: selected.id } })}><Terminal size={14} />{real ? '打开服务日志' : '查看组件日志'}</button>}
+        {!preview && <button className="text-button" onClick={() => navigate({ tab: 'logs', logMode: 'service' })}><Terminal size={14} />打开服务日志</button>}
       </div>}
     </div>
     <div className="topology-footer">
       <div className="connection-legend">
         {types.map((type) => <span key={type}><i className={`legend-line line-${type}`} />{connectionName[type]}</span>)}
-        {!real && <span><i className="legend-line line-pending" />未就绪</span>}
       </div>
-      {nodes.length > 0 && <span className="small quiet">{preview ? '显示方案中已填写的节点与链路'
-        : real ? '拓扑来自任务方案，不代表服务已就绪' : '点击组件查看监控和日志'}</span>}
+      {nodes.length > 0 && <span className="small quiet">{preview ? '显示方案中已填写的节点与链路' : '拓扑显示任务方案的节点和连接分配'}</span>}
     </div>
   </section>
 }

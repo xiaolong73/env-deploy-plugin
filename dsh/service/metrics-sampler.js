@@ -1,4 +1,4 @@
-import { validateTarget } from '../domain/ssh-target.js'
+import { validateSshPort, validateTarget } from '../domain/ssh-target.js'
 
 /**
  * 采样宿主机 NPU 与主机资源，产出工作台「监控」页使用的 MachineMetrics。
@@ -111,6 +111,7 @@ timeout 2s df -BG / || :'`]
 export function createMetricsSampler({ run, ttl = 30000, timeout = 25000, now = Date.now }) {
   const cache = new Map()
   const pending = new Map()
+  const keyOf = (target, port) => JSON.stringify([target, port])
 
   function reading(target, parsed, sampledAt, mem, disk) {
     const details = {
@@ -128,10 +129,10 @@ export function createMetricsSampler({ run, ttl = 30000, timeout = 25000, now = 
     return { collectedAt, sampledAt, status: 'current', source: 'sampled', devices: parsed.devices, details }
   }
 
-  async function collect(target) {
+  async function collect(target, port) {
     const fail = (error) => ({ collectedAt: null, status: 'unavailable', source: 'sampled', devices: [], details: {}, error })
     try {
-      const stdout = await run(target, metricsCommand, { timeout, signal: AbortSignal.timeout(timeout) })
+      const stdout = await run(target, metricsCommand, { port, timeout, signal: AbortSignal.timeout(timeout) })
       const [npu, resources = ''] = String(stdout).split(memoryMarker)
       const [mem, disk] = resources.split(diskMarker)
       const parsed = parseNpuSmi(npu)
@@ -142,28 +143,30 @@ export function createMetricsSampler({ run, ttl = 30000, timeout = 25000, now = 
     }
   }
 
-  async function sample({ target, machineId = target, refresh = false }) {
+  async function sample({ target, machineId = target, port, refresh = false }) {
     target = validateTarget(target)
-    let inFlight = pending.get(target)
+    if (port !== undefined) validateSshPort(port)
+    const key = keyOf(target, port)
+    let inFlight = pending.get(key)
     if (!inFlight) {
-      const hit = cache.get(target)
+      const hit = cache.get(key)
       if (!refresh && hit && now() - hit.sampledAt < ttl) return { ...hit, machineId }
-      inFlight = collect(target)
-      pending.set(target, inFlight)
+      inFlight = collect(target, port)
+      pending.set(key, inFlight)
     }
     const value = await inFlight
-    if (pending.get(target) === inFlight) {
-      pending.delete(target)
-      if (!value.error) cache.set(target, value)
+    if (pending.get(key) === inFlight) {
+      pending.delete(key)
+      if (!value.error) cache.set(key, value)
     }
     return { ...value, machineId }
   }
 
   return {
     sample,
-    rememberProbe(target, parsed) {
+    rememberProbe(target, parsed, port) {
       if (!parsed.devices.length) return
-      cache.set(target, reading(target, parsed, now()))
+      cache.set(keyOf(target, port), reading(target, parsed, now()))
     },
     clear() { cache.clear(); pending.clear() },
   }

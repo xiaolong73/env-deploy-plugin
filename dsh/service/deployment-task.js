@@ -89,11 +89,14 @@ export function createDeploymentTaskService({ request, lookup, now = () => new D
       if (record.status === 'cancelled') return
       const task = await approvedTask(owner, record.taskId, record.planVersion, signal)
       const targets = record.targets ?? [record]
+      const nodePorts = new Map(task.plan.nodes.map((node) => [node.target, node.port]))
       const history = task.runtime.delivered?.planVersion === task.planVersion ? task.runtime.delivered.files : []
       const distributed = new Set(history)
       const expected = new Map(task.plan.distribution.flatMap((row) => row.files.map((file) => [fileKey(row, file), file.sha256])))
       for (const row of targets) {
         if (row.status !== 'uploaded' && row.status !== 'verified') continue
+        // 端口与已确认方案节点不一致的记录不计入分发进度。
+        if (row.port !== undefined && row.port !== nodePorts.get(row.target)) continue
         for (const file of row.files) {
           const key = fileKey(row, file)
           if (expected.get(key) === file.sha256 && expected.has(key)) distributed.add(key)

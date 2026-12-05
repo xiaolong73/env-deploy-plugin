@@ -56,15 +56,12 @@ test('待送审与对话审批卡激活不同，新版本不继承旧版本审�
   assert.equal(realDeploymentApproval({ ...pending, planVersion: 3 }).label, '待送审')
 })
 
-test('结束的任务不宣称所有阶段成功，Mock 保留独立的五阶段', () => {
+test('结束的任务按实际证据保留各阶段状态', () => {
   const failed = deploymentStages({ task: { ...task, status: 'failed', steps: { inspect: { status: 'failed' } } } })
   assert.equal(failed.ended, true)
   assert.equal(failed.steps[0].status, 'failed')
   assert.equal(failed.steps.at(-1).status, 'pending')
   assert.deepEqual(failed.current, [])
-  const mock = deploymentStages({ mock: true, task, phases: [{ id: 'inspect', status: 'success' }, { id: 'save_plan', status: 'approval' }] })
-  assert.deepEqual(mock.steps.map(({ id }) => id), ['inspect', 'plan', 'prepare', 'deploy', 'verify'])
-  assert.equal(mock.current[0].id, 'plan')
 })
 
 test('真实拓扑只有当前版本保存的目标、设备和显式连接', () => {

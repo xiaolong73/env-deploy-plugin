@@ -70,7 +70,7 @@ export function createScriptRuns({ launch, now = () => new Date().toISOString() 
     }
   }
 
-  function start(owner, target, path, kind) {
+  function start(owner, target, path, kind, { port } = {}) {
     if (disposed) throw new Error('脚本跟踪服务已停止。')
     prune()
     if (children.size >= 16) throw new Error('同时运行的脚本已达上限，请稍后再试。')
@@ -81,7 +81,7 @@ export function createScriptRuns({ launch, now = () => new Date().toISOString() 
       sessions.set(owner, session)
       views.set(session.viewId, session)
     }
-    if (session.runs.some((run) => active(run) && run.target === target && run.path === path)) {
+    if (session.runs.some((run) => active(run) && run.target === target && run.path === path && run.port === port)) {
       throw new Error('当前会话已在该机器跟踪同一脚本，请勿重复启动。')
     }
     if (session.runs.length >= MAX_RUNS) {
@@ -90,7 +90,7 @@ export function createScriptRuns({ launch, now = () => new Date().toISOString() 
       session.runs.splice(index, 1)
     }
     session.touched = Date.now()
-    const run = { id: randomUUID(), target, path, kind, status: 'connecting', startedAt: now(), logs: [] }
+    const run = { id: randomUUID(), target, path, kind, ...(port !== undefined && { port }), status: 'connecting', startedAt: now(), logs: [] }
     session.runs.unshift(run)
     function log(message, stream, level, lineEnding) {
       message = redact(message.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, ''))
@@ -129,7 +129,7 @@ export function createScriptRuns({ launch, now = () => new Date().toISOString() 
       }
     }
     try {
-      child = launch(target, ['bash', '-c', quote(command), 'dsh-script', quote(dir), quote(path), quote(marker)])
+      child = launch(target, ['bash', '-c', quote(command), 'dsh-script', quote(dir), quote(path), quote(marker)], { port })
       children.set(run.id, child)
       flush = ['stdout', 'stderr'].map((stream) => {
         let hideKey = false

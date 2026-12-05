@@ -236,6 +236,28 @@ test('绑定任务允许已批准清单的子集，使用同一会话、版本�
   assert.deepEqual(await tool.execute(statusOf(result.deliveryId), session), result)
 })
 
+test('绑定任务时端口取自已确认方案的节点，计划外的端口不会进入审批', async () => {
+  const task = approvedTask()
+  task.plan.nodes = [{ target: 'ops@alpha', role: 'prefill', port: 2222 }, { target: 'ops@beta', role: 'decode' }]
+  const { tool, events } = batchHarness({ tasks: { assertApproved: () => task, recordDelivery: () => task } })
+  const result = await tool.execute({ ...batchInput(), ...taskLink }, session)
+  assert.deepEqual(events.filter(({ kind }) => kind === 'upload').map(({ target, port }) => [target, port]), [
+    ['ops@alpha', 2222], ['ops@beta', undefined],
+  ])
+  assert.equal(result.targets[0].port, 2222)
+  assert.equal(result.targets[1].port, undefined)
+  assert.match(events.find(({ kind }) => kind === 'approval').reason, /ops@alpha \(SSH 端口 2222\)/)
+
+  const conflicting = batchInput()
+  conflicting.targets[0].port = 22
+  const { tool: rejected, events: rejectedEvents } = batchHarness({ tasks: { assertApproved: () => task } })
+  await assert.rejects(rejected.execute({ ...conflicting, ...taskLink }, session), /使用 SSH 端口 2222，与指定的 22 不一致/)
+  const undeclared = batchInput()
+  undeclared.targets[1].port = 2222
+  await assert.rejects(rejected.execute({ ...undeclared, ...taskLink }, session), /未登记 SSH 端口/)
+  assert.deepEqual(rejectedEvents, [])
+})
+
 test('任务关联缺失参数、版本不符或清单内容不一致时不请求审批', async () => {
   const summary = approvedTask()
   const { tool, events } = batchHarness({ tasks: { assertApproved: () => summary } })

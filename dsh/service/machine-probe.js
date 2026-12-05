@@ -17,26 +17,28 @@ export function sshTargetFor({ target, username }) {
   return validateTarget(`${username}@${raw}`)
 }
 
-export async function probeMachine({ target, username, role }, { run, resolveTarget, rememberProbe, timeout = 25000 }) {
+export async function probeMachine({ target, username, role, port: requestedPort }, { run, resolveTarget, rememberProbe, timeout = 25000 }) {
   const requested = sshTargetFor({ target, username })
-  const { transport, port, user } = await resolveTarget(requested)
+  const { transport, port, user } = await resolveTarget(requested, { port: requestedPort })
   const ssh = sshTargetFor({ target, username: user ?? username })
   const login = ssh.includes('@') ? ssh.split('@')[0] : user ?? username
+  const options = { timeout, port: port ?? undefined }
   const [host, addresses, npu, docker, route] = await Promise.allSettled([
-    run(ssh, ['hostname'], { timeout }),
-    run(ssh, ['hostname', '-I'], { timeout }),
-    run(ssh, ['npu-smi', 'info'], { timeout }).then((stdout) => {
+    run(ssh, ['hostname'], options),
+    run(ssh, ['hostname', '-I'], options),
+    run(ssh, ['npu-smi', 'info'], options).then((stdout) => {
       const parsed = parseNpuSmi(stdout)
-      rememberProbe?.(ssh, parsed)
+      rememberProbe?.(ssh, parsed, options.port)
+      if (requestedPort === undefined && options.port !== undefined) rememberProbe?.(ssh, parsed)
       return parsed
     }),
-    run(ssh, ['docker', 'version', '--format', '{{.Server.Version}}'], { timeout }),
+    run(ssh, ['docker', 'version', '--format', '{{.Server.Version}}'], options),
     // 出口网卡：业务 IP 所在的默认路由接口。
-    run(ssh, ['ip', '-o', '-4', 'route', 'get', '1.1.1.1'], { timeout }),
+    run(ssh, ['ip', '-o', '-4', 'route', 'get', '1.1.1.1'], options),
   ])
 
   if (host.status === 'rejected' && npu.status === 'rejected') {
-    return { target, username: login, ssh, role, reachable: false, transport, error: host.reason?.message ?? 'SSH 探测失败' }
+    return { target, username: login, ssh, role, reachable: false, transport, port: options.port, error: host.reason?.message ?? 'SSH 探测失败' }
   }
 
   const record = {

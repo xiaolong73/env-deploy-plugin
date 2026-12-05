@@ -16,8 +16,11 @@ import { registerDeploymentPreviewTool } from './tools/deployment-preview.js'
 import { registerMachineProbeTool } from './tools/machine-probe-tool.js'
 import { createMetricsSampler } from './service/metrics-sampler.js'
 import { metricsResource } from './infrastructure/http/metrics-resource.js'
-import { sshConnectionsResource } from './infrastructure/http/ssh-connections-resource.js'
+import { sshConnectionsResource, sshLoginHandler } from './infrastructure/http/ssh-connections-resource.js'
+import { ownerResource } from './infrastructure/http/workbench-access.js'
 import { createSshService } from './infrastructure/ssh/ssh-service.js'
+import { createSshLoginRequests } from './service/ssh-login.js'
+import { registerSshLoginTool } from './tools/ssh-login-tool.js'
 import { registerScriptPreviewTool } from './tools/script-preview.js'
 import { liveLogResponse, registerLogWatchTool, registerRealLogQuery } from './tools/live-log-tools.js'
 
@@ -35,7 +38,7 @@ const headers = {
 }
 
 export const name = 'model-deployment'
-export const inject = ['webServer', 'skills', 'tools']
+export const inject = ['webServer', 'connection', 'skills', 'tools']
 
 export async function apply(ctx) {
   const { lookupDeployment, officialResponse } = await loadAscendDocs()
@@ -83,6 +86,10 @@ export async function apply(ctx) {
   ctx.effect(() => () => ssh.dispose())
   const { dispose: _dispose, listConnections, registerConnection, ...sshOperations } = ssh
   ctx.provide('modelDeploymentSsh', Object.freeze(sshOperations))
+  const sshLogins = createSshLoginRequests({ registerConnection })
+  ctx.effect(() => () => sshLogins.clear())
+  ctx.effect(() => registerSshLoginTool(ctx, sshLogins))
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/ssh-login`, handler: sshLoginHandler(sshLogins) }))
   const metrics = createMetricsSampler({ run: ssh.run })
   ctx.effect(() => () => metrics.clear())
   registerAscendTool(ctx, lookupDeployment)
@@ -109,11 +116,12 @@ export async function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/official`, auth: 'required', resource: officialResponse }))
   // 监控页按需采样：只读执行，短 TTL 缓存，需要登录会话。
   ctx.effect(() => ctx.webServer.register({
-    kind: 'exact', path: `${route}/metrics`, auth: 'required', resource: metricsResource(metrics),
+    kind: 'exact', path: `${route}/metrics`, auth: 'required',
+    resource: ownerResource(ctx.connection, metricsResource(metrics)),
   }))
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: `${route}/ssh-connections`, auth: 'required',
-    resource: sshConnectionsResource({ listConnections, registerConnection }),
+    resource: ownerResource(ctx.connection, sshConnectionsResource(listConnections)),
   }))
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',

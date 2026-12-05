@@ -6,31 +6,31 @@ export function createConnectionPool({ createClient, idleTtl = IDLE_TTL_MS, now 
   const entries = new Map()
   let disposed = false
 
-  function remove(key, entry, error, destroy = true) {
-    if (entries.get(key) !== entry) return
-    entries.delete(key)
+  function remove(entry, error, destroy = true) {
+    if (entries.get(entry.key) !== entry) return
+    entries.delete(entry.key)
     clearTimeout(entry.timer)
     entry.reject(error)
     if (destroy) entry.client?.destroy()
   }
 
-  async function start(key, entry, config) {
+  async function start(entry, config) {
     try {
       const client = await createClient()
-      if (entries.get(key) !== entry) {
+      if (entries.get(entry.key) !== entry) {
         client.destroy()
         return
       }
       entry.client = client
       client.on('error', (error) => {
         const message = config.failure(error)
-        remove(key, entry, message)
+        remove(entry, message)
       })
-      client.once('close', () => remove(key, entry, config.failure(), false))
+      client.once('close', () => remove(entry, config.failure(), false))
       client.once('ready', () => {
-        if (entries.get(key) !== entry) return
+        if (entries.get(entry.key) !== entry) return
         if (!config.verified()) {
-          remove(key, entry, config.failure())
+          remove(entry, config.failure())
           return
         }
         clearTimeout(entry.timer)
@@ -39,7 +39,7 @@ export function createConnectionPool({ createClient, idleTtl = IDLE_TTL_MS, now 
       })
       client.connect(config.options)
     } catch {
-      remove(key, entry, config.failure())
+      remove(entry, config.failure())
     }
   }
 
@@ -49,11 +49,11 @@ export function createConnectionPool({ createClient, idleTtl = IDLE_TTL_MS, now 
     if (!entry) {
       if (entries.size >= MAX_CONNECTIONS) throw new Error('SSH 连接数已达上限。')
       const config = makeConfig()
-      entry = { ready: false, active: 0, lastUsed: now() }
+      entry = { key, ready: false, active: 0, lastUsed: now() }
       entry.promise = new Promise((resolve, reject) => Object.assign(entry, { resolve, reject }))
       entries.set(key, entry)
-      entry.timer = setTimeout(() => remove(key, entry, config.failure({ code: 'ETIMEDOUT' })), config.options.readyTimeout)
-      void start(key, entry, config)
+      entry.timer = setTimeout(() => remove(entry, config.failure({ code: 'ETIMEDOUT' })), config.options.readyTimeout)
+      void start(entry, config)
     }
     entry.active++
     let released = false
@@ -69,9 +69,9 @@ export function createConnectionPool({ createClient, idleTtl = IDLE_TTL_MS, now 
   }
 
   const sweeper = setInterval(() => {
-    for (const [key, entry] of entries) {
+    for (const entry of entries.values()) {
       if (entry.ready && !entry.active && now() - entry.lastUsed >= idleTtl) {
-        remove(key, entry, new Error('SSH 空闲连接已释放。'))
+        remove(entry, new Error('SSH 空闲连接已释放。'))
       }
     }
   }, Math.min(idleTtl, 60_000))
@@ -79,12 +79,27 @@ export function createConnectionPool({ createClient, idleTtl = IDLE_TTL_MS, now 
 
   return {
     acquire,
+    reuse(from, to) {
+      const entry = entries.get(from)
+      if (!entry?.ready) return
+      if (entries.has(to)) {
+        remove(entry, new Error('SSH 已有可复用的连接。'))
+        return
+      }
+      entries.delete(from)
+      entry.key = to
+      entries.set(to, entry)
+    },
+    close(key, error) {
+      const entry = entries.get(key)
+      if (entry) remove(entry, error)
+    },
     stats: () => ({ connections: entries.size }),
     dispose() {
       if (disposed) return
       disposed = true
       clearInterval(sweeper)
-      for (const [key, entry] of entries) remove(key, entry, new Error('SSH 连接池已停止。'))
+      for (const entry of entries.values()) remove(entry, new Error('SSH 连接池已停止。'))
     },
   }
 }

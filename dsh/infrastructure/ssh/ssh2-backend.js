@@ -46,6 +46,27 @@ function defaultPrivateKey() {
   return null
 }
 
+function agentAuthWithDefaultKey(username, getDefaultPrivateKey) {
+  let triedAgent = false
+  let triedKey = false
+  return (methods) => {
+    if (methods === null) return 'none'
+    if (!methods.includes('publickey')) return false
+    if (!triedAgent) {
+      triedAgent = true
+      return 'agent'
+    }
+    if (triedKey) return false
+    triedKey = true
+    try {
+      const key = getDefaultPrivateKey()
+      return key ? { type: 'publickey', username, key } : false
+    } catch {
+      return false
+    }
+  }
+}
+
 /**
  * 创建后端实例。连接按登录身份、地址、端口和主机校验策略复用，
  * 命令、日志和文件传输复用同一条连接的独立通道。
@@ -53,10 +74,10 @@ function defaultPrivateKey() {
 export function createSsh2Backend({
   password, idleTtl,
   getTargetPassword = (target) => readSshPassword(targetPasswordFile(target)),
+  getDefaultPrivateKey = defaultPrivateKey,
   createClient = async () => new (await loadSsh2()).Client(),
 } = {}) {
   const pool = createConnectionPool({ createClient, idleTtl })
-  const probes = new Set()
 
   function connectionConfig(target, enrollment) {
     const { hostname: host, user, port, pins } = target
@@ -81,10 +102,12 @@ export function createSsh2Backend({
     else if (target.readPassword) loginPassword = target.readPassword()
     else loginPassword = getTargetPassword(target) || (pins && (password === undefined ? readSshPassword(passwordFile())?.trim() : password))
     if (loginPassword) options.password = loginPassword
-    else if (target.readPassword) throw new Error('找不到该机器保存的 SSH 密码，请重新测试并保存连接。')
-    else if (process.env.SSH_AUTH_SOCK) options.agent = process.env.SSH_AUTH_SOCK
-    else {
-      const key = defaultPrivateKey()
+    else if (target.readPassword) throw new Error('找不到该机器保存的 SSH 密码，请检查本机 SSH 凭据配置。')
+    else if (process.env.SSH_AUTH_SOCK) {
+      options.agent = process.env.SSH_AUTH_SOCK
+      if (pins) options.authHandler = agentAuthWithDefaultKey(user, getDefaultPrivateKey)
+    } else {
+      const key = getDefaultPrivateKey()
       if (!key) throw new Error('没有可用凭据：请配置 SSH agent、私钥或本机 SSH 口令。')
       options.privateKey = key
     }
@@ -102,46 +125,43 @@ export function createSsh2Backend({
     }
   }
 
-  function acquire(target) {
-    const { hostname, user, port, pins, connectionId } = target
-    const key = JSON.stringify([user, hostname, port, pins?.map((pin) => pin.toString('hex')).sort(), connectionId])
-    return pool.acquire(key, () => connectionConfig(target))
+  function keyOf({ hostname, user, port, pins, connectionId }) {
+    return JSON.stringify([user, hostname, port, pins?.map((pin) => pin.toString('hex')).sort(), connectionId])
   }
 
-  async function testLogin(target, password, { signal } = {}) {
+  function acquire(target) {
+    return pool.acquire(keyOf(target), () => connectionConfig(target))
+  }
+
+  async function connectPassword(target, password, { signal, commit }) {
     signal?.throwIfAborted()
-    // Always authenticate the submitted password on a fresh connection.
-    const probePool = createConnectionPool({ createClient })
-    probes.add(probePool)
+    const pending = Symbol()
+    const config = connectionConfig(target, { password })
+    const lease = pool.acquire(pending, () => config)
     try {
-      const config = connectionConfig(target, { password })
-      const lease = probePool.acquire('test-login', () => config)
-      try {
-        await waitFor(lease.client, signal)
-        signal?.throwIfAborted()
-        return config.observed()
-      } finally {
-        lease.release()
-      }
+      await waitFor(lease.client, signal)
+      signal?.throwIfAborted()
+      const { record, connection } = commit(config.observed())
+      pool.reuse(pending, keyOf(connection))
+      return record
+    } catch (error) {
+      pool.close(pending, error)
+      throw error
     } finally {
-      probes.delete(probePool)
-      probePool.dispose()
+      lease.release()
     }
   }
 
   return {
     kind: 'ssh2',
-    testLogin,
+    connectPassword,
     async run(target, command, options) {
       options?.signal?.throwIfAborted()
       return execCommand(acquire(target), command, options)
     },
     stream(target, command) { return execStream(acquire(target), command) },
     upload(target, request, options) { return uploadFiles(() => acquire(target), request, options) },
-    dispose() {
-      pool.dispose()
-      for (const probe of probes) probe.dispose()
-    },
+    dispose: pool.dispose,
     stats: pool.stats,
   }
 }

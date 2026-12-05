@@ -2,13 +2,15 @@
 
 机器探测、监控、脚本上传、脚本执行和服务日志跟读统一调用 `SshService`，由 `ssh2` 建立连接。DSH Host 通过 Cordis 提供 `modelDeploymentSsh`。独立任务服务从同一工厂创建自己的实例。两个进程各自管理连接池并在退出时释放连接；工具层负责审批，日志层负责重连、断点、归档和脱敏。
 
-## 从工作台接入机器
+## 从对话同步机器
 
-在 DSH 的「模型部署 → 机器」中填写 IP 或主机名、端口、账号和密码，点击「测试并保存」。连接成功后立即可用。Agent 通过 `list_ascend_ssh_connections` 按地址和端口找到机器标识，探测、监控、上传和执行都复用已保存的地址、端口和账号。
+在 DSH 对话中提供目标机器的 IP、主机名或 SSH 别名。Agent 提取已有信息并调用 `record_ascend_machines`，将当前会话的目标同步到「模型部署 → 机器」。探测和监控沿用对话指定的 SSH 端口，并使用该地址和端口对应的本机信任记录与凭据。
 
-Host 接收密码并把它单独保存在运行 DSH 的系统用户配置目录。连接列表和工具结果只包含机器信息。表单通过本机 DSH 或 HTTPS 提交。多个会话使用同一个 DSH Host 配置时共用这份连接列表。独立任务服务要跟读这些机器的日志时，需要读取同一个配置目录。
+在对话中说明使用 SSH 密码登录。若已给过密码，且能与目标地址、端口和账号对应，本机 DSH Host 直接用它连接。缺少可匹配的密码时，对话会打开「SSH 密码登录」卡片。登录后，探测、监控和脚本交付复用连接。工具结果只返回连接状态，后续重连使用本机保存的凭据。首次连接未知主机时，登录成功后保存所见的主机密钥。
 
-已有主机指纹时按记录校验。第一次遇到未知主机时，工作台采用首次使用信任（TOFU）。试连成功后记住所见指纹，后续校验不匹配会拒绝连接。TOFU 无法独立确认第一次连接时的服务器身份。生产环境可先从可信渠道核对并配置指纹。
+读取本机已接入的机器列表或采集监控数据时，工作台沿用 DSH 的登录凭据。每个对话最多同时保留 4 个待处理的密码登录请求。
+
+独立任务服务要跟读这些机器的日志时，需要读取同一个本机 SSH 配置目录。
 
 ## 使用本机配置文件
 
@@ -36,8 +38,8 @@ node scripts/setup-ssh-access.mjs --host 192.0.2.10 --user ops --password-file /
 ```
 
 - 键可以是常用别名、实际主机名或 IPv4。省略 `hostname` 时，用键作为直连地址。省略 `port` 时使用 22。可传 `node-01` 或 `admin@node-01`，后者显式选择登录账号。
-- `fingerprints` 优先用于验证主机身份。省略时，按实际 `hostname` 和 `port` 在 `known_hosts` 中查找可信公钥。只有目标配置了 `"allowUnverified": true` 且没有适用的可信记录时，才可以跳过校验。指纹不匹配或 `known_hosts` 只有已撤销记录时，连接会被拒绝。
-- 配置工具按实际地址、端口和账号分别保存密码。SSH2 也支持 SSH agent 和默认私钥（`id_ed25519` 或 `id_rsa`），已加密的私钥通过 SSH agent 解锁。旧的共用口令文件 `~/.dsh-deploy/ssh-password` 仅用于有可信记录的目标。
+- `fingerprints` 优先用于验证主机身份。省略时，按实际 `hostname` 和 `port` 在 `known_hosts` 中查找可信公钥。`known_hosts` 的撤销标记同样适用于显式配置的指纹。只有目标配置了 `"allowUnverified": true` 且没有适用的可信记录时，才可以跳过校验。指纹不匹配或没有剩余可用指纹时，连接会被拒绝。别名使用与登记不同的端口时，按实际端口查找独立的主机信任记录。
+- 配置工具按实际地址、端口和账号分别保存密码。对有可信指纹的目标，SSH agent 无法完成公钥认证时可继续尝试默认私钥（`id_ed25519` 或 `id_rsa`）。已加密的私钥可通过 SSH agent 解锁。旧的共用口令文件 `~/.dsh-deploy/ssh-password` 仅用于有可信记录的目标。
 
 从 OpenSSH 迁移时，将 `HostName`、`User` 和 `Port` 写进别名对应的目标条目。插件使用可直连的管理地址或环境提供的网络通路。原来的 `DSH_DEPLOY_SSH_BACKEND` 开关可以移除。
 
@@ -51,8 +53,8 @@ node scripts/setup-ssh-access.mjs --alias node-01 --host 192.0.2.10 --user ops -
 
 ## 接口与连接生命周期
 
-- `run` 执行短命令并返回 stdout；`stream` 分别提供 stdout、stderr 和退出事件；`upload` 用 SFTP 写入校验过的绝对目录；`resolveTarget` 读取目标元数据，无需建立连接。
-- Cordis 调用方可通过 `ctx.inject(['modelDeploymentSsh'], …)` 获取接口，例如注入后调用 `modelDeploymentSsh.run(target, ['hostname'], { timeout: 5000, signal })`。
+- `run` 执行短命令并返回 stdout；`stream` 分别提供 stdout、stderr 和退出事件；`upload` 用 SFTP 写入校验过的绝对目录；`resolveTarget` 读取目标元数据，无需建立连接。四个方法都可通过 `{ port }` 指定本次连接使用的端口，省略时沿用目标配置。
+- Cordis 调用方可通过 `ctx.inject(['modelDeploymentSsh'], …)` 获取接口，例如注入后调用 `modelDeploymentSsh.run(target, ['hostname'], { timeout: 5000, signal })`。工作台接入的目标已绑定端口，显式指定其他端口会被拒绝。
 - SSH2 按登录账号、实际地址、端口和主机校验策略复用连接并合并并发握手。进行中的命令、日志流或 SFTP 传输会持有连接，空闲后由池回收。
 - 命令取消会停止本地等待并关闭通道。SSH 中断后的远端脚本状态须重新核实，服务不会自动重跑脚本。
 - 脚本交付仍经独立审批，约束写入目录并拒绝覆盖同名文件。需要回读 SHA-256 时显式请求。

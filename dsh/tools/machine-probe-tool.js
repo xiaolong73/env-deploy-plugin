@@ -15,6 +15,7 @@ export function registerMachineProbeTool(ctx, { run, resolveTarget, rememberProb
             properties: {
               target: { ...field, description: '用 list_ascend_ssh_connections 找到的机器 target，或现有 SSH 别名、主机名、IP。' },
               username: { ...field, maxLength: 64, description: '登录账号。使用已配置登录账号的目标时可省略。' },
+              port: { type: 'integer', minimum: 1, maximum: 65535, description: '用户明确指定的 SSH 端口。省略时沿用目标的 SSH 配置。' },
               role: { type: 'string', enum: ['prefill', 'decode', 'colocated', 'support'] },
             },
           },
@@ -36,7 +37,7 @@ export function registerMachineProbeTool(ctx, { run, resolveTarget, rememberProb
             backend ??= transport ?? null
             return record
           } catch (error) {
-            return { target: machine.target, username: machine.username, role: machine.role, reachable: false, error: error.message }
+            return { target: machine.target, username: machine.username, port: machine.port, role: machine.role, reachable: false, error: error.message }
           }
         })))
       }

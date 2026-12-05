@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, Check, ChevronRight, Clipboard, FileCode2, ScrollText } from 'lucide-react'
-import { scriptLocationLabel, type DeploymentPlan, type Destination, type Script, type ScriptExecution } from './model'
-import { Badge, copyText } from './ui'
+import { ArrowRight, Check, ChevronRight, Clipboard, FileCode2 } from 'lucide-react'
+import { scriptLocationLabel, type DeploymentPlan, type Destination, type Script } from './model'
+import { copyText } from './ui'
 import { orderedRuns, RunList, RunLoadStatus } from './DeploymentRuns'
 import type { DeploymentRuns } from './use-deployment-runs'
 
@@ -18,14 +18,12 @@ function HighlightedLine({ line }: { line: string }) {
   })}</>
 }
 
-export function Scripts({ plan, localScripts, executions, initialScriptId, navigate, runMonitor, mock, olderScripts }: {
+export function Scripts({ plan, localScripts, initialScriptId, navigate, runMonitor, olderScripts }: {
   plan: DeploymentPlan
   localScripts: Script[]
-  executions: Record<string, ScriptExecution>
   initialScriptId?: string
   navigate: (destination: Destination) => void
   runMonitor: DeploymentRuns
-  mock: boolean
   olderScripts?: boolean
 }) {
   const [scriptId, setScriptId] = useState(initialScriptId)
@@ -35,7 +33,6 @@ export function Scripts({ plan, localScripts, executions, initialScriptId, navig
   const [historyError, setHistoryError] = useState('')
   const scripts = [...localScripts, ...plan.scripts]
   const script = scripts.find((item) => item.id === scriptId) ?? scripts[0]
-  const execution = script ? executions[script.id] : undefined
   const runs = orderedRuns(runMonitor.runs)
   const version = script?.versions.find((item) => item.id === versionId) ?? script?.versions[0]
 
@@ -52,20 +49,19 @@ export function Scripts({ plan, localScripts, executions, initialScriptId, navig
 
   return <div className="tab-content">
     <header className="tab-page-heading"><h2>部署脚本</h2></header>
-    {(!mock || runMonitor.state !== 'untracked') && <section className="surface" aria-labelledby="script-runs-title">
+    <section className="surface" aria-labelledby="script-runs-title">
       <header className="card-header"><h3 id="script-runs-title">脚本执行记录</h3></header>
       <div className="progress-content">
         <RunLoadStatus view={runMonitor} />
         {runs.length ? <RunList runs={runs} sampledAt={runMonitor.sampledAt} navigate={navigate} />
           : runMonitor.sampledAt !== undefined && <p className="run-notice">暂无真实脚本执行记录。</p>}
       </div>
-    </section>}
+    </section>
     <section className="surface script-workspace">
       <aside className="script-list" aria-label="脚本列表">
         <div className="list-heading"><FileCode2 size={17} /><strong>脚本文件</strong><span>{scripts.length}</span></div>
         {!scripts.length && <p className="slot-empty">暂无部署脚本</p>}
         {scripts.map((item) => {
-          const status = executions[item.id]
           const component = plan.components.find((component) => component.id === item.componentId)
           return <button className={`script-item ${item.id === script?.id ? 'selected' : ''}`} key={item.id} aria-pressed={item.id === script?.id} onClick={() => {
             setScriptId(item.id)
@@ -76,7 +72,6 @@ export function Scripts({ plan, localScripts, executions, initialScriptId, navig
             {item.localPath ? <small>{item.localPath}</small> : <>
               <small>{component ? `${component.name} · ` : ''}{item.machineIds.join('、')}</small>
               <small>{scriptLocationLabel(item)}</small>
-              {mock && <span className="script-item-badges"><Badge status={status?.distributed ? 'success' : 'pending'}>{status?.distributed ? '已分发' : '待分发'}</Badge><Badge status={status?.status ?? 'pending'} /></span>}
             </>}
           </button>
         })}
@@ -113,10 +108,8 @@ export function Scripts({ plan, localScripts, executions, initialScriptId, navig
           ))}</code></pre> : <p className="slot-empty">暂无脚本内容</p>}
         </div>
         <footer className="code-footer">
-          {mock ? <span><Badge status={execution?.status ?? 'pending'} /><span className="muted">最近退出码 <code>{execution?.exitCode ?? '—'}</code></span></span>
-            : <span className="muted">脚本预览不代表已执行</span>}
+          <span className="muted">脚本预览</span>
           <span>
-            {mock && <button className="text-button" disabled={!script || Boolean(script.localPath)} onClick={() => navigate({ tab: 'logs', filter: { scriptId: script?.id } })}><ScrollText size={15} />演练执行日志<ArrowRight size={13} /></button>}
             <button className="text-button" disabled={!script?.componentId} onClick={() => navigate({ tab: 'logs', filter: { componentId: script?.componentId, source: '模型服务' } })}>服务日志<ArrowRight size={13} /></button>
           </span>
         </footer>
