@@ -58,23 +58,12 @@ function defaultPrivateKey() {
  * 命令、日志和文件传输复用同一条连接的独立通道。
  */
 export function createSsh2Backend({
-  password = readPassword(), idleTtl, trustedHosts = new Map(),
+  password = readPassword(), idleTtl,
   createClient = async () => new (await loadSsh2()).Client(),
 } = {}) {
   const pool = createConnectionPool({ createClient, idleTtl })
 
-  function targetConfig(target) {
-    const chunks = target.split('@')
-    const name = chunks.pop().toLowerCase()
-    const trusted = trustedHosts.get(name)
-    if (!trusted) throw new Error(`未配置 SSH 目标 ${name} 的可信指纹。`)
-    const user = chunks[0] ?? trusted.username ?? (process.env.USERNAME || process.env.USER)
-    if (!user) throw new Error(`请为 SSH 目标 ${name} 配置登录用户名。`)
-    return { ...trusted, user }
-  }
-
-  function acquire(target) {
-    const { hostname: host, user, port, pins } = targetConfig(target)
+  function acquire({ hostname: host, user, port, pins }) {
     // An existing connection can only satisfy an alias with the same trust policy.
     const key = JSON.stringify([user, host, port, pins.map((pin) => pin.toString('hex')).sort()])
     return pool.acquire(key, () => {
@@ -121,9 +110,5 @@ export function createSsh2Backend({
     upload(target, request, options) { return uploadFiles(() => acquire(target), request, options) },
     dispose: pool.dispose,
     stats: pool.stats,
-    effective(target) {
-      const { hostname, user, port } = targetConfig(target)
-      return { hostname, user, port }
-    },
   }
 }

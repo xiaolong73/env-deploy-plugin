@@ -4,6 +4,8 @@
 
 ## 配置目标
 
+直接使用 `user@host` 连接已信任的主机时，`SshService` 会复用 DSH 进程用户的 `~/.ssh/known_hosts`（Windows 为 `%USERPROFILE%\.ssh\known_hosts`），默认端口为 22。支持普通和散列主机名、按端口记录的公钥以及撤销标记。首次连接且没有可信记录时，通过服务器控制台或管理员核对主机指纹，再配置目标或把核实过的公钥写入 `known_hosts`。修改后重启读取配置的进程。
+
 将目标配置写入运行进程用户的 `~/.dsh-deploy/ssh-trust.json`（Windows 为 `%USERPROFILE%\.dsh-deploy\ssh-trust.json`）。`DSH_DEPLOY_SSH_CONFIG_DIR` 可指定本机配置目录。也可在进程启动环境中设置 `DSH_DEPLOY_SSH_TRUST`，值为相同结构的 JSON。环境中的同名目标覆盖本机文件条目。修改后重启读取配置的进程。
 
 ```json
@@ -18,10 +20,10 @@
 ```
 
 - 键可以是常用别名、实际主机名或 IPv4。省略 `hostname` 时，用键作为直连地址。省略 `port` 时使用 22。可传 `node-01` 或 `admin@node-01`，后者显式选择登录账号。
-- `fingerprints` 必填。由服务器控制台或管理员提供可信指纹；仅获得网络上返回的公钥不足以验证身份。缺少配置或指纹不匹配时，连接会被拒绝。
+- `fingerprints` 优先用于验证主机身份。省略时，按实际 `hostname` 和 `port` 在 `known_hosts` 中查找可信公钥。缺少可信记录或指纹不匹配时，连接会被拒绝。
 - SSH2 支持本机 `~/.dsh-deploy/ssh-password` 口令文件、SSH agent 和默认私钥（`id_ed25519` 或 `id_rsa`）。需要解锁的私钥通过 SSH agent 提供。口令文件对进程配置的目标共用；多台机器使用不同认证配置时，可通过 SSH agent 提供密钥。
 
-从 OpenSSH 迁移时，将 `HostName`、`User` 和 `Port` 写进别名对应的目标条目。以往依赖的 `~/.ssh/config`、`known_hosts`、`ProxyJump` 和 `ProxyCommand` 不由插件读取。当前需要可直连的管理地址或由环境提供已配置的网络通路。原来的 `DSH_DEPLOY_SSH_BACKEND` 开关可以移除。
+从 OpenSSH 迁移时，将 `HostName`、`User` 和 `Port` 写进别名对应的目标条目。插件使用可直连的管理地址或环境提供的网络通路。原来的 `DSH_DEPLOY_SSH_BACKEND` 开关可以移除。
 
 源码目录中的本机自检工具会使用 SSH2 核验指纹和登录。以下示例中的指纹需要替换：
 

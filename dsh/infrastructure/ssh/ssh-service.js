@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { validateTarget } from '../../domain/ssh-target.js'
-import { trustFile } from './ssh-credentials.js'
+import { knownHostsFile, trustFile } from './ssh-credentials.js'
+import { loadKnownHosts } from './known-hosts.js'
 import { createSsh2Backend, ssh2Available } from './ssh2-backend.js'
 
 /** @typedef {string | string[]} RemoteCommand */
@@ -30,8 +31,9 @@ export function parseTrustedHosts(raw, source = 'DSH_DEPLOY_SSH_TRUST') {
       const { hostname = alias, username, port = 22, fingerprints } = entry
       if (validateTarget(hostname).includes('@')
         || (username !== undefined && (typeof username !== 'string' || !/^[a-zA-Z0-9_][\w.-]*$/.test(username)))) throw new Error()
-      if (!Number.isInteger(port) || port < 1 || port > 65535 || !Array.isArray(fingerprints) || !fingerprints.length) throw new Error()
-      const pins = fingerprints.map((pin) => {
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error()
+      if (fingerprints !== undefined && (!Array.isArray(fingerprints) || !fingerprints.length)) throw new Error()
+      const pins = fingerprints?.map((pin) => {
         if (typeof pin !== 'string' || !fingerprintPattern.test(pin)) throw new Error()
         const digest = Buffer.from(pin.slice(7), 'base64')
         if (`SHA256:${digest.toString('base64').replace(/=$/, '')}` !== pin) throw new Error()
@@ -41,7 +43,7 @@ export function parseTrustedHosts(raw, source = 'DSH_DEPLOY_SSH_TRUST') {
     }
     return entries
   } catch {
-    throw new Error(`${source} 格式无效：每个目标需要可信 SHA256 指纹，可配置 hostname、username 和 port。`)
+    throw new Error(`${source} 格式无效。请检查 hostname、username、port 和可信 SHA256 指纹。`)
   }
 }
 
@@ -65,37 +67,46 @@ function loadTrustedHosts(trust, configPath) {
 export async function createSshService({
   trust = process.env.DSH_DEPLOY_SSH_TRUST,
   configPath = trustFile(),
+  knownHostsPath = knownHostsFile(),
   available = ssh2Available,
   createBackend = createSsh2Backend,
 } = {}) {
   const trusted = loadTrustedHosts(trust, configPath)
-  const ssh2 = trusted.size && await available() ? createBackend({ trustedHosts: trusted }) : null
+  const knownHostPins = loadKnownHosts(knownHostsPath)
+  const ssh2 = (trusted.size || knownHostPins) && await available() ? createBackend() : null
   let disposed = false
 
   function requireTarget(target) {
     if (disposed) throw new Error('SSH 服务已停止。')
-    const name = validateTarget(target).split('@').at(-1).toLowerCase()
-    if (!trusted.has(name)) throw new Error(`未配置 SSH 目标 ${name} 的可信指纹，请检查 ssh-trust.json 或 DSH_DEPLOY_SSH_TRUST。`)
+    const parts = validateTarget(target).split('@')
+    const name = parts.pop().toLowerCase()
+    const { hostname, username, port, pins = knownHostPins?.(hostname, port) } = trusted.get(name) ?? { hostname: name, port: 22 }
+    if (!pins?.length) {
+      throw new Error(`未找到 SSH 目标 ${hostname}:${port} 的可信指纹。请检查本机 known_hosts、ssh-trust.json 或 DSH_DEPLOY_SSH_TRUST。`)
+    }
     if (!ssh2) throw new Error('ssh2 不可用，请检查插件的 ssh2 依赖。')
+    const user = parts[0] ?? username ?? (process.env.USERNAME || process.env.USER)
+    if (!user) throw new Error(`请为 SSH 目标 ${name} 配置登录用户名。`)
+    return { hostname, user, port, pins }
   }
 
   return {
     async run(target, command, { timeout, signal } = {}) {
-      requireTarget(target)
-      return ssh2.run(target, command, { timeout, signal })
+      const config = requireTarget(target)
+      return ssh2.run(config, command, { timeout, signal })
     },
     stream(target, command) {
-      requireTarget(target)
-      return ssh2.stream(target, command)
+      const config = requireTarget(target)
+      return ssh2.stream(config, command)
     },
     async upload(target, request, { signal } = {}) {
-      requireTarget(target)
-      return ssh2.upload(target, request, { signal })
+      const config = requireTarget(target)
+      return ssh2.upload(config, request, { signal })
     },
     /** Resolve connection metadata without opening an SSH connection. */
     async resolveTarget(target) {
-      requireTarget(target)
-      return { ...ssh2.effective(target), transport: 'ssh2' }
+      const { hostname, user, port } = requireTarget(target)
+      return { hostname, user, port, transport: 'ssh2' }
     },
     dispose() {
       if (disposed) return

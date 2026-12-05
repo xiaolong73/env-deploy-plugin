@@ -91,7 +91,7 @@ async function main() {
   if (values['password-file'] && !password) throw new Error('口令文件为空。')
   const ssh = await createSshService({
     trust, configPath: null,
-    createBackend: (options) => createSsh2Backend({ ...options, ...(password ? { password } : {}) }),
+    createBackend: () => createSsh2Backend(password ? { password } : undefined),
   })
   try {
     await ssh.run(alias, ['hostname'], { signal: AbortSignal.timeout(25000) })

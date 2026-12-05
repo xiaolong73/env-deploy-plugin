@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import { createSshService } from '../dsh/infrastructure/ssh/ssh-service.js'
 import { createSsh2Backend } from '../dsh/infrastructure/ssh/ssh2-backend.js'
 
-const key = Buffer.from('test-only host key bytes')
+const key = Buffer.concat([Buffer.from('\0\0\0\x0bssh-ed25519\0\0\0\x20'), Buffer.alloc(32, 1)])
 const pin = `SHA256:${createHash('sha256').update(key).digest('base64url').replace(/-/g, '+').replace(/_/g, '/')}`
 const trust = JSON.stringify({ 'node.test': { port: 2222, fingerprints: [pin] } })
 
@@ -29,12 +29,12 @@ class Client extends EventEmitter {
   }
 }
 
-async function fixture(t, overrides = {}) {
+async function fixture(t, options = {}) {
   const clients = []
   const service = await createSshService({
-    trust, configPath: null, available: async () => true,
-    createBackend: (options) => createSsh2Backend({
-      ...options, password: 'test-only', ...overrides,
+    trust, configPath: null, knownHostsPath: null, available: async () => true, ...options,
+    createBackend: () => createSsh2Backend({
+      password: 'test-only',
       createClient: () => { const client = new Client(); clients.push(client); return client },
     }),
   })
@@ -50,9 +50,9 @@ test('SSH2 operations reject missing or malformed trust without starting a conne
   await assert.rejects(service.resolveTarget('unconfigured'), /可信指纹/)
   assert.equal(clients.length, 0)
   await assert.rejects(createSshService({ trust: '{', configPath: null }), /DSH_DEPLOY_SSH_TRUST/)
-  const empty = await createSshService({ trust: '{}', configPath: null })
+  const empty = await createSshService({ trust: '{}', configPath: null, knownHostsPath: null })
   await assert.rejects(empty.run('unconfigured', ['hostname']), /可信指纹/)
-  const missing = await createSshService({ trust, configPath: null, available: async () => false })
+  const missing = await createSshService({ trust, configPath: null, knownHostsPath: null, available: async () => false })
   await assert.rejects(missing.run('user@node.test', ['hostname']), /ssh2 不可用/)
 })
 
@@ -65,16 +65,9 @@ test('configured aliases keep host, username, port and per-target trust', async 
     'node-b': { hostname: 'old.test', username: 'old', fingerprints: [pin] },
   }))
   const otherPin = 'SHA256:' + createHash('sha256').update('different host key').digest('base64').replace(/=+$/, '')
-  const clients = []
-  const service = await createSshService({
+  const { service, clients } = await fixture(t, {
     configPath, trust: JSON.stringify({ 'node-b': { hostname: 'node.test', username: 'ops', port: 2222, fingerprints: [otherPin] } }),
-    available: async () => true,
-    createBackend: (options) => createSsh2Backend({
-      ...options, password: 'test-only',
-      createClient: () => { const client = new Client(); clients.push(client); return client },
-    }),
   })
-  t.after(() => service.dispose())
   assert.deepEqual(await service.resolveTarget('NODE-A'), { hostname: 'node.test', user: 'ops', port: 2222, transport: 'ssh2' })
   assert.equal((await service.resolveTarget('admin@node-b')).user, 'admin')
   const first = service.run('node-a', ['hostname'])
@@ -88,6 +81,56 @@ test('configured aliases keep host, username, port and per-target trust', async 
   assert.equal(clients.length, 2)
   clients[1].ready()
   await other
+})
+
+test('reuses known_hosts keys for direct targets and configured endpoints', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-known-hosts-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const knownHostsPath = join(directory, 'known_hosts')
+  const salt = Buffer.alloc(20, 2)
+  const digest = createHmac('sha1', salt).update('[hidden.test]:2222').digest('base64')
+  const publicKey = `ssh-ed25519 ${key.toString('base64')}`
+  const otherKey = Buffer.from(key)
+  otherKey[otherKey.length - 1] = 2
+  const otherPin = `SHA256:${createHash('sha256').update(otherKey).digest('base64').replace(/=$/, '')}`
+  await writeFile(knownHostsPath, [
+    `NODE.test,192.0.2.5 ${publicKey} comment`,
+    `|1|${salt.toString('base64')}|${digest} ${publicKey}`,
+    `*.private.test,!excluded.private.test ${publicKey}`,
+    `revoked.test ${publicKey}`,
+    `@revoked revoked.?est ${publicKey}`,
+    `@cert-authority cert.test ${publicKey}`,
+    `malformed.test ssh-rsa ${key.toString('base64')}`,
+  ].join('\r\n'))
+  const { service, clients } = await fixture(t, {
+    knownHostsPath,
+    trust: JSON.stringify({
+      alias: { hostname: 'hidden.test', username: 'ops', port: 2222 },
+      pinned: { hostname: 'node.test', username: 'ops', fingerprints: [otherPin] },
+    }),
+  })
+  for (const host of ['hidden.test', 'excluded.private.test', 'revoked.test', 'cert.test', 'malformed.test', 'unknown.test']) {
+    await assert.rejects(service.run(`ops@${host}`, ['hostname']), /known_hosts/)
+  }
+  assert.equal(clients.length, 0)
+  for (const host of ['192.0.2.5', 'worker.private.test']) {
+    assert.equal((await service.resolveTarget(`ops@${host}`)).port, 22)
+  }
+
+  const direct = service.run('ops@NODE.test', ['hostname'])
+  const mapped = service.run('alias', ['hostname'])
+  await Promise.resolve()
+  assert.deepEqual(clients.map(({ options }) => [options.host, options.port, options.username]), [
+    ['node.test', 22, 'ops'], ['hidden.test', 2222, 'ops'],
+  ])
+  for (const client of clients) client.ready()
+  await Promise.all([direct, mapped])
+
+  const rejected = assert.rejects(service.run('pinned', ['hostname']), /主机密钥校验失败/)
+  await Promise.resolve()
+  assert.equal(clients.length, 3)
+  clients[2].ready()
+  await rejected
 })
 
 test('reuses concurrent handshakes with the configured port and never falls back on key mismatch', async (t) => {

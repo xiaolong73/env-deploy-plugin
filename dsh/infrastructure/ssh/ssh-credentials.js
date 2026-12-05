@@ -16,3 +16,8 @@ export function trustFile() {
   const base = sshConfigDirectory()
   return base ? join(base, 'ssh-trust.json') : null
 }
+
+export function knownHostsFile() {
+  const home = process.env.USERPROFILE || process.env.HOME || homedir()
+  return home ? join(home, '.ssh', 'known_hosts') : null
+}
