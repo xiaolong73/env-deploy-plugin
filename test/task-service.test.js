@@ -5,13 +5,15 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { createTaskService } from '../dsh/infrastructure/http/task-service.js'
 import { openTaskStore } from '../dsh/infrastructure/storage/task-store.js'
+import { createLogCollectors } from '../dsh/service/log-watch.js'
 
 const token = 'test-token'
+const unusedStream = () => assert.fail('此测试不应发起日志采集')
 
 async function withService(run) {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-task-service-'))
   const store = openTaskStore({ directory })
-  const service = createTaskService({ store, token, logger: { warn() {} } })
+  const service = createTaskService({ store, token, stream: unusedStream, logger: { warn() {} } })
   const { url } = await service.listen({ port: 0 })
   const call = async (path, init = {}) => {
     const response = await fetch(`${url}${path}`, {
@@ -120,8 +122,28 @@ test('并发写入返回 409，未知接口返回 404', () => withService(async 
 test('非回环地址必须配置令牌', async () => {
   const store = { createTask() {}, snapshot() {} }
   assert.throws(() => createTaskService({ store, token: '', host: '0.0.0.0' }), /DSH_DEPLOY_TOKEN/)
-  const service = createTaskService({ store, token: '', host: '127.0.0.1', logger: { warn() {} } })
+  const service = createTaskService({ store, token: '', host: '127.0.0.1', stream: unusedStream, logger: { warn() {} } })
   await assert.rejects(() => service.listen({ port: 0, host: '0.0.0.0' }), /DSH_DEPLOY_TOKEN/)
+})
+
+test('日志采集记录 SSH 流打开失败，并能停止重连', () => {
+  const logs = []
+  let attempts = 0
+  const collectors = createLogCollectors({
+    logCheckpoint: () => undefined,
+    appendLogRecord: (_taskId, log) => logs.push(log),
+  }, () => {
+    attempts++
+    throw new Error('已配置 SSH 主机指纹，但 ssh2 不可用。')
+  })
+  const watch = { taskId: 'task-test', sources: [{ target: 'node', kind: 'docker', name: 'api' }] }
+  collectors.start(watch)
+  assert.equal(attempts, 1)
+  assert.deepEqual(logs.map(({ level }) => level), ['ERROR', 'WARN'])
+  collectors.close()
+  collectors.start(watch)
+  assert.equal(attempts, 2)
+  collectors.close()
 })
 
 test('多机采集、工作台续读、诊断补查及停止后的归档', async () => {
@@ -131,13 +153,12 @@ test('多机采集、工作台续读、诊断补查及停止后的归档', async
   const directory = await mkdtemp(join(tmpdir(), 'dsh-log-watch-'))
   const store = openTaskStore({ directory })
   const processes = []
-  const launchLogProcess = (cmd, args) => {
-    assert.equal(cmd, 'ssh')
+  const stream = (target, args) => {
     const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill() {} })
-    processes.push({ child, args })
+    processes.push({ child, target, args })
     return child
   }
-  const service = createTaskService({ store, token, launchLogProcess })
+  const service = createTaskService({ store, token, stream })
   const { url } = await service.listen({ port: 0 })
   const previous = [process.env.DSH_DEPLOY_SERVICE_URL, process.env.DSH_DEPLOY_TOKEN]
   process.env.DSH_DEPLOY_SERVICE_URL = url
@@ -155,6 +176,7 @@ test('多机采集、工作台续读、诊断补查及停止后的归档', async
     const view = await watch.execute({ action: 'start', model: 'm', sources }, exec)
     const { taskId, viewKey } = view
     assert.equal(processes.length, 2)
+    assert.deepEqual(processes.map(({ target }) => target), ['node-a', 'node-b'])
     assert(!watch.output.render({}, view)[0].text.includes(viewKey))
     const read = async (params = '', key = viewKey) => {
       const result = await liveLogResponse(new Request(`http://test/logs?taskId=${taskId}&${params}`, { headers: { 'x-log-view': key } }))

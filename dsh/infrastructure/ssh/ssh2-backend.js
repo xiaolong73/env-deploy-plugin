@@ -4,13 +4,13 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { execCommand, execStream } from './ssh2-exec-channel.js'
-import { uploadScripts } from './ssh2-sftp.js'
+import { uploadFiles } from './ssh2-sftp.js'
 import { createConnectionPool } from './ssh-connection-pool.js'
-import { passwordFile } from './remote.js'
+import { passwordFile } from './ssh-credentials.js'
 
 const CONNECT_TIMEOUT_MS = 15_000
 
-/** 动态加载 ssh2；没有配置可信目标时无需加载。 */
+/** 动态加载 ssh2，让未配置远端目标时仍可使用工作台预览。 */
 async function loadSsh2() {
   try {
     const loaded = await import('ssh2')
@@ -25,7 +25,7 @@ async function loadSsh2() {
   }
 }
 
-/** SSH 服务在启用指纹配置时检查 ssh2 是否可用。 */
+/** 在启用远端操作时验证宿主的 ssh2 依赖。 */
 export async function ssh2Available() {
   try {
     await loadSsh2()
@@ -54,20 +54,8 @@ function defaultPrivateKey() {
 }
 
 /**
- * 解析 `user@host`。
- * 没有用户名时退回本机账号名——与 ssh 命令行行为一致；
- * 但调用方应当始终传 user@host（validateTarget 允许省略，这里只是兜底）。
- */
-function parseTarget(target) {
-  const raw = String(target ?? '').trim()
-  const at = raw.lastIndexOf('@')
-  if (at > 0) return { user: raw.slice(0, at), host: raw.slice(at + 1) }
-  return { user: process.env.USERNAME || process.env.USER || 'root', host: raw }
-}
-
-/**
- * 创建后端实例。连接按 `user@host:port` 复用：同一台机器只认证一次，
- * 之后的多条命令（包括监控页三条并发的采样）共用同一条连接的多条通道。
+ * 创建后端实例。连接按登录身份、地址、端口和可信指纹复用，
+ * 命令、日志和文件传输复用同一条连接的独立通道。
  */
 export function createSsh2Backend({
   password = readPassword(), idleTtl, trustedHosts = new Map(),
@@ -75,13 +63,21 @@ export function createSsh2Backend({
 } = {}) {
   const pool = createConnectionPool({ createClient, idleTtl })
 
+  function targetConfig(target) {
+    const chunks = target.split('@')
+    const name = chunks.pop().toLowerCase()
+    const trusted = trustedHosts.get(name)
+    if (!trusted) throw new Error(`未配置 SSH 目标 ${name} 的可信指纹。`)
+    const user = chunks[0] ?? trusted.username ?? (process.env.USERNAME || process.env.USER)
+    if (!user) throw new Error(`请为 SSH 目标 ${name} 配置登录用户名。`)
+    return { ...trusted, user }
+  }
+
   function acquire(target) {
-    const { host: rawHost, user } = parseTarget(target)
-    const host = rawHost.toLowerCase()
-    const trusted = trustedHosts.get(host)
-    if (!trusted) throw new Error(`未配置 SSH 主机 ${host} 的可信指纹。`)
-    const { port, pins } = trusted
-    return pool.acquire(`${user}@${host}:${port}`, () => {
+    const { hostname: host, user, port, pins } = targetConfig(target)
+    // An existing connection can only satisfy an alias with the same trust policy.
+    const key = JSON.stringify([user, host, port, pins.map((pin) => pin.toString('hex')).sort()])
+    return pool.acquire(key, () => {
       let verified
       const options = {
         host, port, username: user,
@@ -122,12 +118,12 @@ export function createSsh2Backend({
       return execCommand(acquire(target), command, options)
     },
     stream(target, command) { return execStream(acquire(target), command) },
-    upload(target, request, options) { return uploadScripts(() => acquire(target), request, options) },
+    upload(target, request, options) { return uploadFiles(() => acquire(target), request, options) },
     dispose: pool.dispose,
     stats: pool.stats,
     effective(target) {
-      const { host, user } = parseTarget(target)
-      return { hostname: host, user, port: trustedHosts.get(host.toLowerCase())?.port ?? null }
+      const { hostname, user, port } = targetConfig(target)
+      return { hostname, user, port }
     },
   }
 }

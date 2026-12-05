@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { validateTarget } from '../infrastructure/ssh/remote.js'
+import { validateTarget } from '../domain/ssh-target.js'
 import { uploadDirectory, uploadFileName } from '../domain/upload-path.js'
 
 const toolName = 'ascend_script_delivery'

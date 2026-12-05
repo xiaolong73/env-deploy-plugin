@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
-  createMetricsSampler, parseDiskUsage, parseMemInfo, parseNpuSmi, sshArgs, sshEnv, validateTarget,
+  createMetricsSampler, parseDiskUsage, parseMemInfo, parseNpuSmi,
 } from '../dsh/service/metrics-sampler.js'
-import { parseRouteDev, parseSshG } from '../dsh/infrastructure/ssh/remote.js'
-import { probeMachine, sshTargetFor } from '../dsh/service/machine-probe.js'
+import { validateTarget } from '../dsh/domain/ssh-target.js'
+import { parseRouteDev, probeMachine, sshTargetFor } from '../dsh/service/machine-probe.js'
 import { registerMachineProbeTool } from '../dsh/tools/machine-probe-tool.js'
 import { metricsResource } from '../dsh/infrastructure/http/metrics-resource.js'
 
@@ -170,26 +170,8 @@ test('metrics endpoint is read-only and validates its query', async () => {
   assert.equal(body.devices.length, 16)
 })
 
-test('password mode drops BatchMode and never puts the secret on the command line', () => {
-  const askpass = { helper: 'C:\\\\Users\\\\x\\\\.dsh-deploy\\\\askpass.cmd' }
-  const args = sshArgs('root@10.0.0.5', ['npu-smi', 'info'], askpass)
-  assert.ok(args.includes('-oBatchMode=no'))
-  assert.equal(args.some((arg) => arg.includes('BatchMode=yes')), false)
-  assert.equal(args.some((arg) => arg.includes('s9XowKO9kMr9cZR')), false)
-  assert.deepEqual(args.slice(-4), ['--', 'root@10.0.0.5', 'npu-smi', 'info'])
-
-  const keyArgs = sshArgs('a3-node-01', ['npu-smi', 'info'], null)
-  assert.ok(keyArgs.includes('-oBatchMode=yes'))
-  assert.equal(keyArgs.some((arg) => arg.includes('PasswordAuthentication')), false)
-})
-
-test('askpass helper is passed through the environment, not the arguments', () => {
-  const env = sshEnv({ helper: 'C:/helper.cmd' })
-  assert.equal(env.SSH_ASKPASS, 'C:/helper.cmd')
-  assert.equal(env.SSH_ASKPASS_REQUIRE, 'force')
-})
-test('probe requires an explicit login user', () => {
-  assert.throws(() => sshTargetFor({ target: '10.0.0.5' }))
+test('probe accepts an explicit login user or a configured SSH2 target', () => {
+  assert.equal(sshTargetFor({ target: 'node-alias' }), 'node-alias')
   assert.equal(sshTargetFor({ target: '10.0.0.5', username: 'root' }), 'root@10.0.0.5')
   assert.equal(sshTargetFor({ target: 'root@10.0.0.5' }), 'root@10.0.0.5')
   assert.throws(() => sshTargetFor({ target: 'a;id', username: 'root' }))
@@ -197,14 +179,20 @@ test('probe requires an explicit login user', () => {
 
 test('probe builds a machine record from read-only commands only', async () => {
   const run = async (target, [command, ...rest]) => {
+    assert.equal(target, 'root@a3-alias')
     if (command === 'hostname' && rest.length === 0) return 'a3-node-01' + String.fromCharCode(10)
     if (command === 'hostname') return '10.0.0.5 192.168.1.9 '
     if (command === 'npu-smi') return fixture
     return '24.0.7'
   }
   const sampler = createMetricsSampler({ run: () => assert.fail('first monitor read should reuse the probe') })
-  const record = await probeMachine({ target: '10.0.0.5', username: 'root', role: 'colocated' },
-    { run, resolveTarget: async () => ({ port: 2222, transport: 'ssh2' }), rememberProbe: sampler.rememberProbe })
+  const record = await probeMachine({ target: 'a3-alias', role: 'colocated' }, {
+    run, rememberProbe: sampler.rememberProbe,
+    async resolveTarget(target) {
+      assert.equal(target, 'a3-alias')
+      return { user: 'root', port: 2222, transport: 'ssh2' }
+    },
+  })
   assert.equal(record.hostname, 'a3-node-01')
   assert.equal(record.address, '10.0.0.5')
   assert.equal(record.npuCount, 16)
@@ -212,6 +200,8 @@ test('probe builds a machine record from read-only commands only', async () => {
   assert.equal(record.npuModel, 'Ascend910')
   assert.equal(record.docker, '24.0.7')
   assert.equal(record.port, 2222)
+  assert.equal(record.ssh, 'root@a3-alias')
+  assert.equal(record.username, 'root')
   assert.equal(record.reachable, true)
   const warm = await sampler.sample({ target: record.ssh })
   assert.equal(warm.devices.length, 16)
@@ -224,19 +214,12 @@ test('probe reports unreachable machines instead of inventing numbers', async ()
   assert.match(record.error, /SSH 登录失败/)
   assert.equal(record.npuCount, undefined)
 })
-test('reads the effective ssh port and identity without connecting', () => {
-  const sample = 'host 121.37.90.57' + String.fromCharCode(10) + 'user root' + String.fromCharCode(10) + 'hostname 121.37.90.57' + String.fromCharCode(10) + 'port 2222' + String.fromCharCode(10)
-  assert.deepEqual(parseSshG(sample), { hostname: '121.37.90.57', user: 'root', port: 2222 })
-  assert.equal(parseSshG('host x' + String.fromCharCode(10)).port, 22)
-  assert.equal(parseSshG('garbage').port, 22)
-})
-
 test('takes the egress interface from ip route output', () => {
   assert.equal(parseRouteDev('1.1.1.1 via 10.0.0.1 dev eth0 src 10.0.0.5 uid 0'), 'eth0')
   assert.equal(parseRouteDev('1.1.1.1 dev bond0 src 192.168.1.9'), 'bond0')
   assert.equal(parseRouteDev('nothing here'), null)
 })
-test('machine probe batches at most four targets and reports mixed transports', async () => {
+test('machine probe batches at most four targets and reports SSH2', async () => {
   let running = 0
   let peak = 0
   const run = () => assert.fail('mock probe does not execute SSH')
@@ -249,12 +232,12 @@ test('machine probe batches at most four targets and reports mixed transports', 
       await Promise.resolve()
       running--
       if (machine.target === 'node-1') throw new Error('unreachable')
-      return { ...machine, reachable: true, transport: machine.target === 'node-0' ? 'ssh-cli' : 'ssh2' }
+      return { ...machine, reachable: true, transport: 'ssh2' }
     },
   })
   const machines = Array.from({ length: 5 }, (_, index) => ({ target: `node-${index}`, username: 'root' }))
   const result = await tool.execute({ machines })
-  assert.equal(result.backend, 'mixed')
+  assert.equal(result.backend, 'ssh2')
   assert.ok(result.machines.every((record) => !Object.hasOwn(record, 'transport')))
   assert.equal(peak, 4)
   assert.equal(result.failed, 1)

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { createSshService } from '../dsh/infrastructure/ssh/ssh-service.js'
@@ -28,43 +31,67 @@ class Client extends EventEmitter {
 
 async function fixture(t, overrides = {}) {
   const clients = []
-  let cliCalls = 0
-  const cli = {
-    kind: 'ssh-cli',
-    run: async () => { cliCalls++; return 'cli' },
-    effective: async (target) => ({ hostname: target, user: null, port: 2200 }),
-    upload: async (_target, { directory }) => { cliCalls++; return { destination: directory, files: [] } },
-  }
   const service = await createSshService({
-    trust, mode: 'auto', cli, available: async () => true,
+    trust, configPath: null, available: async () => true,
     createBackend: (options) => createSsh2Backend({
       ...options, password: 'test-only', ...overrides,
       createClient: () => { const client = new Client(); clients.push(client); return client },
     }),
   })
   t.after(() => service.dispose())
-  return { service, clients, cli, cliCalls: () => cliCalls }
+  return { service, clients }
 }
 
-test('uses OpenSSH for aliases and explicit CLI mode; rejects malformed trust', async (t) => {
-  const { service, cli, clients } = await fixture(t)
-  assert.equal(await service.run('local-alias', ['hostname']), 'cli')
-  assert.deepEqual(await service.resolveTarget('local-alias'), {
-    hostname: 'local-alias', user: null, port: 2200, transport: 'ssh-cli',
-  })
+test('SSH2 operations reject missing or malformed trust without starting a connection', async (t) => {
+  const { service, clients } = await fixture(t)
+  await assert.rejects(service.run('unconfigured', ['hostname']), /可信指纹/)
+  assert.throws(() => service.stream('unconfigured', 'hostname'), /可信指纹/)
+  await assert.rejects(service.upload('unconfigured', {}), /可信指纹/)
+  await assert.rejects(service.resolveTarget('unconfigured'), /可信指纹/)
   assert.equal(clients.length, 0)
-  assert.equal('backendFor' in service, false)
-  await assert.rejects(createSshService({ mode: 'auto', trust: '{' }), /DSH_DEPLOY_SSH_TRUST/)
-  const forced = await createSshService({ mode: 'cli', trust: '{', cli })
-  t.after(() => forced.dispose())
-  assert.equal(await forced.run('user@node.test', ['hostname']), 'cli')
-  const missing = await createSshService({ mode: 'auto', trust, cli, available: async () => false })
-  t.after(() => missing.dispose())
+  await assert.rejects(createSshService({ trust: '{', configPath: null }), /DSH_DEPLOY_SSH_TRUST/)
+  const empty = await createSshService({ trust: '{}', configPath: null })
+  await assert.rejects(empty.run('unconfigured', ['hostname']), /可信指纹/)
+  const missing = await createSshService({ trust, configPath: null, available: async () => false })
   await assert.rejects(missing.run('user@node.test', ['hostname']), /ssh2 不可用/)
 })
 
+test('configured aliases keep host, username, port and per-target trust', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-ssh2-trust-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const configPath = join(directory, 'ssh-trust.json')
+  await writeFile(configPath, JSON.stringify({
+    'NODE-A': { hostname: 'node.test', username: 'ops', port: 2222, fingerprints: [pin] },
+    'node-b': { hostname: 'old.test', username: 'old', fingerprints: [pin] },
+  }))
+  const otherPin = 'SHA256:' + createHash('sha256').update('different host key').digest('base64').replace(/=+$/, '')
+  const clients = []
+  const service = await createSshService({
+    configPath, trust: JSON.stringify({ 'node-b': { hostname: 'node.test', username: 'ops', port: 2222, fingerprints: [otherPin] } }),
+    available: async () => true,
+    createBackend: (options) => createSsh2Backend({
+      ...options, password: 'test-only',
+      createClient: () => { const client = new Client(); clients.push(client); return client },
+    }),
+  })
+  t.after(() => service.dispose())
+  assert.deepEqual(await service.resolveTarget('NODE-A'), { hostname: 'node.test', user: 'ops', port: 2222, transport: 'ssh2' })
+  assert.equal((await service.resolveTarget('admin@node-b')).user, 'admin')
+  const first = service.run('node-a', ['hostname'])
+  await Promise.resolve()
+  assert.equal(clients[0].options.host, 'node.test')
+  assert.equal(clients[0].options.port, 2222)
+  clients[0].ready()
+  await first
+  const other = assert.rejects(service.run('node-b', ['hostname']), /主机密钥校验失败/)
+  await Promise.resolve()
+  assert.equal(clients.length, 2)
+  clients[1].ready()
+  await other
+})
+
 test('reuses concurrent handshakes with the configured port and never falls back on key mismatch', async (t) => {
-  const { service, clients, cliCalls } = await fixture(t)
+  const { service, clients } = await fixture(t)
   const first = service.run('ops@node.test', ['hostname'])
   const second = service.run('ops@NODE.test', ['hostname'])
   await Promise.resolve()
@@ -80,7 +107,6 @@ test('reuses concurrent handshakes with the configured port and never falls back
   assert.equal(clients[1].options.hostVerifier(Buffer.from('wrong key')), false)
   clients[1].emit('error', new Error('failure'))
   await rejected
-  assert.equal(cliCalls(), 0)
 })
 
 test('disposal releases both ready and handshaking clients and refuses new work', async (t) => {
@@ -124,9 +150,48 @@ test('SSH2 stream startup failure reports no remote exit code', async (t) => {
   assert.equal(await closed, null)
 })
 
+test('buffered commands and live stdout/stderr streams reuse one SSH2 connection', async (t) => {
+  const { service, clients } = await fixture(t)
+  const target = 'ops@node.test'
+  const live = service.stream(target, ['tail', '-F', '/var/log/task.log'])
+  const output = { stdout: '', stderr: '' }
+  for (const name of ['stdout', 'stderr']) {
+    live[name].setEncoding('utf8').on('data', (text) => { output[name] += text })
+  }
+  const closed = new Promise((resolve, reject) => {
+    live.once('close', resolve)
+    live.once('error', reject)
+  })
+  const buffered = service.run(target, ['hostname'])
+  await Promise.resolve()
+  assert.equal(clients.length, 1)
+  const channels = new Map()
+  clients[0].exec = (command, ready) => {
+    const channel = new PassThrough()
+    channel.stderr = new PassThrough()
+    channel.end = () => {} // stdin is separate from stdout on an SSH exec channel.
+    channel.close = () => channel.emit('close', null)
+    channels.set(command, channel)
+    ready(null, channel)
+  }
+  clients[0].ready()
+  await new Promise((resolve) => setImmediate(resolve))
+  const tail = channels.get('tail -F /var/log/task.log')
+  tail.write('output before exit')
+  tail.stderr.write('warning')
+  assert.deepEqual(output, { stdout: 'output before exit', stderr: 'warning' })
+  tail.emit('close', 0)
+  const hostname = channels.get('hostname')
+  const split = Buffer.from('昇腾')
+  hostname.write(split.subarray(0, 1))
+  hostname.write(split.subarray(1))
+  hostname.emit('close', 0)
+  assert.equal(await closed, 0)
+  assert.equal(await buffered, '昇腾')
+})
 
 test('routes script upload through SFTP with exclusive writes and opt-in readback', async (t) => {
-  const { service, clients, cliCalls } = await fixture(t)
+  const { service, clients } = await fixture(t)
   const calls = []
   const directory = '/opt/scripts'
   const files = [{ name: 'start.sh', body: '#!/bin/sh\n' }]
@@ -148,7 +213,37 @@ test('routes script upload through SFTP with exclusive writes and opt-in readbac
   await service.upload('ops@node.test', { directory, files })
   assert.deepEqual(calls, [['write', '/opt/scripts/start.sh', files[0].body, 'wx'], ['end']])
   assert.equal(clients.length, 1)
-  assert.equal(cliCalls(), 0)
-  assert.equal((await service.upload('local-alias', { directory, files })).destination, directory)
-  assert.equal(cliCalls(), 1)
+})
+
+test('SFTP transport accepts configuration bytes and closes channels opened after cancellation', async (t) => {
+  const { service, clients } = await fixture(t)
+  const target = 'ops@node.test'
+  const directory = '/opt/config'
+  const files = [{ name: 'server.json', body: new Uint8Array([123, 125]) }]
+  const controller = new AbortController()
+  const cancelled = service.upload(target, { directory, files }, { signal: controller.signal })
+  await Promise.resolve()
+  let callback
+  clients[0].sftp = (open) => { callback = open }
+  clients[0].ready()
+  await new Promise((resolve) => setImmediate(resolve))
+  controller.abort()
+  await assert.rejects(cancelled, { name: 'AbortError' })
+  let ended = 0
+  callback(null, { end() { ended++ } })
+  assert.equal(ended, 1)
+  clients[0].sftp = (open) => open(null, {
+    lstat: (_path, done) => done(null, { isDirectory: () => true }),
+    realpath: (path, done) => done(null, path),
+    writeFile: (path, data, options, done) => {
+      assert.equal(path, '/opt/config/server.json')
+      assert.deepEqual(data, Buffer.from('{}'))
+      assert.equal(options.flag, 'wx')
+      done()
+    },
+    end() { ended++ },
+  })
+  await service.upload(target, { directory, files })
+  assert.equal(ended, 2)
+  assert.equal(clients.length, 1)
 })

@@ -18,68 +18,40 @@ function describeFailure(code, stderr) {
     return new Error(`SSH 登录失败（退出码 ${code}）：账号或口令被拒绝。${detail}`)
   }
   if (/command not found|No such file/i.test(detail)) {
-    return new Error(`远端命令不存在（退出码 ${code}）：确认 Ascend 驱动与 npu-smi 已安装。${detail}`)
+    return new Error(`远端命令或文件不存在（退出码 ${code}）${detail ? `：${detail}` : '。'}`)
   }
-  return new Error(`远端命令失败（退出码 ${code}）${detail ? `：${detail}` : ''}`)
+  return new Error(`远端命令失败（退出码 ${code ?? '未知'}）${detail ? `：${detail}` : ''}`)
 }
 
-function execOn(client, command, { timeoutMs, signal }) {
+function collectOutput(handle, { timeout, signal }) {
   return new Promise((resolve, reject) => {
     let settled = false
-    let channel = null
-    const finish = (fn, value) => {
+    let stdout = ''
+    let stderr = ''
+    const finish = (error) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      signal?.removeEventListener?.('abort', onAbort)
-      fn(value)
+      signal?.removeEventListener('abort', onAbort)
+      if (error) reject(error)
+      else resolve(stdout)
     }
-    const closeChannel = () => {
-      try {
-        channel?.close()
-      } catch {
-        // 通道可能已经关闭，忽略。
-      }
+    const stop = (error) => {
+      finish(error)
+      handle.kill()
     }
-    const onAbort = () => {
-      closeChannel()
-      finish(reject, new Error('命令被取消'))
-    }
-    const timer = setTimeout(() => {
-      closeChannel()
-      finish(reject, new Error(`命令超时（${timeoutMs} 毫秒）：${command.slice(0, 120)}`))
-    }, timeoutMs)
-    if (signal?.aborted) {
-      onAbort()
-      return
-    }
-    signal?.addEventListener?.('abort', onAbort, { once: true })
-
-    const onChannel = (error, stream) => {
-      if (error) {
-        finish(reject, new Error(`下达命令失败：${error.message}`))
-        return
-      }
-      channel = stream
-      const onError = (error) => { finish(reject, error); closeChannel() }
-      stream.on('error', onError)
-      stream.stderr.on('error', onError)
-      if (settled) { closeChannel(); return }
-      let stdout = ''
-      let stderr = ''
-      stream.on('data', (chunk) => {
-        if (stdout.length < MAX_OUTPUT) stdout += chunk.toString('utf8')
-      })
-      stream.stderr.on('data', (chunk) => {
-        if (stderr.length < MAX_STDERR) stderr += chunk.toString('utf8')
-      })
-      stream.once('close', (code) => {
-        if (code === 0) finish(resolve, stdout)
-        else finish(reject, describeFailure(code, stderr))
-      })
-      stream.end()
-    }
-    try { client.exec(command, onChannel) } catch (error) { finish(reject, error) }
+    const onAbort = () => stop(signal.reason)
+    const timer = setTimeout(() => stop(new Error(`SSH 命令超时（${timeout} 毫秒）。`)), timeout)
+    handle.stdout.setEncoding('utf8').on('data', (chunk) => {
+      stdout += chunk.slice(0, MAX_OUTPUT - stdout.length)
+    })
+    handle.stderr.setEncoding('utf8').on('data', (chunk) => {
+      stderr += chunk.slice(0, MAX_STDERR - stderr.length)
+    })
+    handle.once('error', finish)
+    handle.once('close', (code) => finish(code === 0 ? undefined : describeFailure(code, stderr)))
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (signal?.aborted) onAbort()
   })
 }
 
@@ -126,7 +98,7 @@ export function execStream(lease, command) {
     if (stopped) return
     client.exec(commandLine(command), (error, ch) => {
       if (error) {
-        fail(error)
+        fail(new Error(`下达命令失败：${error.message}`, { cause: error }))
         return
       }
       channel = ch
@@ -156,9 +128,11 @@ export function execStream(lease, command) {
 
 export async function execCommand(lease, command, { timeout = DEFAULT_TIMEOUT_MS, signal } = {}) {
   try {
-    const client = await waitFor(lease.client, signal)
-    return await execOn(client, commandLine(command), { timeoutMs: timeout, signal })
-  } finally {
+    await waitFor(lease.client, signal)
+    signal?.throwIfAborted()
+  } catch (error) {
     lease.release()
+    throw error
   }
+  return collectOutput(execStream(lease, command), { timeout, signal })
 }

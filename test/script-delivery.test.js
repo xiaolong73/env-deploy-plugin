@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { EventEmitter } from 'node:events'
-import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { registerScriptDeliveryTool } from '../dsh/tools/script-delivery.js'
-import { sshCliBackend } from '../dsh/infrastructure/ssh/remote.js'
 import { ensureSftpUploadDirectory } from '../dsh/infrastructure/ssh/sftp-upload-directory.js'
-import { uploadScripts } from '../dsh/infrastructure/ssh/ssh2-sftp.js'
+import { uploadFiles } from '../dsh/infrastructure/ssh/ssh2-sftp.js'
 
 const session = { agent: { session: { id: 'test-session' } } }
 const input = { action: 'upload', target: 'ops@host', destination: '/opt/deploy/scripts', files: [{ name: 'start.sh', body: '#!/bin/sh\r\n' }] }
@@ -288,27 +285,6 @@ test('已绑定单传记录失败不改写上传结论，仍可查询', async ()
   assert.deepEqual(await tool.execute(statusOf(result.deliveryId), session), result)
 })
 
-test('CLI 逐级准备指定绝对路径，默认不读取 SHA', async () => {
-  const commands = []
-  const backend = sshCliBackend({ run: (_program, args) => {
-    const command = args.at(-1)
-    commands.push(command)
-    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
-    queueMicrotask(() => {
-      if (command.includes('pwd -P')) child.stdout.write(`${input.destination}\n`)
-      child.emit('close', 0)
-    })
-    return child
-  } })
-  const result = await backend.upload(input.target, { directory: input.destination, files: input.files }, { askpass: null })
-  assert.equal(result.destination, input.destination)
-  assert.equal(commands.length, 2)
-  assert.match(commands[1], /\/opt\/deploy\/scripts\/start\.sh/)
-  assert.match(commands[1], /set -C/)
-  assert.match(commands[0], /mkdir --/)
-  assert.doesNotMatch(commands.join('\n'), /sha256sum|cd ~|\/root/)
-})
-
 function sftpFixture(nodes) {
   const created = []
   const missing = () => Object.assign(new Error('no such file'), { code: 2 })
@@ -348,7 +324,7 @@ test('批量分发沿用 SFTP 独占创建；同名文件保留原样且不重�
       },
     })
     // No exec or readback capabilities are provided to the upload path.
-    return uploadScripts(() => ({
+    return uploadFiles(() => ({
       client: Promise.resolve({ sftp: (done) => done(null, sftp) }), release() {},
     }), args, options)
   } })

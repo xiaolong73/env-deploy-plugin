@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 import { posix } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { redact } from './log-watch.js'
-import { sshCliBackend } from '../infrastructure/ssh/remote.js'
 import { sources } from '../domain/script-run.js'
 
 
@@ -56,7 +55,7 @@ function readOutput(stream, consume) {
   return () => { append(decoder.end()); if (pending || truncated) emit('') }
 }
 
-export function createScriptRuns({ launch = sshCliBackend().stream, now = () => new Date().toISOString() } = {}) {
+export function createScriptRuns({ launch, now = () => new Date().toISOString() }) {
   const sessions = new Map()
   const views = new Map()
   const children = new Map()

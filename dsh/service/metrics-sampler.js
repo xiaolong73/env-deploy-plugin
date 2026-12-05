@@ -1,16 +1,11 @@
-import { detectAskpass, sshCliBackend, validateTarget } from '../infrastructure/ssh/remote.js'
+import { validateTarget } from '../domain/ssh-target.js'
 
 /**
  * 采样宿主机 NPU 与主机资源，产出工作台「监控」页使用的 MachineMetrics。
  *
  * 只读：SSH 上只执行 npu-smi info / free -m / df -BG /，不接受任何用户输入拼进命令。
- * 连接、认证与超时由 ./remote.js 统一负责（Host 注入 SSH 服务）。
+ * 基础 SSH 服务负责连接和认证，Host 注入远端命令执行能力。
  */
-
-// 远端执行与认证相关的工具从这里透传，保持既有调用方与测试的导入路径不变。
-export {
-  askpassHelper, credentialsDir, detectAskpass, passwordFile, sshArgs, sshEnv, validateTarget,
-} from '../infrastructure/ssh/remote.js'
 
 /**
  * 解析 `npu-smi info` 的表格。
@@ -113,7 +108,7 @@ timeout 2s free -m || :
 printf "\\n%s\\n" ${diskMarker}
 timeout 2s df -BG / || :'`]
 
-export function createMetricsSampler({ run = sshCliBackend().run, ttl = 30000, timeout = 25000, now = Date.now, detect = detectAskpass } = {}) {
+export function createMetricsSampler({ run, ttl = 30000, timeout = 25000, now = Date.now }) {
   const cache = new Map()
   const pending = new Map()
 
@@ -134,16 +129,14 @@ export function createMetricsSampler({ run = sshCliBackend().run, ttl = 30000, t
   }
 
   async function collect(target) {
-    const askpass = detect()
-    const auth = askpass ? 'password' : 'key'
-    const fail = (error) => ({ collectedAt: null, status: 'unavailable', source: 'sampled', auth, devices: [], details: {}, error })
+    const fail = (error) => ({ collectedAt: null, status: 'unavailable', source: 'sampled', devices: [], details: {}, error })
     try {
-      const stdout = await run(target, metricsCommand, { timeout, askpass, signal: AbortSignal.timeout(timeout) })
+      const stdout = await run(target, metricsCommand, { timeout, signal: AbortSignal.timeout(timeout) })
       const [npu, resources = ''] = String(stdout).split(memoryMarker)
       const [mem, disk] = resources.split(diskMarker)
       const parsed = parseNpuSmi(npu)
       if (!parsed.devices.length) return fail('npu-smi 未返回 NPU 状态，可能是驱动或权限问题。')
-      return { ...reading(target, parsed, now(), mem, disk), auth }
+      return reading(target, parsed, now(), mem, disk)
     } catch (error) {
       return fail(error?.message ?? 'npu-smi 采集失败')
     }

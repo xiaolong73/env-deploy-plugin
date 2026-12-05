@@ -14,13 +14,15 @@ const host = option('host', process.env.DSH_DEPLOY_HOST ?? '127.0.0.1')
 const token = option('token', process.env.DSH_DEPLOY_TOKEN)
 
 const store = openTaskStore({ directory })
-const ssh = await createSshService({ mode: 'cli' })
-const service = createTaskService({ store, token, host, ssh })
+let ssh
+let service
 let address
 try {
+  ssh = await createSshService()
+  service = createTaskService({ store, token, host, stream: ssh.stream })
   address = await service.listen({ port, host })
 } catch (error) {
-  ssh.dispose()
+  ssh?.dispose()
   store.close()
   throw error
 }

@@ -11,10 +11,10 @@ export function registerMachineProbeTool(ctx, { run, resolveTarget, rememberProb
       properties: {
         machines: {
           type: 'array', minItems: 1, maxItems: 16, items: {
-            type: 'object', required: ['target', 'username'], additionalProperties: false,
+            type: 'object', required: ['target'], additionalProperties: false,
             properties: {
-              target: { ...field, description: 'SSH2 使用实际主机名或 IP；OpenSSH 后端也支持已配置的别名。可直接给 user@host。' },
-              username: { ...field, maxLength: 64, description: '登录账号，例如 root。' },
+              target: { ...field, description: 'SSH2 信任配置中的别名、主机名或 IP，也可传 user@目标。' },
+              username: { ...field, maxLength: 64, description: '登录账号。使用已配置登录账号的目标时可省略。' },
               role: { type: 'string', enum: ['prefill', 'decode', 'colocated', 'support'] },
             },
           },
@@ -28,12 +28,12 @@ export function registerMachineProbeTool(ctx, { run, resolveTarget, rememberProb
     },
     async execute({ machines }) {
       const records = []
-      const backends = new Set()
+      let backend = null
       for (let index = 0; index < machines.length; index += 4) {
         records.push(...await Promise.all(machines.slice(index, index + 4).map(async (machine) => {
           try {
             const { transport, ...record } = await probe(machine, { run, resolveTarget, ...(rememberProbe && { rememberProbe }) })
-            if (transport) backends.add(transport)
+            backend ??= transport ?? null
             return record
           } catch (error) {
             return { target: machine.target, username: machine.username, role: machine.role, reachable: false, error: error.message }
@@ -42,7 +42,7 @@ export function registerMachineProbeTool(ctx, { run, resolveTarget, rememberProb
       }
       return {
         mode: 'probe',
-        backend: backends.size > 1 ? 'mixed' : [...backends][0] ?? null,
+        backend,
         machines: records,
         failed: records.filter((record) => record.reachable === false).length,
       }

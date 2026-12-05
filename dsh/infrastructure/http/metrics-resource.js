@@ -1,4 +1,4 @@
-import { validateTarget } from '../ssh/remote.js'
+import { validateTarget } from '../../domain/ssh-target.js'
 
 export function metricsResource(sampler) {
   return async (request) => {

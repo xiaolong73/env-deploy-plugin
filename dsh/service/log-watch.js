@@ -1,22 +1,15 @@
 import { StringDecoder } from 'node:string_decoder'
-import { sshCliBackend } from '../infrastructure/ssh/remote.js'
+import { validateTarget } from '../domain/ssh-target.js'
 
-const targetPattern = /^(?:[a-zA-Z0-9_][\w.-]*@)?[a-zA-Z0-9][\w.-]*$/
 const namePattern = /^[a-zA-Z0-9][\w.@-]{0,127}$/
 const filePattern = /^\/(?:[\w.-]+\/)*[\w.-]+\.log$/
-
-/** The collector owns retry/checkpoints; the injected SSH service only opens streams. */
-function openStream(target, command, launch, stream) {
-  if (!launch) return stream(target, command)
-  return sshCliBackend({ run: launch }).stream(target, command, { askpass: null })
-}
 
 export function validateSources(sources) {
   if (!Array.isArray(sources) || !sources.length || sources.length > 32) throw new Error('请选择 1–32 个日志来源。')
   const seen = new Set()
   return sources.map(({ target, machineId = target, componentId, kind, name }) => {
-    if (typeof target !== 'string' || target.length > 253 || !targetPattern.test(target)
-      || typeof machineId !== 'string' || !machineId.trim() || machineId.length > 253
+    validateTarget(target)
+    if (typeof machineId !== 'string' || !machineId.trim() || machineId.length > 253
       || typeof componentId !== 'string' || !componentId.trim() || componentId.length > 128
       || typeof name !== 'string' || !['docker', 'file', 'systemd'].includes(kind)
       || !(kind === 'file' ? filePattern.test(name) && name.length <= 1024 && !name.split('/').includes('..') : namePattern.test(name))) {
@@ -63,7 +56,8 @@ function readLines(stream, consume) {
   })
 }
 
-export function createLogCollectors(store, launch = null, stream = sshCliBackend().stream) {
+export function createLogCollectors(store, stream) {
+  if (typeof stream !== 'function') throw new TypeError('日志采集需要注入 SSH 流式执行能力。')
   const active = new Map()
   function stop(taskId) {
     for (const cancel of active.get(taskId) ?? []) cancel()
@@ -91,6 +85,13 @@ export function createLogCollectors(store, launch = null, stream = sshCliBackend
           child?.kill()
         }
       }
+      function reconnect(code, signal) {
+        if (stopped) return
+        save({ source: '日志采集', level: 'WARN', message: `采集中断（${signal ?? code}），等待重连。${source.kind === 'file' ? '文件跟读中断期间可能缺失记录。' : ''}` })
+        if (!stopped) retry = setTimeout(connect, delay)
+        delay = Math.min(delay * 2, 30000)
+      }
+      const reportError = (error) => save({ source: '日志采集', level: 'ERROR', message: redact(error.message) })
       function connect() {
         if (stopped) return
         archiveFailed = false
@@ -99,7 +100,13 @@ export function createLogCollectors(store, launch = null, stream = sshCliBackend
         const inPrivateKey = { stdout: false, stderr: false }
         const since = source.kind === 'docker' ? Object.values(resume ?? {}).map((pos) => pos.value).sort()[0] : resume?.value
         if (source.kind === 'file' && since && !child) save({ source: '日志采集', level: 'WARN', message: '文件跟读恢复，中断期间可能缺失记录。' })
-        child = openStream(source.target, command(source, since), launch, stream)
+        try {
+          child = stream(source.target, command(source, since))
+        } catch (error) {
+          reportError(error)
+          reconnect(null, '连接未建立')
+          return
+        }
         for (const stream of ['stdout', 'stderr']) readLines(child[stream], (line) => {
           let message = line, time, position
           if (source.kind === 'docker') {
@@ -135,13 +142,8 @@ export function createLogCollectors(store, launch = null, stream = sshCliBackend
           save({ message: redact(message), time, level, requestId, stream, source: source.kind === 'docker' && position ? '容器' : stream === 'stderr' ? '日志采集' : '模型服务' }, position)
           if (position || stream === 'stdout') delay = 1000
         })
-        child.once('error', (error) => save({ source: '日志采集', level: 'ERROR', message: redact(error.message) }))
-        child.once('close', (code, signal) => {
-          if (stopped) return
-          save({ source: '日志采集', level: 'WARN', message: `采集中断（${signal ?? code}），等待重连。${source.kind === 'file' ? '文件跟读中断期间可能缺失记录。' : ''}` })
-          if (!stopped) retry = setTimeout(connect, delay)
-          delay = Math.min(delay * 2, 30000)
-        })
+        child.once('error', reportError)
+        child.once('close', reconnect)
       }
       cancels.push(() => { stopped = true; clearTimeout(retry); child?.kill() })
       connect()

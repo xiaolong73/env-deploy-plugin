@@ -1,21 +1,28 @@
 import { parseNpuSmi } from './metrics-sampler.js'
-import { parseRouteDev, validateTarget } from '../infrastructure/ssh/remote.js'
+import { validateTarget } from '../domain/ssh-target.js'
+
+/** 从 `ip -o -4 route get ...` 输出里取出口网卡。 */
+export function parseRouteDev(text) {
+  return /(?:^|\s)dev\s+(\S+)/.exec(String(text))?.[1] ?? null
+}
 
 /**
  * 真机只读探测：SSH2 后端为同一目标复用连接。
  * 只执行 hostname / hostname -I / npu-smi info / docker version，不写任何远端状态。
- * 用户名缺省时由调用方给出；这里不猜测 root。
+ * 用户名可由调用方给出，也可由 SSH 服务根据目标配置解析。
  */
 export function sshTargetFor({ target, username }) {
   const raw = String(target ?? '').trim()
-  if (raw.includes('@')) return validateTarget(raw)
-  if (!username) throw new Error('请提供登录用户名（如 root），否则会退化成本机账号。')
+  if (raw.includes('@') || !username) return validateTarget(raw)
   return validateTarget(`${username}@${raw}`)
 }
 
 export async function probeMachine({ target, username, role }, { run, resolveTarget, rememberProbe, timeout = 25000 }) {
-  const ssh = sshTargetFor({ target, username })
-  const [host, addresses, npu, docker, route, config] = await Promise.allSettled([
+  const requested = sshTargetFor({ target, username })
+  const { transport, port, user } = await resolveTarget(requested)
+  const ssh = sshTargetFor({ target, username: user ?? username })
+  const login = ssh.includes('@') ? ssh.split('@')[0] : user ?? username
+  const [host, addresses, npu, docker, route] = await Promise.allSettled([
     run(ssh, ['hostname'], { timeout }),
     run(ssh, ['hostname', '-I'], { timeout }),
     run(ssh, ['npu-smi', 'info'], { timeout }).then((stdout) => {
@@ -26,18 +33,15 @@ export async function probeMachine({ target, username, role }, { run, resolveTar
     run(ssh, ['docker', 'version', '--format', '{{.Server.Version}}'], { timeout }),
     // 出口网卡：业务 IP 所在的默认路由接口。
     run(ssh, ['ip', '-o', '-4', 'route', 'get', '1.1.1.1'], { timeout }),
-    resolveTarget(ssh),
   ])
 
-  const sshConfig = config.status === 'fulfilled' ? (config.value ?? {}) : {}
-  const { transport } = sshConfig
   if (host.status === 'rejected' && npu.status === 'rejected') {
-    return { target, username, ssh, role, reachable: false, transport, error: host.reason?.message ?? 'SSH 探测失败' }
+    return { target, username: login, ssh, role, reachable: false, transport, error: host.reason?.message ?? 'SSH 探测失败' }
   }
 
   const record = {
     target,
-    username,
+    username: login,
     role,
     ssh,
     transport,
@@ -63,6 +67,6 @@ export async function probeMachine({ target, username, role }, { run, resolveTar
     const device = parseRouteDev(route.value)
     if (device) record.networkInterface = device.slice(0, 64)
   }
-  if (Number.isInteger(sshConfig.port)) record.port = sshConfig.port
+  if (Number.isInteger(port)) record.port = port
   return record
 }

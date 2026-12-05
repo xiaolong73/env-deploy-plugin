@@ -79,6 +79,8 @@ export async function apply(ctx) {
   }
   const ssh = await createSshService()
   ctx.effect(() => () => ssh.dispose())
+  const { dispose: _dispose, ...sshOperations } = ssh
+  ctx.provide('modelDeploymentSsh', Object.freeze(sshOperations))
   const metrics = createMetricsSampler({ run: ssh.run })
   ctx.effect(() => () => metrics.clear())
   registerAscendTool(ctx, lookupDeployment)

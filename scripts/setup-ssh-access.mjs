@@ -1,40 +1,15 @@
 #!/usr/bin/env node
-/**
- * 本机 SSH 凭据准备：让 DSH 里的插件能用「本机 ssh」登录目标机器。
- *
- * 做四件事，全部在运行 DSH 的这台机器上完成，不改远端配置：
- *   1. 读取机器信息文件（ip / 密码，或 --host/--user/--password-file）；
- *   2. 把目标主机的公钥登记进 known_hosts（StrictHostKeyChecking 需要）；
- *   3. 写入 ~/.dsh-deploy/ssh-password 与 askpass 助手（供 ssh 非交互取口令）；
- *   4. 用与插件相同的参数自检一次登录。
- *
- * 用法：
- *   node scripts/setup-ssh-access.mjs --info "C:\Users\me\Desktop\机器信息.txt" --user root
- *   node scripts/setup-ssh-access.mjs --host 10.0.0.5 --user root --password-file ./pw.txt
- *   node scripts/setup-ssh-access.mjs --host 10.0.0.5 --user root --password-file ./pw.txt --remove
- */
-import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+// Verify the supplied fingerprint and login with the same service as DSH.
+import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+import { validateTarget } from '../dsh/domain/ssh-target.js'
+import { passwordFile, sshConfigDirectory, trustFile } from '../dsh/infrastructure/ssh/ssh-credentials.js'
+import { createSshService, parseTrustedHosts } from '../dsh/infrastructure/ssh/ssh-service.js'
+import { createSsh2Backend } from '../dsh/infrastructure/ssh/ssh2-backend.js'
 
-const args = process.argv.slice(2)
-const option = (name) => {
-  const index = args.indexOf(`--${name}`)
-  return index >= 0 ? args[index + 1] : undefined
-}
-const flag = (name) => args.includes(`--${name}`)
-
-const credentialsDir = join(process.env.USERPROFILE || process.env.HOME || homedir(), '.dsh-deploy')
-const passwordPath = join(credentialsDir, 'ssh-password')
-const helperPath = join(credentialsDir, process.platform === 'win32' ? 'askpass.cmd' : 'askpass.sh')
-
-function die(message) {
-  console.error(`错误：${message}`)
-  process.exit(1)
-}
-
-/** 机器信息文件形如 ip: 1.2.3.4 / 密码: xxxx（也接受“密码：xxx”）。 */
 function readInfoFile(path) {
   const text = readFileSync(resolve(path), 'utf8')
   const pick = (pattern) => text.split(/\r?\n/).map((line) => pattern.exec(line)).find(Boolean)?.[1]?.trim()
@@ -44,92 +19,94 @@ function readInfoFile(path) {
   }
 }
 
-function run(command, argv, input) {
-  return new Promise((resolveRun) => {
-    const child = spawn(command, argv, { stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] })
-    let out = ''
-    let err = ''
-    child.stdout.on('data', (chunk) => { out += chunk })
-    child.stderr.on('data', (chunk) => { err += chunk })
-    if (input) child.stdin.end(input)
-    const timer = setTimeout(() => child.kill(), 30000)
-    child.once('error', (error) => { clearTimeout(timer); resolveRun({ code: -1, out, err: error.message }) })
-    child.once('close', (code) => { clearTimeout(timer); resolveRun({ code, out, err }) })
-  })
+function readLocalTrust(path) {
+  let raw
+  try {
+    raw = readFileSync(path, 'utf8')
+  } catch (error) {
+    if (error.code === 'ENOENT') return {}
+    throw error
+  }
+  parseTrustedHosts(raw, 'ssh-trust.json')
+  return JSON.parse(raw)
+}
+
+function saveLocalFile(path, content, secret = false) {
+  const temporary = `${path}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temporary, '', { flag: 'wx', mode: 0o600 })
+    if (secret && process.platform === 'win32') {
+      const user = [process.env.USERDOMAIN, process.env.USERNAME].filter(Boolean).join('\\')
+      if (!user) throw new Error('无法确定当前 Windows 账户，未保存口令。')
+      execFileSync('icacls', [temporary, '/inheritance:r', '/grant:r', `${user}:(R,W)`], { stdio: 'ignore', windowsHide: true })
+    }
+    writeFileSync(temporary, content, 'utf8')
+    renameSync(temporary, path)
+  } finally {
+    rmSync(temporary, { force: true })
+  }
 }
 
 async function main() {
-  if (flag('remove')) {
-    for (const path of [passwordPath, helperPath]) {
-      if (existsSync(path)) {
-        const { code } = await run('cmd', ['/c', 'del', '/f', '/q', path])
-        if (code !== 0) die(`删除失败：${path}`)
-        console.log(`已删除 ${path}`)
-      }
-    }
-    console.log('凭据已清除；插件会自动退回密钥登录。')
+  const { values } = parseArgs({
+    options: {
+      help: { type: 'boolean' }, remove: { type: 'boolean' },
+      host: { type: 'string' }, user: { type: 'string' }, alias: { type: 'string' },
+      port: { type: 'string', default: '22' }, info: { type: 'string' },
+      fingerprint: { type: 'string', multiple: true }, 'password-file': { type: 'string' },
+    },
+  })
+  if (values.help) {
+    console.log('node scripts/setup-ssh-access.mjs --host HOST --user USER --fingerprint SHA256:... [--alias NAME] [--port PORT] [--password-file PATH]')
+    console.log('--info PATH 可读取目标和口令。--remove 仅清除本机保存的 SSH 口令。')
+    return
+  }
+  const directory = sshConfigDirectory()
+  const passwordPath = passwordFile()
+  const trustPath = trustFile()
+  if (!directory || !passwordPath || !trustPath) throw new Error('找不到本机 SSH 配置目录。')
+  if (values.remove) {
+    rmSync(passwordPath, { force: true })
+    console.log('已清除本机保存的 SSH 口令。')
     return
   }
 
-  const infoPath = option('info')
-  const info = infoPath ? readInfoFile(infoPath) : {}
-  const host = option('host') ?? info.host
-  const user = option('user')
-  const passwordFile = option('password-file')
-  const password = passwordFile ? readFileSync(resolve(passwordFile), 'utf8').trim() : info.password
-
-  if (!host) die('缺少目标：用 --info 读取机器信息文件，或直接给 --host。')
-  if (!user) die('缺少登录用户名：请给 --user（例如 root）。不提供会退化成本机账号。')
-  if (!password) die('缺少口令：用 --info 或 --password-file 提供。')
-
-  if (!/^[a-zA-Z0-9][\w.-]*$/.test(host)) die(`目标地址不合法：${host}`)
-  if (!/^[a-zA-Z0-9_][\w.-]*$/.test(user)) die(`用户名不合法：${user}`)
-
-  // 1) 主机密钥
-  const scan = await run('ssh-keyscan', ['-T', '10', '-t', 'rsa,ecdsa', host])
-  const keys = scan.out.split(/\r?\n/).filter((line) => line && !line.startsWith('#'))
-  if (!keys.length) die(`取不到 ${host} 的主机公钥，检查网络或端口。`)
-  const knownHosts = join(process.env.USERPROFILE || process.env.HOME || homedir(), '.ssh', 'known_hosts')
-  mkdirSync(join(knownHosts, '..'), { recursive: true })
-  const existing = existsSync(knownHosts) ? readFileSync(knownHosts, 'utf8').split(/\r?\n/) : []
-  const added = keys.filter((line) => !existing.includes(line))
-  if (added.length) writeFileSync(knownHosts, `${existing.filter(Boolean).join('\n')}\n${added.join('\n')}\n`, 'utf8')
-  console.log(`known_hosts：新增 ${added.length} 条（${host}）`)
-
-  // 2) 口令文件与 askpass 助手
-  mkdirSync(credentialsDir, { recursive: true })
-  writeFileSync(passwordPath, password, { encoding: 'ascii', mode: 0o600 })
-  if (process.platform === 'win32') {
-    writeFileSync(helperPath, '@echo off\r\ntype "%~dp0ssh-password"\r\n', 'ascii')
-    await run('icacls', [credentialsDir, '/inheritance:r', '/grant:r', `${process.env.USERNAME}:(OI)(CI)F`])
-    await run('icacls', [passwordPath, '/inheritance:r', '/grant:r', `${process.env.USERNAME}:(R,W)`])
-  } else {
-    writeFileSync(helperPath, '#!/bin/sh\nexec cat "$(dirname "$0")/ssh-password"\n', { mode: 0o700 })
+  const info = values.info ? readInfoFile(values.info) : {}
+  const hostname = values.host ?? info.host
+  const username = values.user
+  if (!hostname || !username) throw new Error('请通过 --host 和 --user 指定目标和登录用户。')
+  if (!values.fingerprint?.length) throw new Error('请通过 --fingerprint 提供从可信渠道核实过的主机指纹。')
+  const alias = validateTarget(values.alias ?? hostname).toLowerCase()
+  validateTarget(`${username}@${hostname}`)
+  const entry = { hostname, username, port: Number(values.port), fingerprints: values.fingerprint }
+  const trust = JSON.stringify({ [alias]: entry })
+  parseTrustedHosts(trust, 'SSH 目标配置')
+  const environmentTrust = parseTrustedHosts(process.env.DSH_DEPLOY_SSH_TRUST)
+  if (environmentTrust.has(alias)) {
+    throw new Error(`DSH_DEPLOY_SSH_TRUST 已配置 ${alias}。请直接更新该环境配置，或清除其中的同名条目后再保存到本地。`)
   }
-  console.log(`凭据：${passwordPath}；助手：${helperPath}`)
+  readLocalTrust(trustPath)
 
-  // 3) 自检：与插件完全相同的认证参数
-  const target = `${user}@${host}`
-  const env = { ...process.env, SSH_ASKPASS: helperPath, SSH_ASKPASS_REQUIRE: 'force', DISPLAY: 'none' }
-  const sshArgs = ['-T', '-oStrictHostKeyChecking=yes', '-oConnectTimeout=8', '-oBatchMode=no',
-    '-oPubkeyAuthentication=no', '-oPreferredAuthentications=password,keyboard-interactive',
-    '-oNumberOfPasswordPrompts=1', '--', target, 'hostname']
-  const check = await new Promise((resolveCheck) => {
-    const child = spawn('ssh', sshArgs, { stdio: ['pipe', 'pipe', 'pipe'], env })
-    child.stdin.end()
-    let out = ''
-    child.stdout.on('data', (chunk) => { out += chunk })
-    child.stderr.on('data', (chunk) => { out += chunk })
-    const timer = setTimeout(() => child.kill(), 30000)
-    child.once('close', (code) => { clearTimeout(timer); resolveCheck({ code, out: out.trim() }) })
+  const password = values['password-file'] ? readFileSync(resolve(values['password-file']), 'utf8').trim() : info.password
+  if (values['password-file'] && !password) throw new Error('口令文件为空。')
+  const ssh = await createSshService({
+    trust, configPath: null,
+    createBackend: (options) => createSsh2Backend({ ...options, ...(password ? { password } : {}) }),
   })
-  if (check.code === 0) {
-    console.log(`自检通过：${target} → ${check.out.split(/\r?\n/)[0]}`)
-    console.log('监控页可以直接采样；如需停用，加 --remove 清除本机凭据。')
-  } else {
-    console.error(`自检失败（退出码 ${check.code}）：${check.out.split(/\r?\n/).slice(-2).join(' ')}`)
-    process.exit(1)
+  try {
+    await ssh.run(alias, ['hostname'], { signal: AbortSignal.timeout(25000) })
+  } finally {
+    ssh.dispose()
   }
+
+  const entries = Object.fromEntries(Object.entries(readLocalTrust(trustPath)).filter(([name]) => name.toLowerCase() !== alias))
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  if (password) saveLocalFile(passwordPath, password, true)
+  saveLocalFile(trustPath, JSON.stringify({ ...entries, [alias]: entry }, null, 2) + '\n')
+  console.log(`SSH2 自检通过，已保存目标 ${alias}。重启 DSH Host 或独立任务服务后生效。`)
 }
 
-await main()
+main().catch((error) => {
+  console.error(`错误：${error.message}`)
+  process.exitCode = 1
+})
