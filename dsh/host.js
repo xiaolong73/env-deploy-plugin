@@ -45,6 +45,9 @@ export async function apply(ctx) {
     throw new Error('模型部署前端产物加载失败。请安装 npm pack 生成的 .tgz。若通过本地链接加载插件，请在源码目录运行 npm run build。', { cause: error })
   }
 
+  const { default: { registerSshService } } = await import('../dist/host/ssh.cjs')
+  registerSshService(ctx)
+
   for (const name of ['vllm-ascend-deployment', 'vllm-ascend-log-diagnosis']) {
     const skillDirectory = new URL(`../skills/${name}/`, import.meta.url)
     const skillFile = new URL('SKILL.md', skillDirectory)

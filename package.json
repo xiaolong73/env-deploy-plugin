@@ -8,6 +8,10 @@
   "exports": {
     ".": "./dsh/host.js",
     "./client": "./dsh/client.js",
+    "./ssh": {
+      "types": "./dist/host/ssh/index.d.ts",
+      "import": "./dsh/ssh.js"
+    },
     "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
@@ -35,23 +39,27 @@
   },
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "test": "node --test test/contract.test.js test/task-store.test.js test/task-service.test.js test/ascend-mock-validation.test.js",
+    "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test \"test/**/*.test.js\"",
     "check": "tsc --noEmit && npm test",
     "demo:dsh": "node scripts/launch-demo.mjs",
+    "demo:ssh": "npm run build:host && node scripts/ssh-integration.mjs",
     "build": "tsc --noEmit && vite build --base ./ && npm run build:host",
-    "build:host": "node scripts/build-host.mjs",
+    "build:host": "node scripts/build-host.mjs && tsc -p tsconfig.ssh.json",
     "preview": "vite preview --host 127.0.0.1",
     "prepack": "npm run build"
   },
   "devDependencies": {
+    "@types/node": "^22.20.7",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
+    "@types/ssh2": "^1.15.6",
     "@xyflow/react": "^12.10.0",
     "cheerio": "^1.2.0",
     "esbuild": "^0.28.2",
     "lucide-react": "^0.468.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
+    "ssh2": "1.17.0",
     "typescript": "~5.9.3",
     "vite": "^7.3.6"
   }

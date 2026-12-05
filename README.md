@@ -83,7 +83,7 @@ npm ci
 npm pack
 ```
 
-把生成的 `.tgz` 发给安装者即可。安装包包含前端、Skill 和官方文档解析模块，DSH 可离线安装。若已从 Git 地址或未构建的源码目录添加插件，并遇到 `ERR_MODULE_NOT_FOUND` 和 `ascend-docs.js`，请用下面的 `.tgz` 安装命令替换原安装。
+把生成的 `.tgz` 发给安装者即可。安装包包含前端、Skill、官方文档解析模块和 SSH 宿主模块，DSH 可离线安装。若已从 Git 地址或未构建的源码目录添加插件，并遇到 `ERR_MODULE_NOT_FOUND` 和 `ascend-docs.js`，请用下面的 `.tgz` 安装命令替换原安装。
 
 ### DSH Desktop
 
@@ -116,3 +116,30 @@ dsh --profile model-deployment-demo
 `npm test` 运行任务契约、存储与服务的单元测试；`npm run check` 同时做类型检查。任务契约见 [docs/task-contract.md](docs/task-contract.md)。常驻服务骨架可用 `node dsh/task-service-cli.js --data ./deployments` 在控制机上独立启动，默认只监听 `127.0.0.1`。
 
 演示场景的部署状态、机器指标、日志和分析使用模拟数据。
+
+## SSH 基础设施
+
+Host 代码可通过 Cordis 的 `modelDeploymentSsh` 服务，或从 `dsh-plugin-model-deployment/ssh` 创建独立实例。接口支持连接复用、严格主机身份校验、SFTP 和流式命令执行。架构、TypeScript 用法、超时和取消语义见 [SSH 基础设施](docs/ssh.md)。
+
+### 可选集成 Demo
+
+准备一台已授权的 Linux 测试机。测试用户需要 SSH Exec、SFTP 以及在远端 `/tmp` 下创建和删除临时目录的权限。在本地环境配置以下变量，再从源码仓库运行 `npm run demo:ssh`。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `DSH_SSH_HOST` | 测试机地址 |
+| `DSH_SSH_PORT` | SSH 端口，默认 22 |
+| `DSH_SSH_USER` | SSH 用户名 |
+| `DSH_SSH_HOST_FINGERPRINT` | 通过可信渠道取得的 OpenSSH `SHA256:…` 主机指纹 |
+| `DSH_SSH_PASSWORD` | 密码认证时设置 |
+| `DSH_SSH_KEY_FILE` | 私钥认证时设置，为本地私钥文件路径 |
+| `DSH_SSH_KEY_PASSPHRASE` | 私钥需要口令时设置 |
+
+也可在 Git 忽略的 `.ssh-integration.local.env` 中配置变量，然后执行：
+
+```sh
+npm run build:host
+node --env-file=.ssh-integration.local.env scripts/ssh-integration.mjs
+```
+
+Demo 建立连接、在远端创建独占临时目录、通过 SFTP 上传脚本、分别显示实时 stdout 和 stderr、检查退出码，最后清理远端文件并断开连接。请把真实密码、私钥和口令留在本地凭据配置中。
