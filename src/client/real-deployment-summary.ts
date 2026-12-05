@@ -22,6 +22,7 @@ export interface RealDeploymentPlan {
     devices?: number[]
     npuCount?: number
     npuModel?: string
+    networkInterface?: string
   }[]
   links?: { source: string; target: string; type: 'http' | 'kv' | 'control'; protocol: string }[]
   image: string
@@ -30,6 +31,9 @@ export interface RealDeploymentPlan {
   acceptance: string
   distribution?: { target: string; destination: string; files: { name: string; sha256: string }[] }[]
 }
+
+export type DeploymentPlanPreview = Pick<RealDeploymentPlan, 'nodes' | 'links'>
+  & Partial<Pick<RealDeploymentPlan, 'image' | 'weights' | 'startup' | 'acceptance'>>
 
 export interface RealDeploymentTask extends OfficialSelection {
   id: string
@@ -48,17 +52,20 @@ const roles: Record<DeploymentRole, string> = {
   prefill: 'Prefill', decode: 'Decode', colocated: '同机部署', support: '辅助组件',
 }
 
-/** Only saved task allocations contribute graph components and links; registered machines are not graph data. */
-export function realDeploymentPlan(task: RealDeploymentTask | undefined): Partial<DeploymentPlan> {
-  if (!task) return {}
-  const { plan, planVersion } = task
-  if (!plan) return { id: task.id }
+export function realDeploymentPlan(task: RealDeploymentTask | undefined, preview?: DeploymentPlanPreview): Partial<DeploymentPlan> {
+  const plan = task?.plan ?? preview
+  if (!plan) return task ? { id: task.id } : {}
   const targets = new Set(plan.nodes.map(({ target }) => target))
+  const prefill = plan.nodes.filter(({ role }) => role === 'prefill').length
+  const decode = plan.nodes.filter(({ role }) => role === 'decode').length
+  const colocated = plan.nodes.filter(({ role }) => role === 'colocated').length
+  const mode = prefill && decode ? `${prefill}P${decode}D` : colocated && !prefill && !decode ? '同机部署' : undefined
   return {
-    id: task.id,
-    version: planVersion > 0 ? `v${planVersion}` : '',
+    id: task?.id ?? '',
+    version: task?.plan && task.planVersion > 0 ? `v${task.planVersion}` : '',
+    ...(mode && { mode }),
     machines: plan.nodes.map((node) => ({
-      id: node.target, target: node.target, hostname: node.hostname ?? node.target, ip: node.address ?? '',
+      id: node.target, target: task?.plan ? node.target : undefined, hostname: node.hostname ?? node.target, ip: node.address ?? '',
       npuCount: node.npuCount ?? 0, npuType: node.npuModel ?? '未知', online: false,
     })),
     components: plan.nodes.map((node) => ({
@@ -67,7 +74,12 @@ export function realDeploymentPlan(task: RealDeploymentTask | undefined): Partia
     })),
     connections: (plan.links ?? []).flatMap((link, index) => targets.has(link.source) && targets.has(link.target)
       ? [{ ...link, id: `link-${index}` }] : []),
-    parameters: { '容器镜像': plan.image, '模型权重': plan.weights, '启动顺序与条件': plan.startup, '验收标准': plan.acceptance },
+    parameters: {
+      ...(plan.image && { '容器镜像': plan.image }),
+      ...(plan.weights && { '模型权重': plan.weights }),
+      ...(plan.startup && { '启动顺序与条件': plan.startup }),
+      ...(plan.acceptance && { '验收标准': plan.acceptance }),
+    },
   }
 }
 
@@ -101,14 +113,15 @@ export const realDeploymentStatus = {
   cancelled: ['cancelled', '部署已取消'],
 } as const
 
-export function realDeploymentReview(plan?: RealDeploymentPlan, machines: TargetMachine[] = [], probe: ProbedMachine[] = []): DeploymentReviewItem[] {
-  const matched = probe.filter((row) => (plan?.nodes ?? machines).some(({ target }) =>
+export function realDeploymentReview(plan?: DeploymentPlanPreview, machines: TargetMachine[] = [], probe: ProbedMachine[] = []): DeploymentReviewItem[] {
+  const planNodes = plan?.nodes.length ? plan.nodes : undefined
+  const matched = probe.filter((row) => (planNodes ?? machines).some(({ target }) =>
     target === row.target || target === row.ssh))
   const failed = matched.filter((row) => !row.reachable)
   const review = (id: string, title: string, details: string[], warning = false): DeploymentReviewItem => ({
     id, title, details, status: warning ? 'warning' : 'pending', statusLabel: warning ? '探测有异常' : details.length ? '已记录' : '暂无记录',
   })
-  const hardware = plan?.nodes.map(({ hostname, target, npuModel, npuCount, devices }) =>
+  const hardware = planNodes?.map(({ hostname, target, npuModel, npuCount, devices }) =>
     [hostname ?? target, npuModel, npuCount !== undefined && `${npuCount} 个 NPU 设备`,
       devices?.length && `已分配设备 ${devices.join('、')}`].filter(Boolean).join(' · '))
     ?? machines.filter((machine) => machine.npuModel || machine.npuCount !== undefined).map((machine) =>
@@ -116,12 +129,15 @@ export function realDeploymentReview(plan?: RealDeploymentPlan, machines: Target
         machine.npuCount === undefined ? undefined : `${machine.npuCount} 个 NPU 设备`].filter(Boolean).join(' · '))
   return [
     review('hardware', '硬件与并行度', [...hardware, ...failed.map(({ target, error }) => `${target} · ${error || 'SSH 探测失败'}`)], failed.length > 0),
-    review('artifacts', '镜像与权重', plan ? [`镜像 ${plan.image}`, `权重 ${plan.weights}`] : []),
+    review('artifacts', '镜像与权重', [
+      ...(plan?.image ? [`镜像 ${plan.image}`] : []), ...(plan?.weights ? [`权重 ${plan.weights}`] : []),
+    ]),
     review('network', '网卡与节点互联', [
-      ...machines.flatMap(({ hostname, target, networkInterface }) => networkInterface ? [`${hostname ?? target} · ${networkInterface}`] : []),
+      ...new Set([...machines, ...(plan?.nodes ?? [])].flatMap(({ hostname, target, networkInterface }) =>
+        networkInterface ? [`${hostname ?? target} · ${networkInterface}`] : [])),
       ...(plan?.links ?? []).map(({ source, target, protocol }) => `${source} → ${target} · ${protocol}`),
     ]),
-    review('acceptance', '启动与验收', plan ? [plan.startup, plan.acceptance] : []),
+    review('acceptance', '启动与验收', [plan?.startup, plan?.acceptance].filter((value): value is string => Boolean(value))),
   ]
 }
 

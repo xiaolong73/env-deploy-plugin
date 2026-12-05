@@ -4,10 +4,10 @@ import { Meter, StatusIcon, statusText } from './ui'
 import { deploymentStages, type PlanDeliveryProgress } from './deployment-stages'
 import type { RealDeploymentTask } from './real-deployment-summary'
 
-export function DeploymentProgress({ phases, task, planDeliveryProgress, registeredCount, mock, selected }: {
-  phases: Phase[]; task?: RealDeploymentTask; planDeliveryProgress?: PlanDeliveryProgress; registeredCount: number; mock: boolean; selected: boolean
+export function DeploymentProgress({ phases, task, planDeliveryProgress, registeredCount, mock, selected, preview }: {
+  phases: Phase[]; task?: RealDeploymentTask; planDeliveryProgress?: PlanDeliveryProgress; registeredCount: number; mock: boolean; selected: boolean; preview?: boolean
 }) {
-  const { steps, current, ended } = deploymentStages({ phases, task, planDeliveryProgress, registeredCount, selected, mock })
+  const { steps, current, ended } = deploymentStages({ phases, task, planDeliveryProgress, registeredCount, selected, mock, preview })
   const completed = steps.filter(({ status }) => status === 'success').length
   const skipped = steps.filter(({ status }) => status === 'skipped').length
   const settled = completed + skipped

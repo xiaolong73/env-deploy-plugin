@@ -1,3 +1,5 @@
+import type { DeploymentPlanPreview } from './real-deployment-summary'
+
 export interface DeploymentSnippet {
   id: string
   title: string
@@ -47,6 +49,19 @@ export interface DeploymentResources {
 
 export function newMachine(id: number, role: MachineRole): DeploymentMachine {
   return { id, role, name: '', address: '', nic: '', npu: '', count: '' }
+}
+
+export function preparedDeploymentPreview(machines: DeploymentMachine[], resources: DeploymentResources): DeploymentPlanPreview {
+  return {
+    nodes: machines.map(({ name, address, role, nic, npu, count }) => ({
+      target: address.trim(), address: address.trim(), hostname: name.trim(), role, networkInterface: nic.trim(),
+      ...(npu.trim() && { npuModel: npu.trim() }),
+      ...(count.trim() && { npuCount: Number(count) }),
+    })),
+    image: `${resources.imageAction === 'pull' ? '拉取' : '复用'} ${resources.image.trim()}`,
+    weights: [resources.weightAction === 'download' ? `下载 ${resources.weightSource.trim()}` : '复用现有权重',
+      resources.weightRevision.trim(), resources.weightFormat.trim(), resources.weightPath.trim()].join(' · '),
+  }
 }
 
 export function machinesComplete(machines: DeploymentMachine[], disaggregated: boolean) {

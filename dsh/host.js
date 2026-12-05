@@ -12,6 +12,7 @@ import { registerModelInfoTool } from './tools/model-info.js'
 import { createDeploymentTaskService } from './service/deployment-task.js'
 import { requestTaskService } from './infrastructure/http/task-client.js'
 import { registerDeploymentTaskTool } from './tools/deployment-task-tool.js'
+import { registerDeploymentPreviewTool } from './tools/deployment-preview.js'
 import { registerMachineProbeTool } from './tools/machine-probe-tool.js'
 import { createMetricsSampler } from './service/metrics-sampler.js'
 import { metricsResource } from './infrastructure/http/metrics-resource.js'
@@ -86,6 +87,7 @@ export async function apply(ctx) {
   registerAscendTool(ctx, lookupDeployment)
   const deploymentTasks = createDeploymentTaskService({ request: requestTaskService, lookup: lookupDeployment })
   ctx.effect(() => registerModelInfoTool(ctx))
+  ctx.effect(() => registerDeploymentPreviewTool(ctx))
   ctx.effect(() => registerAscendMockTool(ctx))
   ctx.effect(() => registerAscendLogTool(ctx))
   ctx.effect(() => registerMachineInfoTool(ctx))

@@ -3,9 +3,10 @@ import { ArrowLeft, ArrowRight, Download } from 'lucide-react'
 import { MachineForm, ResourcesForm } from './DeploymentInputs'
 import {
   deploymentChecklist, environmentFields, fieldMachines, imageConfirmed, machinesComplete, machineRoleLabels, newMachine,
-  prepareSnippet, resolveEnvironment, snippetFileName, validEnvironmentValue, weightPathField, weightsConfirmed,
+  preparedDeploymentPreview, prepareSnippet, resolveEnvironment, snippetFileName, validEnvironmentValue, weightPathField, weightsConfirmed,
   type DeploymentResources, type DeploymentSnippet, type ResourceCandidates,
 } from './deployment-preparation'
+import type { DeploymentPlanPreview } from './real-deployment-summary'
 
 const steps = {
   machines: { number: 1, title: '填写目标机器', detail: '请提供实际部署机器的角色、IPv4、网卡和可用 NPU。' },
@@ -23,7 +24,7 @@ function downloadText(text: string, name: string, type = 'text/plain;charset=utf
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export function DeploymentPreparation({ snippets, model, version, source, candidates, disaggregated, prerequisites, onClose }: {
+export function DeploymentPreparation({ snippets, model, version, source, candidates, disaggregated, prerequisites, onClose, onPreview }: {
   snippets: DeploymentSnippet[]
   model: string
   version: string
@@ -32,6 +33,7 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
   disaggregated: boolean
   prerequisites?: ReactNode
   onClose: () => void
+  onPreview?: (plan: DeploymentPlanPreview) => void
 }) {
   const [selection, setSelection] = useState<string[]>(() => snippets.length === 1 ? [snippets[0].id] : [])
   const [machines, setMachines] = useState(() => disaggregated
@@ -70,6 +72,7 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
   function exportChecklist() {
     if (!approved || !complete) return
     downloadText(deploymentChecklist(model, version, source, prepared, machines, resources, candidates), `${model.replace(/[^A-Za-z0-9_.-]/g, '-')}-deployment.md`, 'text/markdown;charset=utf-8')
+    onPreview?.(preparedDeploymentPreview(machines, resources))
     setExported(true)
   }
 
@@ -173,7 +176,7 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
         <button className="secondary-button" type="button" onClick={() => changeStep('configure')}>修改配置</button>
         <button className="primary-button" type="button" disabled={!approved} onClick={exportChecklist}><Download size={15} />确认并导出部署清单</button>
       </footer>
-      {exported && <p role="status">已生成下载。请按原文章节核对执行顺序和前置依赖。</p>}
+      {exported && <p role="status">{onPreview ? '已导出清单，并同步方案预览到总览。' : '已生成下载。请按原文章节核对执行顺序和前置依赖。'}</p>}
     </div>}
   </section>
 }

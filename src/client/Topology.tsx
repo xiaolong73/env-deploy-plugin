@@ -94,9 +94,9 @@ function createLayout(components: Component[], connections: Connection[]) {
   }))
 }
 
-export function Topology({ plan, runtime, navigate, real, savedPlan, registered }: {
+export function Topology({ plan, runtime, navigate, real, savedPlan, preview, registered }: {
   plan: DeploymentPlan; runtime: DeploymentRuntime; navigate: (destination: Destination) => void
-  real: boolean; savedPlan: boolean; registered?: SessionOperationsData['machines']
+  real: boolean; savedPlan: boolean; preview?: boolean; registered?: SessionOperationsData['machines']
 }) {
   const [selectedId, setSelectedId] = useState<string>()
   const positions = useMemo(() => createLayout(plan.components, plan.connections), [plan.components, plan.connections])
@@ -142,7 +142,7 @@ export function Topology({ plan, runtime, navigate, real, savedPlan, registered 
     }]
   })
 
-  if (real && !savedPlan) return <section className="surface topology-card" id="topology" aria-labelledby="topology-title">
+  if (real && !savedPlan && !preview) return <section className="surface topology-card" id="topology" aria-labelledby="topology-title">
     <header className="card-header">
       <div className="card-title"><Server size={18} /><h3 id="topology-title">已登记机器</h3></div>
       <span className="version-chip">非部署拓扑</span>
@@ -159,7 +159,8 @@ export function Topology({ plan, runtime, navigate, real, savedPlan, registered 
   return <section className="surface topology-card" id="topology" aria-labelledby="topology-title">
     <header className="card-header">
       <div className="card-title"><Network size={18} /><h3 id="topology-title">部署拓扑</h3></div>
-      {plan.version && <span className="version-chip">方案 {plan.version}{real ? ' · 分配图' : ''}</span>}
+      {preview ? <span className="version-chip">方案预览</span>
+        : plan.version && <span className="version-chip">方案 {plan.version}{real ? ' · 分配图' : ''}</span>}
     </header>
     <div className="topology-canvas">
       {nodes.length > 0 ? <ReactFlow<TopologyNode, Edge>
@@ -190,9 +191,10 @@ export function Topology({ plan, runtime, navigate, real, savedPlan, registered 
         </div>
         {selected.placements.map((placement) => <div key={placement.machineId}>
           {real && <small className="mono">{placement.devices.length ? `分配 NPU：${placement.devices.join('、')}` : '未指定 NPU 设备'}</small>}
-          <button className="text-button" onClick={() => navigate({ tab: 'monitoring', machineId: placement.machineId })}><Activity size={14} />{placement.machineId} 监控</button>
+          {!preview && <button className="text-button" onClick={() => navigate({ tab: 'monitoring', machineId: placement.machineId })}>
+            <Activity size={14} />{placement.machineId} 监控</button>}
         </div>)}
-        <button className="text-button" onClick={() => navigate(real ? { tab: 'logs', logMode: 'service' } : { tab: 'logs', filter: { componentId: selected.id } })}><Terminal size={14} />{real ? '打开服务日志' : '查看组件日志'}</button>
+        {!preview && <button className="text-button" onClick={() => navigate(real ? { tab: 'logs', logMode: 'service' } : { tab: 'logs', filter: { componentId: selected.id } })}><Terminal size={14} />{real ? '打开服务日志' : '查看组件日志'}</button>}
       </div>}
     </div>
     <div className="topology-footer">
@@ -200,7 +202,8 @@ export function Topology({ plan, runtime, navigate, real, savedPlan, registered 
         {types.map((type) => <span key={type}><i className={`legend-line line-${type}`} />{connectionName[type]}</span>)}
         {!real && <span><i className="legend-line line-pending" />未就绪</span>}
       </div>
-      {nodes.length > 0 && <span className="small quiet">{real ? '拓扑来自任务方案，不代表服务已就绪' : '点击组件查看监控和日志'}</span>}
+      {nodes.length > 0 && <span className="small quiet">{preview ? '显示方案中已填写的节点与链路'
+        : real ? '拓扑来自任务方案，不代表服务已就绪' : '点击组件查看监控和日志'}</span>}
     </div>
   </section>
 }

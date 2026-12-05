@@ -5,7 +5,7 @@ import { Badge, deploymentApprovalCopy, Disclosure, Meter } from './ui'
 import { DeploymentProgress } from './DeploymentProgress'
 import { PlanDistribution, type SessionOperationsData } from './SessionOperations'
 import { Topology } from './Topology'
-import { realDeploymentApproval, realDeploymentHistory, realDeploymentReview, type RealDeploymentTask } from './real-deployment-summary'
+import { realDeploymentApproval, realDeploymentHistory, realDeploymentReview, type DeploymentPlanPreview, type RealDeploymentTask } from './real-deployment-summary'
 import { orderedRuns, RunList, RunLoadStatus } from './DeploymentRuns'
 import type { DeploymentRuns } from './use-deployment-runs'
 
@@ -22,7 +22,7 @@ const artifactRows = [
   { id: 'scripts', name: '脚本分发', Icon: FileCode2 },
 ]
 
-export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, confirm, operations, mock, realTask, runMonitor }: {
+export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, confirm, operations, mock, realTask, previewPlan, runMonitor }: {
   source: string
   selectedPlan?: ReactNode
   snapshot: Snapshot
@@ -32,6 +32,7 @@ export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, c
   operations?: SessionOperationsData
   mock: boolean
   realTask?: RealDeploymentTask
+  previewPlan?: DeploymentPlanPreview
   runMonitor: DeploymentRuns
 }) {
   const { plan, runtime } = snapshot
@@ -43,7 +44,8 @@ export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, c
     ['任务 ID', plan.id || (!mock && plan.model ? '未创建部署任务' : '')],
   ]
   const taskApproval = realDeploymentApproval(realTask, Boolean(realTask && operations?.planApprovalActive))
-  const reviewItems = mock ? snapshot.review : realDeploymentReview(realTask?.plan, operations?.machines, operations?.probe)
+  const planDetails = realTask?.plan ?? previewPlan
+  const reviewItems = mock ? snapshot.review : realDeploymentReview(planDetails, operations?.machines, operations?.probe)
   const history = mock ? snapshot.history : realDeploymentHistory(realTask)
   const failedSteps = Object.entries(realTask?.steps ?? {}).filter(([, step]) => step.status === 'failed' || step.status === 'warning')
   const targetNames = plan.machines.length ? plan.machines.map(({ hostname }) => hostname)
@@ -76,8 +78,10 @@ export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, c
       </header>
       <div className="review-banner">
         <div>
-          <strong>{mock && awaitingApproval ? approval.title : !mock && plan.version ? `方案 ${plan.version} · ${taskApproval.label}` : '审批状态'}</strong>
-          <p role={!mock ? 'status' : undefined}>{mock ? (awaitingApproval ? (skillMode ? '请在当前对话中完成本阶段确认。' : approval.detail) : '当前没有待确认的部署阶段。') : taskApproval.detail}</p>
+          <strong>{mock && awaitingApproval ? approval.title : previewPlan ? '方案预览' : !mock && plan.version ? `方案 ${plan.version} · ${taskApproval.label}` : '审批状态'}</strong>
+          <p role={!mock ? 'status' : undefined}>{mock ? (awaitingApproval ? (skillMode ? '请在当前对话中完成本阶段确认。' : approval.detail) : '当前没有待确认的部署阶段。')
+            : previewPlan ? '已同步当前方案。实际部署前，请在对话中保存任务方案并完成审批。'
+              : !realTask?.plan && selectedPlan ? '已选官方章节，尚未同步本次部署方案。' : taskApproval.detail}</p>
         </div>
         <div className="review-actions">
           <button className="secondary-button" disabled={!plan.scripts.length && !operations?.scripts?.length && !operations?.delivery && !operations?.batchDelivery} onClick={() => navigate({ tab: 'scripts' })}>审阅脚本 <ArrowRight size={14} /></button>
@@ -89,8 +93,10 @@ export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, c
       {realTask?.plan?.distribution && <PlanDistribution targets={realTask.plan.distribution} />}
     </section>
 
-    <DeploymentProgress phases={runtime.phases} task={realTask} planDeliveryProgress={operations?.planDeliveryProgress} registeredCount={operations?.machines?.length ?? 0} mock={mock} selected={Boolean(selectedPlan)} />
-    <Topology key={`${plan.id}:${plan.version}`} plan={plan} runtime={runtime} navigate={navigate} real={!mock} savedPlan={Boolean(realTask?.plan)} registered={operations?.machines} />
+    <DeploymentProgress phases={runtime.phases} task={realTask} planDeliveryProgress={operations?.planDeliveryProgress} registeredCount={operations?.machines?.length ?? 0}
+      mock={mock} selected={Boolean(selectedPlan)} preview={Boolean(previewPlan)} />
+    <Topology key={`${plan.id}:${plan.version}`} plan={plan} runtime={runtime} navigate={navigate} real={!mock}
+      savedPlan={Boolean(realTask?.plan)} preview={Boolean(previewPlan?.nodes.length)} registered={operations?.machines} />
 
     <Disclosure title="官方部署方案" id="official-plan" meta={selectedPlan ? '已选章节' : '待选择'}>
       {selectedPlan ?? <p className="muted">{plan.model && !plan.id ? '请在当前对话确认文档版本并选择官方章节。' : '暂无已选官方章节'}</p>}
@@ -147,9 +153,9 @@ export function Overview({ snapshot, source, selectedPlan, navigate, askAgent, c
         {!mock && <div className="artifact-list">
           <Badge status={realTask?.steps?.prepare?.status ?? 'pending'} />
           <p className="run-notice">{realTask?.steps?.prepare?.detail ?? '暂无任务级资源准备记录。独立脚本执行记录请到脚本页查看。'}</p>
-          {realTask?.plan && <dl className="detail-grid">
-            <div><dt>模型权重</dt><dd className="mono">{realTask.plan.weights}</dd></div>
-            <div><dt>容器镜像</dt><dd className="mono">{realTask.plan.image}</dd></div>
+          {(planDetails?.image || planDetails?.weights) && <dl className="detail-grid">
+            {planDetails.weights && <div><dt>模型权重</dt><dd className="mono">{planDetails.weights}</dd></div>}
+            {planDetails.image && <div><dt>容器镜像</dt><dd className="mono">{planDetails.image}</dd></div>}
           </dl>}
         </div>}
         {mock && <div className="artifact-list">

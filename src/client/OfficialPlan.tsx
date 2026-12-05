@@ -3,6 +3,7 @@ import { ArrowRight, ArrowUpRight, Clipboard, FileCode2 } from 'lucide-react'
 import { DeploymentPreparation } from './DeploymentPreparation'
 import type { DeploymentSnippet } from './deployment-preparation'
 import type { ResourceCandidates } from './deployment-preparation'
+import type { DeploymentPlanPreview } from './real-deployment-summary'
 import { copyText } from './ui'
 import { officialDeploymentMode } from '../../dsh/shared/official-summary.js'
 
@@ -93,8 +94,9 @@ function deploymentSnippets(sections: Section[]): DeploymentSnippet[] {
   })
 }
 
-export function OfficialPlan({ model, section, version, onMode }: {
+export function OfficialPlan({ model, section, version, onMode, onPreview }: {
   model: string; section: string; version: string; onMode?: (mode: string, source: string) => void
+  onPreview?: (plan: DeploymentPlanPreview) => void
 }) {
   const [result, setResult] = useState<PlanResult>()
   const [error, setError] = useState('')
@@ -139,7 +141,7 @@ export function OfficialPlan({ model, section, version, onMode }: {
           <DeploymentPreparation snippets={snippets} model={model} version={result.version} source={result.selected.url} onClose={() => {
             setPreparation('closed')
             requestAnimationFrame(() => configureButton.current?.focus())
-          }} candidates={result.resources}
+          }} candidates={result.resources} onPreview={onPreview}
             prerequisites={hardwareNotes.length > 0 && <details className="surface official-doc-section">
               <summary>核对官方硬件与前提条件</summary>
               <div>{hardwareNotes.map((entry) => <DocumentSection key={entry.url} section={entry} />)}</div>

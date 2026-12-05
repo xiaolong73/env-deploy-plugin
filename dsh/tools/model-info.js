@@ -1,5 +1,4 @@
-const modelIdPattern = '^[A-Za-z0-9][A-Za-z0-9._/+\\-]{0,95}$'
-const modelId = new RegExp(modelIdPattern)
+import { deploymentModelId } from '../domain/deployment-plan.js'
 
 export function registerModelInfoTool(ctx) {
   return ctx.tools.register({
@@ -8,7 +7,7 @@ export function registerModelInfoTool(ctx) {
     parameters: {
       type: 'object', required: ['model'], additionalProperties: false,
       properties: {
-        model: { type: 'string', pattern: modelIdPattern, description: '用户指定的目标模型 ID，保留仓库名、版本和变体。不是当前对话使用的模型。' },
+        model: { type: 'string', pattern: deploymentModelId.source, description: '用户指定的目标模型 ID，保留仓库名、版本和变体。不是当前对话使用的模型。' },
       },
     },
     output: {
@@ -18,7 +17,7 @@ export function registerModelInfoTool(ctx) {
     },
     execute({ model }, { agent }) {
       if (!agent?.session?.id) throw new Error('请在 DSH 会话中登记待部署模型。')
-      if (typeof model !== 'string' || !modelId.test(model)) throw new Error('请提供有效的目标模型 ID。')
+      if (typeof model !== 'string' || !deploymentModelId.test(model)) throw new Error('请提供有效的目标模型 ID。')
       return { model }
     },
   })

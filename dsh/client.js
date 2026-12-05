@@ -118,6 +118,33 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function latestPreview(entries, calls) {
+      for (let index = entries.length - 1; index >= 0; index--) {
+        const event = entries[index].event
+        if (event?.type !== 'tool/result' || event.data.message.isError) continue
+        const preview = toolPayload(event.data, calls, 'record_ascend_deployment_plan', 'modelDeploymentPreview')
+        if (preview?.model && preview.version && preview.section && Array.isArray(preview.plan?.nodes)) {
+          const { plan, ...selection } = preview
+          return { seq: event.seq, ...selection, plan }
+        }
+      }
+    }
+
+    function sameSelection(left, right) {
+      return left.model === right.model && left.version === right.version && left.section === right.section
+    }
+
+    function matchesMockPlan(job, selection) {
+      const plan = job?.task?.plan
+      if (!plan || plan.docsVersion !== selection.version) return false
+      if (selection.source) return plan.section === selection.source
+      try {
+        return decodeURIComponent(new URL(plan.section).hash.slice(1)) === decodeURIComponent(selection.section)
+      } catch {
+        return false
+      }
+    }
+
     function restorePlan(job, previous, entries, calls) {
       if (!job?.task?.evidence.save_plan || job.task.plan) return job
       const task = job.task
@@ -240,18 +267,22 @@ window.__ModuleLoader__.load({
           // The sidebar body slot injects tabInfo, not a top-level sessionId.
           const sessionId = useSyncExternalStore(subscribeCurrent, currentSessionId)
           const state = useSyncExternalStore(subscribe, () => sessions.get(sessionId))
-          const { job: latestJob, official: latestOfficial, real: latestReal, registration, machines, probe, delivery, batchDelivery, scripts, progress, logView, runView, planApproval, taskDelivery, hasMore } = state ?? {}
+          const { job: latestJob, official: latestOfficial, real: latestReal, preview, registration, machines, probe, delivery, batchDelivery, scripts, progress, logView, runView, planApproval, taskDelivery, hasMore } = state ?? {}
           const jobModel = latestJob?.task?.model ?? latestJob?.model
           const realContext = latestReal && { seq: latestReal.seq, model: latestReal.task.model }
-          const context = [{ seq: latestJob?.seq, model: jobModel }, realContext, latestOfficial, registration]
+          const context = [{ seq: latestJob?.seq, model: jobModel }, realContext, preview, latestOfficial, registration]
             .filter((item) => item?.model).sort((left, right) => right.seq - left.seq)[0]
           const model = latestReal?.task.status === 'running' ? latestReal.task.model : context?.model
           const selected = latestOfficial?.model === model ? latestOfficial : undefined
           const real = latestReal && latestReal.task.model === model && (latestReal.task.status === 'running' || !selected ||
             selected.seq < latestReal.seq || (selected.section === latestReal.task.section && selected.version === latestReal.task.version))
             && !(jobModel === model && latestJob.seq > latestReal.seq && latestReal.task.status !== 'running') ? latestReal : undefined
-          const job = !real && jobModel === model && (!selected || (latestJob?.seq ?? -1) > selected.seq) ? latestJob : undefined
-          const official = real?.task ?? selected
+          const draft = preview && preview.model === model && (!selected || sameSelection(preview, selected) || preview.seq > selected.seq)
+            && (!real || sameSelection(preview, real.task)) ? preview : undefined
+          const job = !real && jobModel === model && (!draft || (latestJob?.seq ?? -1) > draft.seq)
+            && (!selected || (latestJob?.seq ?? -1) > selected.seq || matchesMockPlan(latestJob, selected)) ? latestJob : undefined
+          const official = real?.task ?? (draft && (!selected || !sameSelection(draft, selected))
+            ? { model: draft.model, version: draft.version, section: draft.section } : selected)
           const frame = useRef(null)
           const sendSession = useRef(undefined)
           // 版本戳：插件重新构建后 iframe 地址变化，浏览器会加载新产物。
@@ -277,6 +308,7 @@ window.__ModuleLoader__.load({
                 sessionConnected: Boolean(sessionId),
                 task: job?.task,
                 realTask: real?.task,
+                planPreview: !job && !real?.task.plan && draft ? { seq: draft.seq, plan: draft.plan } : undefined,
                 planApprovalActive: Boolean(real && planApproval === `${real.task.id}:${real.task.planVersion}`),
                 planDeliveryProgress: real && taskDelivery?.startsWith([real.task.id, real.task.planVersion, ''].join(':')) ? taskDelivery.split(':').at(-1) : undefined,
                 batchDelivery: batchDelivery?.record,
@@ -314,7 +346,7 @@ window.__ModuleLoader__.load({
               sendSession.current = undefined
               window.removeEventListener('message', onReady)
             }
-          }, [sessionId, job, official, real, model, machines, probe, delivery, batchDelivery, scripts, progress, logView, runView, planApproval, taskDelivery, hasMore])
+          }, [sessionId, job, official, real, draft, model, machines, probe, delivery, batchDelivery, scripts, progress, logView, runView, planApproval, taskDelivery, hasMore])
 
           if (!ready) {
             return createElement('div', { style: { padding: '14px', fontSize: '12px', opacity: 0.65 } }, '正在加载部署工作台…')
@@ -379,6 +411,7 @@ window.__ModuleLoader__.load({
               const latestJob = merge(latestDeployment(candidates, calls), previous.job)
               const job = restorePlan(latestJob, previous.job, entries, calls)
               const real = latestRealTask(candidates, calls, replacing ? merge(undefined, previous.real) : previous.real)
+              const preview = merge(latestPreview(candidates, calls), previous.preview)
               const official = merge(latestDeployment(candidates, calls, true), previous.official)
               const registration = merge(latestModelRegistration(candidates, calls), previous.registration)
               const machines = merge(operations.machines, previous.machines)
@@ -394,12 +427,12 @@ window.__ModuleLoader__.load({
               const progress = deliveryProgress(entries, delivery)
               const taskDelivery = deliveryProgress(entries, undefined, true)
               if (hasMore === previous.hasMore && oldestSeq === previous.oldestSeq && probe === previous.probe && taskDelivery === previous.taskDelivery && planApproval === previous.planApproval && batchDelivery === previous.batchDelivery && real === previous.real && runView === previous.runView && logView === previous.logView && job === previous.job && official === previous.official && machines === previous.machines
-                && registration === previous.registration && delivery === previous.delivery && scripts === previous.scripts && progress === previous.progress) return
-              if (hasMore || job || official || real || registration || machines || probe || delivery || batchDelivery || scripts || logView || runView || progress || planApproval || taskDelivery) sessions.set(sessionId, { job, official, real, registration, machines, probe, delivery, batchDelivery, scripts, batches, progress, logView, runView, planApproval, taskDelivery, hasMore, oldestSeq })
+                && preview === previous.preview && registration === previous.registration && delivery === previous.delivery && scripts === previous.scripts && progress === previous.progress) return
+              if (hasMore || job || official || real || preview || registration || machines || probe || delivery || batchDelivery || scripts || logView || runView || progress || planApproval || taskDelivery) sessions.set(sessionId, { job, official, real, preview, registration, machines, probe, delivery, batchDelivery, scripts, batches, progress, logView, runView, planApproval, taskDelivery, hasMore, oldestSeq })
               else sessions.delete(sessionId)
               for (const listener of listeners) listener()
             }
-              const unsubscribe = events.subscribe(() => update())
+            const unsubscribe = events.subscribe(() => update())
             releaseSession = () => { unsubscribe(); reference.release() }
             update(true)
           }

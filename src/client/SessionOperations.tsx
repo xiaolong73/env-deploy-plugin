@@ -110,7 +110,7 @@ function MachineList({ targets, source, titleId }: {
   </section>
 }
 
-export function Machines({ operations, snapshot, realPlan }: { operations?: SessionOperationsData; snapshot?: Snapshot; realPlan: boolean }) {
+export function Machines({ operations, snapshot, realPlan, preview }: { operations?: SessionOperationsData; snapshot?: Snapshot; realPlan: boolean; preview?: boolean }) {
   const registered: TargetMachine[] = operations?.machines
     ?? (operations?.delivery ? [{ target: operations.delivery.target }] : [])
   const planned: TargetMachine[] = (snapshot?.plan.machines ?? []).map(({ target, hostname, ip, npuType, npuCount }) => ({
@@ -137,7 +137,7 @@ export function Machines({ operations, snapshot, realPlan }: { operations?: Sess
 
   const source = registered.length
     ? (operations?.probe?.length ? '机器探测' : operations?.machines ? '对话提供' : '交付记录')
-    : (realPlan ? '已保存任务方案' : snapshot?.mode === 'skill-mock' ? '模拟探测' : '演示数据')
+    : (realPlan ? '已保存任务方案' : preview ? '方案预览' : snapshot?.mode === 'skill-mock' ? '模拟探测' : '演示数据')
 
   return <div className="tab-content">
     <MachineList targets={targets} source={source} titleId="target-machines-title" />

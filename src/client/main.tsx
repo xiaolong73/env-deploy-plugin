@@ -17,7 +17,7 @@ import { approveJob, jobFinished, jobFromLocation, workflowSnapshot, type DemoJo
 import { skillSnapshot, type SkillTask } from './skill-workflow'
 import type { SessionOperationsData } from './SessionOperations'
 import { ascendFramework } from '../../dsh/shared/official-summary.js'
-import { realDeploymentElapsed, realDeploymentPlan, realDeploymentStatus, type OfficialSelection, type RealDeploymentTask } from './real-deployment-summary'
+import { realDeploymentElapsed, realDeploymentPlan, realDeploymentStatus, type DeploymentPlanPreview, type OfficialSelection, type RealDeploymentTask } from './real-deployment-summary'
 import './styles.css'
 
 const locationParams = new URLSearchParams(window.location.search)
@@ -31,6 +31,8 @@ function App({ embedded }: { embedded: boolean }) {
   const [operations, setOperations] = useState<SessionOperationsData>()
   const [job, setJob] = useState<DemoJob | undefined>(() => jobFromLocation(new URLSearchParams(window.location.search)))
   const [realTask, setRealTask] = useState<RealDeploymentTask>()
+  const [sessionPreview, setSessionPreview] = useState<{ seq: number; plan: DeploymentPlanPreview }>()
+  const [formPreview, setFormPreview] = useState<{ key: string; sessionSeq?: number; plan: DeploymentPlanPreview }>()
   const [official, setOfficial] = useState<OfficialSelection | undefined>(() => embedded && initialSection && initialOfficialModel
 
     ? { model: initialOfficialModel, version: initialVersion, section: initialSection } : undefined)
@@ -61,19 +63,23 @@ function App({ embedded }: { embedded: boolean }) {
   const officialSource = official?.source ?? matchingOfficial?.source
   const pending = pendingModel ? pendingModelSnapshot(pendingModel) : undefined
   const currentReal = sessionView && !snapshot && realTask?.model === pendingModel ? realTask : undefined
-  const taskPlan = useMemo(() => realDeploymentPlan(currentReal), [currentReal])
+  const previewPlan = sessionView && !snapshot && !currentReal?.plan
+    ? (formPreview?.key === officialKey && formPreview.sessionSeq === sessionPreview?.seq ? formPreview.plan : sessionPreview?.plan)
+    : undefined
+  const taskPlan = useMemo(() => realDeploymentPlan(currentReal, previewPlan), [currentReal, previewPlan])
   const [realStatus, realLabel] = currentReal?.status === 'awaiting-approval' && currentReal.approvalState === 'approved'
     ? ['success', '方案已批准 · 待开始'] as const
     : currentReal?.status === 'awaiting-approval' && currentReal.approvalState === 'denied' && !operations?.planApprovalActive
       ? ['warning', '方案未获批准'] as const
-      : currentReal ? realDeploymentStatus[currentReal.status] : ['pending', official ? '已选官方方案' : '待制定方案'] as const
+      : previewPlan && (!currentReal || currentReal.status === 'planning') ? ['pending', '方案预览已同步'] as const
+        : currentReal ? realDeploymentStatus[currentReal.status] : ['pending', official ? '已选官方方案' : '待制定方案'] as const
   const displaySnapshot: Snapshot | undefined = snapshot ?? (pending && {
     ...pending,
     plan: { ...pending.plan, ...taskPlan,
       sources: official && officialSource ? [{ name: `vLLM Ascend ${official.version}`, section: official.section, url: officialSource }] : [],
       parameters: { ...(official && { '官方文档版本': official.version }), ...taskPlan.parameters },
       framework: currentReal?.framework ?? (official ? official.framework ?? ascendFramework : ''),
-      mode: currentReal?.deploymentMode || official?.deploymentMode || matchingOfficial?.mode || '' },
+      mode: taskPlan.mode || currentReal?.deploymentMode || official?.deploymentMode || matchingOfficial?.mode || '' },
     runtime: { ...pending.runtime, status: realStatus, statusLabel: realLabel,
       elapsed: currentReal ? realDeploymentElapsed(currentReal, now) : '',
       verification: currentReal?.steps?.verify?.detail ?? (currentReal?.status === 'succeeded'
@@ -88,10 +94,11 @@ function App({ embedded }: { embedded: boolean }) {
     const receive = (event: MessageEvent) => {
       if (event.origin !== origin || event.source !== window.parent) return
       if (event.data?.type !== 'model-deployment:session') return
-      const { task, realTask, official, model, demo, machines, probe, delivery, batchDelivery, scripts, olderScripts, progress, logView, runView, planApprovalActive, planDeliveryProgress } = event.data
+      const { task, realTask, planPreview, official, model, demo, machines, probe, delivery, batchDelivery, scripts, olderScripts, progress, logView, runView, planApprovalActive, planDeliveryProgress } = event.data
       setSessionConnected(event.data.sessionConnected !== false)
       setSkillTask(task)
       setRealTask(realTask)
+      setSessionPreview(planPreview)
       setNow(Date.now())
       setOfficial(official)
       setRegisteredModel(model)
@@ -234,7 +241,8 @@ function App({ embedded }: { embedded: boolean }) {
   }
   const npuCount = [...assignedNpus.values()].reduce((count, devices) => count + devices.size, 0)
   const selectedPlan = sessionView && official
-    ? <OfficialPlan key={officialKey} {...official} onMode={resolveMode} />
+    ? <OfficialPlan key={officialKey} {...official} onMode={resolveMode}
+        onPreview={currentReal?.plan ? undefined : (plan) => setFormPreview({ key: officialKey, sessionSeq: sessionPreview?.seq, plan })} />
     : undefined
 
   return <div className={`app ${embedded ? 'app-embedded' : agentOpen ? 'with-agent' : 'without-agent'}`}>
@@ -274,7 +282,8 @@ function App({ embedded }: { embedded: boolean }) {
                 : '此会话当前没有同步到部署记录。请打开原部署会话；如为长会话，可向 Agent 查询原任务 ID，或重新同步已登记的机器与脚本。'}</p>}
           <DeploymentPanel snapshot={displaySnapshot} selectedPlan={selectedPlan} destination={navigation.destination} navigationId={navigation.id} navigate={navigate}
             askAgent={askAgent} confirm={snapshot && !skillMode && (embedded || activeJob) ? openApproval : undefined}
-            source={skillMode ? 'Skill 演练 · Mock' : example || activeJob ? '演示数据' : '当前会话'} operations={sessionView ? operations : undefined} realTask={currentReal} />
+            source={skillMode ? 'Skill 演练 · Mock' : example || activeJob ? '演示数据' : '当前会话'} operations={sessionView ? operations : undefined}
+            realTask={currentReal} previewPlan={previewPlan} />
         </div>
         <div className="workbench-view" id="testing-workbench-view" hidden={workbench !== 'testing'}>
           <TestingPanel />

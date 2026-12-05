@@ -10,7 +10,7 @@ import { WorkbenchTabs } from './WorkbenchTabs'
 import { Badge } from './ui'
 import { BatchDistribution, DistributionFiles, Machines, sessionMachines, type SessionOperationsData } from './SessionOperations'
 import { useDeploymentRuns } from './use-deployment-runs'
-import type { RealDeploymentTask } from './real-deployment-summary'
+import type { DeploymentPlanPreview, RealDeploymentTask } from './real-deployment-summary'
 
 export const tabs = [
   { id: 'overview', label: '总览', Icon: LayoutGrid },
@@ -20,7 +20,7 @@ export const tabs = [
   { id: 'logs', label: '日志', Icon: ScrollText },
 ] as const
 
-export function DeploymentPanel({ snapshot, selectedPlan, destination, navigationId, navigate, askAgent, confirm, source, operations, realTask }: {
+export function DeploymentPanel({ snapshot, selectedPlan, destination, navigationId, navigate, askAgent, confirm, source, operations, realTask, previewPlan }: {
   snapshot?: Snapshot
   selectedPlan?: ReactNode
   destination: Destination
@@ -31,6 +31,7 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
   source: string
   operations?: SessionOperationsData
   realTask?: RealDeploymentTask
+  previewPlan?: DeploymentPlanPreview
 }) {
   const scroll = useRef<HTMLDivElement>(null)
   const view = snapshot ?? emptySnapshot
@@ -95,10 +96,11 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
       <div className="panel-container">
         <div hidden={destination.tab !== 'overview'}>
           <Overview snapshot={view} source={source} selectedPlan={selectedPlan}
-            navigate={navigate} askAgent={askAgent} confirm={confirm} operations={viewOperations} mock={mock} realTask={realTask} runMonitor={runMonitor} />
+            navigate={navigate} askAgent={askAgent} confirm={confirm} operations={viewOperations} mock={mock} realTask={realTask}
+            previewPlan={previewPlan} runMonitor={runMonitor} />
         </div>
         <Fragment key={navigationId}>
-          {destination.tab === 'machines' && <Machines operations={viewOperations} snapshot={snapshot} realPlan={Boolean(realTask?.plan)} />}
+          {destination.tab === 'machines' && <Machines operations={viewOperations} snapshot={snapshot} realPlan={Boolean(realTask?.plan)} preview={Boolean(previewPlan)} />}
           {destination.tab === 'scripts' && <div className="tab-content">
             <Scripts plan={view.plan} localScripts={localScripts} executions={view.runtime.scriptExecutions}
               initialScriptId={destination.scriptId} navigate={navigate} runMonitor={runMonitor} mock={mock} olderScripts={operations?.olderScripts} />

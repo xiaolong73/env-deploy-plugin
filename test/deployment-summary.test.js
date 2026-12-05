@@ -7,14 +7,37 @@ import { officialDeploymentMode } from '../dsh/shared/official-summary.js'
 import { createDeploymentTaskService } from '../dsh/service/deployment-task.js'
 import { registerDeploymentTaskTool } from '../dsh/tools/deployment-task-tool.js'
 import { openTaskStore } from '../dsh/infrastructure/storage/task-store.js'
-import { realDeploymentElapsed, realDeploymentHistory, realDeploymentReview } from '../src/client/real-deployment-summary.ts'
+import { realDeploymentElapsed, realDeploymentHistory, realDeploymentPlan, realDeploymentReview } from '../src/client/real-deployment-summary.ts'
 import { deploymentStages } from '../src/client/deployment-stages.ts'
+import { preparedDeploymentPreview } from '../src/client/deployment-preparation.ts'
+import { validateDeploymentPlan, validateDeploymentPreview } from '../dsh/domain/deployment-plan.js'
 
 test('官方部署方式只显示可从章节确认的数据', () => {
   assert.equal(officialDeploymentMode({ topology: '2:1', title: 'A3' }), '2P1D')
   assert.equal(officialDeploymentMode({ title: '单实例部署' }), '单实例')
   assert.equal(officialDeploymentMode({ title: 'PD 分离部署' }), 'PD 分离')
   assert.equal(officialDeploymentMode({ title: '部署指南' }), '')
+})
+
+test('已确认的表单配置可投影成总览预览，不设置任务 ID、审批或采样目标', () => {
+  const preview = preparedDeploymentPreview([
+    { name: 'node-p', address: '192.0.2.2', role: 'prefill', nic: 'eth0', npu: 'Ascend910', count: '8' },
+    { name: 'node-d', address: '192.0.2.3', role: 'decode', nic: 'eth1', npu: 'Ascend910', count: '8' },
+  ], {
+    image: 'registry.test/vllm:1', imageAction: 'pull', weightAction: 'reuse',
+    weightRevision: 'main', weightFormat: 'safetensors', weightPath: '/models/flash',
+  })
+  const plan = realDeploymentPlan(undefined, validateDeploymentPreview(preview))
+  assert.equal(plan.mode, '1P1D')
+  assert.equal(plan.id, '')
+  assert.equal(plan.version, '')
+  assert.equal(plan.machines[0].target, undefined)
+  assert.equal(plan.parameters['容器镜像'], '拉取 registry.test/vllm:1')
+  assert.match(plan.parameters['模型权重'], /models\/flash/)
+  assert.deepEqual(realDeploymentReview(preview).find(({ id }) => id === 'network').details, ['node-p · eth0', 'node-d · eth1'])
+  assert.equal(deploymentStages({ preview: true }).steps.find(({ id }) => id === 'plan').status, 'pending')
+  assert.throws(() => validateDeploymentPlan(preview), /分发清单/)
+  assert.throws(() => validateDeploymentPreview({ nodes: [], links: [{ source: 'p', target: 'd', type: 'kv', protocol: 'HCCL' }] }), /链路两端/)
 })
 
 test('真实部署保存同一 ID 和起止时间，并与其他会话及日志任务隔离', async () => {

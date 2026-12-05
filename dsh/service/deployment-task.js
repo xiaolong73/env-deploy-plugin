@@ -1,8 +1,7 @@
 import { isTaskId } from '../domain/contract.js'
 import { ascendFramework, officialDeploymentMode } from '../shared/official-summary.js'
-import { validateDeploymentPlan } from '../domain/deployment-plan.js'
+import { deploymentModelId, validateDeploymentPlan } from '../domain/deployment-plan.js'
 
-const modelId = /^[A-Za-z0-9][A-Za-z0-9._/+\-]{0,95}$/
 const outcomes = new Set(['succeeded', 'failed', 'cancelled'])
 const evidenceSteps = new Set(['inspect', 'prepare', 'start', 'verify'])
 const evidenceStatuses = new Set(['running', 'success', 'warning', 'failed', 'skipped'])
@@ -109,7 +108,7 @@ export function createDeploymentTaskService({ request, lookup, now = () => new D
     },
     async record(owner, { action, taskId, model, version, section, outcome, evidence, plan: input, step, stepStatus, planVersion }, signal) {
       if (action === 'create') {
-        if (typeof model !== 'string' || !modelId.test(model) || typeof version !== 'string' || !version.trim()
+        if (typeof model !== 'string' || !deploymentModelId.test(model) || typeof version !== 'string' || !version.trim()
           || typeof section !== 'string' || !section.trim()) throw new Error('创建部署任务需要完整模型 ID、官方文档版本和已选章节 ID。')
         const plan = input === undefined ? undefined : validateDeploymentPlan(input)
         const result = await lookup(model, { version, section, signal })

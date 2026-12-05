@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { registerDeploymentPreviewTool } from '../dsh/tools/deployment-preview.js'
 
 const client = readFileSync(new URL('../dsh/client.js', import.meta.url), 'utf8')
 
@@ -110,4 +111,52 @@ test('新部署方案、机器探测和任务阶段随工具事件更新', () =>
   entries.push(...taskUpdates)
   panel.change({ entries, change: { kind: 'append', entries: taskUpdates } })
   assert.equal(panel.render().realTask.steps.prepare.detail, '拉取镜像中')
+})
+
+test('对话方案逐步同步，回放可恢复，已保存的任务方案优先', () => {
+  const previewTool = registerDeploymentPreviewTool({ tools: { register: (tool) => tool } })
+  const caller = { agent: { session: { id: 'session' } } }
+  const selected = { model: 'DeepSeek-Flash', version: 'v0.30.0', section: 'a3' }
+  const history = [result(1, { modelDeploymentSection: selected })]
+  const panel = mount(new Map([['session', { entries: history }], ['other', { entries: [] }]]))
+  assert.equal(panel.render().planPreview, undefined)
+  const add = (entry) => {
+    history.push(entry)
+    panel.change({ entries: history, change: { kind: 'append', entries: [entry] } })
+  }
+  const image = 'registry.test/vllm:1'
+  const initial = previewTool.execute({ ...selected, plan: { image } }, caller)
+  add(result(2, previewTool.output.presentationMeta({}, initial)))
+  assert.equal(panel.render().planPreview.plan.image, image)
+  assert.equal(panel.render().realTask, undefined)
+
+  const prepared = previewTool.execute({ ...selected, plan: {
+    image, weights: '/models/flash', nodes: [{ target: 'node', role: 'colocated', npuCount: 8 }],
+  } }, caller)
+  add(result(3, undefined, {
+    toolName: previewTool.name, content: previewTool.output.render({}, prepared),
+  }))
+  panel.select('other')
+  assert.equal(panel.render().planPreview, undefined)
+  panel.select('session')
+  assert.equal(panel.render().planPreview.plan.nodes[0].target, 'node')
+  assert.equal(panel.render().planPreview.plan.weights, '/models/flash')
+
+  const task = { ...selected, id: 'task-preview', createdAt: '2026-12-05T01:00:00Z', revision: 1,
+    status: 'awaiting-approval', plan: { ...prepared.plan, startup: '按节点启动' } }
+  add(result(4, { modelDeploymentRealTask: task }))
+  assert.equal(panel.render().planPreview, undefined)
+  assert.equal(panel.render().realTask.plan.startup, '按节点启动')
+})
+
+test('再次查询同一个官方章节会保留已保存的演练方案', () => {
+  const selected = { model: 'DeepSeek-Flash', version: 'v0.30.0', section: 'a3', source: 'https://docs.vllm.ai/my-model#a3' }
+  const task = { mode: 'mock', jobId: 'mock-test', model: selected.model, times: {},
+    machines: [], evidence: { inspect: [] }, plan: { docsVersion: selected.version, section: selected.source } }
+  const entries = [result(1, { modelDeployment: task }), result(2, { modelDeploymentSection: selected })]
+  const panel = mount(new Map([['session', { entries }]]))
+  assert.equal(panel.render().task.jobId, task.jobId)
+  const other = result(3, { modelDeploymentSection: { ...selected, section: 'a2', source: 'https://docs.vllm.ai/my-model#a2' } })
+  panel.change({ entries: [...entries, other], change: { kind: 'append', entries: [other] } })
+  assert.equal(panel.render().task, undefined)
 })

@@ -21,8 +21,8 @@ const mockStages = [
   { id: 'verify', name: '推理验证', taskIds: ['verify'] },
 ]
 
-export function deploymentStages({ phases = [], task, planDeliveryProgress, registeredCount = 0, selected = false, mock = false }: {
-  phases?: Phase[]; task?: RealDeploymentTask; planDeliveryProgress?: PlanDeliveryProgress; registeredCount?: number; selected?: boolean; mock?: boolean
+export function deploymentStages({ phases = [], task, planDeliveryProgress, registeredCount = 0, selected = false, mock = false, preview = false }: {
+  phases?: Phase[]; task?: RealDeploymentTask; planDeliveryProgress?: PlanDeliveryProgress; registeredCount?: number; selected?: boolean; mock?: boolean; preview?: boolean
 }) {
   const ended = !mock && Boolean(task && ['succeeded', 'failed', 'cancelled'].includes(task.status))
   const steps = mock ? mockStages.map(({ id, name, taskIds }): Phase => ({
@@ -30,7 +30,8 @@ export function deploymentStages({ phases = [], task, planDeliveryProgress, regi
   })) : realStages.map(([id, name]): Phase => {
     const reported = task ? task.steps?.[id] : phases.find((phase) => phase.id === id)
     const detail = !task && id === 'inspect' && registeredCount ? `已登记 ${registeredCount} 台，环境待核对`
-      : !task && id === 'plan' && selected ? '已选官方章节，尚未生成任务方案' : undefined
+      : id === 'plan' && preview ? '方案预览已同步，待保存任务方案'
+        : !task && id === 'plan' && selected ? '已选官方章节，尚未生成任务方案' : undefined
     const delivery = task && !ended && id === 'distribute' && planDeliveryProgress
       && reported?.status !== 'success' && reported?.status !== 'skipped' ? deliveryStages[planDeliveryProgress] : undefined
     return { status: 'pending', detail, ...reported, ...delivery, id, name }
