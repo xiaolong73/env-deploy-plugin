@@ -23,18 +23,19 @@ function describeFailure(code, stderr) {
   return new Error(`远端命令失败（退出码 ${code ?? '未知'}）${detail ? `：${detail}` : ''}`)
 }
 
-function collectOutput(handle, { timeout, signal }) {
+function collectOutput(handle, { timeout, signal, captureResult }) {
   return new Promise((resolve, reject) => {
     let settled = false
     let stdout = ''
     let stderr = ''
-    const finish = (error) => {
+    let truncated = false
+    const finish = (error, result) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
       if (error) reject(error)
-      else resolve(stdout)
+      else resolve(result)
     }
     const stop = (error) => {
       finish(error)
@@ -43,13 +44,18 @@ function collectOutput(handle, { timeout, signal }) {
     const onAbort = () => stop(signal.reason)
     const timer = setTimeout(() => stop(new Error(`SSH 命令超时（${timeout} 毫秒）。`)), timeout)
     handle.stdout.setEncoding('utf8').on('data', (chunk) => {
+      truncated ||= chunk.length > MAX_OUTPUT - stdout.length
       stdout += chunk.slice(0, MAX_OUTPUT - stdout.length)
     })
     handle.stderr.setEncoding('utf8').on('data', (chunk) => {
+      truncated ||= chunk.length > MAX_STDERR - stderr.length
       stderr += chunk.slice(0, MAX_STDERR - stderr.length)
     })
     handle.once('error', finish)
-    handle.once('close', (code) => finish(code === 0 ? undefined : describeFailure(code, stderr)))
+    handle.once('close', (code) => {
+      if (captureResult) finish(undefined, { stdout, stderr, exitCode: code ?? null, truncated })
+      else finish(code === 0 ? undefined : describeFailure(code, stderr), stdout)
+    })
     signal?.addEventListener('abort', onAbort, { once: true })
     if (signal?.aborted) onAbort()
   })
@@ -126,7 +132,7 @@ export function execStream(lease, command) {
   return handle
 }
 
-export async function execCommand(lease, command, { timeout = DEFAULT_TIMEOUT_MS, signal } = {}) {
+export async function execCommand(lease, command, { timeout = DEFAULT_TIMEOUT_MS, signal, captureResult = false } = {}) {
   try {
     await waitFor(lease.client, signal)
     signal?.throwIfAborted()
@@ -134,5 +140,5 @@ export async function execCommand(lease, command, { timeout = DEFAULT_TIMEOUT_MS
     lease.release()
     throw error
   }
-  return collectOutput(execStream(lease, command), { timeout, signal })
+  return collectOutput(execStream(lease, command), { timeout, signal, captureResult })
 }

@@ -5,6 +5,7 @@ import type { Machine, NpuMetrics } from './model'
 import type { TargetMachine } from './SessionOperations'
 import { Badge, Meter } from './ui'
 import { STALE_AFTER, useMachineMetrics } from './use-machine-metrics'
+import { machineName } from './machine-name.js'
 
 function NpuCard({ device }: { device: NpuMetrics }) {
   const hbmPercent = device.memoryUsed != null && device.memoryTotal != null && device.memoryTotal > 0
@@ -44,11 +45,8 @@ const ageText = (ms: number) => {
   return elapsed < 60000 ? `${Math.round(elapsed / 1000)} 秒前` : `${Math.round(elapsed / 60000)} 分钟前`
 }
 
-/** 展示用机器名优先采用登记或探测到的主机名。 */
 function displayName(machine: Machine | undefined, registered: TargetMachine | undefined) {
-  const real = registered?.hostname?.trim()
-  if (real) return real
-  return machine?.hostname ?? ''
+  return machine ? machineName({ ...machine, ...registered }) : ''
 }
 
 export function Monitoring({ machines, initialMachineId, registered, resolvingConnections }: {
@@ -102,9 +100,9 @@ export function Monitoring({ machines, initialMachineId, registered, resolvingCo
             {machines.map((item) => {
               const registration = registrationFor(item, registered)
               const label = displayName(item, registration)
-              return <option value={item.id} key={item.id}>
-                {label}{registration?.hostname && isWorkbenchTarget(registration.target) ? ` · ${registration.address}:${registration.port}` : ''}
-              </option>
+              const sharedName = machines.some((other) => other.id !== item.id && displayName(other, registrationFor(other, registered)) === label)
+              const connection = registration?.username && registration.port ? `${registration.username} · SSH ${registration.port}` : item.target
+              return <option value={item.id} key={item.id}>{label}{sharedName && connection ? ` · ${connection}` : ''}</option>
             })}
           </select>
         </label>
@@ -116,7 +114,7 @@ export function Monitoring({ machines, initialMachineId, registered, resolvingCo
 
     <section className="surface machine-summary">
       <span className="summary-icon"><Server size={23} /></span>
-      <div><h3 className="mono">{name || '暂无监控数据'}</h3><p className="mono">{machine ? `${machine.ip}${port === undefined ? '' : ` · SSH ${port}`} · ${machine.npuType} × ${machine.npuCount}` : '—'}</p></div>
+      <div><h3 className="mono">{name || '暂无监控数据'}</h3><p className="mono">{machine ? [port === undefined ? undefined : `SSH ${port}`, `${machine.npuType} × ${machine.npuCount}`].filter(Boolean).join(' · ') : '—'}</p></div>
       <Badge status={badge[0] as 'pending' | 'failed' | 'warning' | 'success'}>{badge[1]}</Badge>
       <small className="quiet machine-time"><Clock3 size={14} />{sample?.collectedAt
         ? `更新于 ${sample.collectedAt}${at && Number.isFinite(age) ? ` · ${ageText(age)}` : ''}`

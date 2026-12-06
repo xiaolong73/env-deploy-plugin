@@ -1,5 +1,6 @@
 import type { DeploymentPlan, DeploymentReviewItem, Status } from './model'
 import type { ProbedMachine, TargetMachine } from './SessionOperations'
+import { machineName } from './machine-name.js'
 
 export interface OfficialSelection {
   model: string
@@ -70,7 +71,7 @@ export function realDeploymentPlan(task: RealDeploymentTask | undefined, preview
       npuCount: node.npuCount ?? 0, npuType: node.npuModel ?? '未知', online: false,
     })),
     components: plan.nodes.map((node) => ({
-      id: node.target, name: node.hostname ?? node.target, role: roles[node.role],
+      id: node.target, name: machineName(node), role: roles[node.role],
       placements: [{ machineId: node.target, devices: node.devices ?? [] }],
     })),
     connections: (plan.links ?? []).flatMap((link, index) => targets.has(link.source) && targets.has(link.target)
@@ -122,20 +123,20 @@ export function realDeploymentReview(plan?: DeploymentPlanPreview, machines: Tar
   const review = (id: string, title: string, details: string[], warning = false): DeploymentReviewItem => ({
     id, title, details, status: warning ? 'warning' : 'pending', statusLabel: warning ? '探测有异常' : details.length ? '已记录' : '暂无记录',
   })
-  const hardware = planNodes?.map(({ hostname, target, npuModel, npuCount, devices }) =>
-    [hostname ?? target, npuModel, npuCount !== undefined && `${npuCount} 个 NPU 设备`,
-      devices?.length && `已分配设备 ${devices.join('、')}`].filter(Boolean).join(' · '))
+  const hardware = planNodes?.map((node) =>
+    [machineName(node), node.npuModel, node.npuCount !== undefined && `${node.npuCount} 个 NPU 设备`,
+      node.devices?.length && `已分配设备 ${node.devices.join('、')}`].filter(Boolean).join(' · '))
     ?? machines.filter((machine) => machine.npuModel || machine.npuCount !== undefined).map((machine) =>
-      [machine.hostname ?? machine.target, machine.npuModel,
+      [machineName(machine), machine.npuModel,
         machine.npuCount === undefined ? undefined : `${machine.npuCount} 个 NPU 设备`].filter(Boolean).join(' · '))
   return [
-    review('hardware', '硬件与并行度', [...hardware, ...failed.map(({ target, error }) => `${target} · ${error || 'SSH 探测失败'}`)], failed.length > 0),
+    review('hardware', '硬件与并行度', [...hardware, ...failed.map((machine) => `${machineName(machine)} · ${machine.error || 'SSH 探测失败'}`)], failed.length > 0),
     review('artifacts', '镜像与权重', [
       ...(plan?.image ? [`镜像 ${plan.image}`] : []), ...(plan?.weights ? [`权重 ${plan.weights}`] : []),
     ]),
     review('network', '网卡与节点互联', [
-      ...new Set([...machines, ...(plan?.nodes ?? [])].flatMap(({ hostname, target, networkInterface }) =>
-        networkInterface ? [`${hostname ?? target} · ${networkInterface}`] : [])),
+      ...new Set([...machines, ...(plan?.nodes ?? [])].flatMap((machine) =>
+        machine.networkInterface ? [`${machineName(machine)} · ${machine.networkInterface}`] : [])),
       ...(plan?.links ?? []).map(({ source, target, protocol }) => `${source} → ${target} · ${protocol}`),
     ]),
     review('acceptance', '启动与验收', [plan?.startup, plan?.acceptance].filter((value): value is string => Boolean(value))),

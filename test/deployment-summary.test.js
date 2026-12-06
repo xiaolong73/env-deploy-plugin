@@ -9,7 +9,8 @@ import { registerDeploymentTaskTool } from '../dsh/tools/deployment-task-tool.js
 import { openTaskStore } from '../dsh/infrastructure/storage/task-store.js'
 import { realDeploymentElapsed, realDeploymentHistory, realDeploymentPlan, realDeploymentReview } from '../src/client/real-deployment-summary.ts'
 import { deploymentStages } from '../src/client/deployment-stages.ts'
-import { preparedDeploymentPreview } from '../src/client/deployment-preparation.ts'
+import { machinesComplete, preparedDeploymentPreview } from '../src/client/deployment-preparation.ts'
+import { machineLabels, machineName } from '../src/client/machine-name.js'
 import { validateDeploymentPlan, validateDeploymentPreview } from '../dsh/domain/deployment-plan.js'
 
 test('官方部署方式只显示可从章节确认的数据', () => {
@@ -20,10 +21,12 @@ test('官方部署方式只显示可从章节确认的数据', () => {
 })
 
 test('已确认的表单配置可投影成总览预览，不设置任务 ID、审批或采样目标', () => {
-  const preview = preparedDeploymentPreview([
-    { name: 'node-p', address: '192.0.2.2', role: 'prefill', nic: 'eth0', npu: 'Ascend910', count: '8' },
-    { name: 'node-d', address: '192.0.2.3', role: 'decode', nic: 'eth1', npu: 'Ascend910', count: '8' },
-  ], {
+  const machines = [
+    { address: '192.0.2.2', role: 'prefill', nic: 'eth0', npu: 'Ascend910', count: '8' },
+    { address: '192.0.2.3', role: 'decode', nic: 'eth1', npu: 'Ascend910', count: '8' },
+  ]
+  assert.equal(machinesComplete(machines, true), true)
+  const preview = preparedDeploymentPreview(machines, {
     image: 'registry.test/vllm:1', imageAction: 'pull', weightAction: 'reuse',
     weightRevision: 'main', weightFormat: 'safetensors', weightPath: '/models/flash',
   })
@@ -32,12 +35,23 @@ test('已确认的表单配置可投影成总览预览，不设置任务 ID、�
   assert.equal(plan.id, '')
   assert.equal(plan.version, '')
   assert.equal(plan.machines[0].target, undefined)
+  assert.equal(plan.components[0].name, '192.0.2.2')
   assert.equal(plan.parameters['容器镜像'], '拉取 registry.test/vllm:1')
   assert.match(plan.parameters['模型权重'], /models\/flash/)
-  assert.deepEqual(realDeploymentReview(preview).find(({ id }) => id === 'network').details, ['node-p · eth0', 'node-d · eth1'])
+  assert.deepEqual(realDeploymentReview(preview).find(({ id }) => id === 'network').details, ['192.0.2.2 · eth0', '192.0.2.3 · eth1'])
   assert.equal(deploymentStages({ preview: true }).steps.find(({ id }) => id === 'plan').status, 'pending')
   assert.throws(() => validateDeploymentPlan(preview), /分发清单/)
   assert.throws(() => validateDeploymentPreview({ nodes: [], links: [{ source: 'p', target: 'd', type: 'kv', protocol: 'HCCL' }] }), /链路两端/)
+})
+
+test('机器显示优先采用 IP，历史 ID 和 SSH 别名继续指向同一台机器', () => {
+  assert.equal(machineName({ hostname: 'ascend-01', target: 'user@192.0.2.2' }), '192.0.2.2')
+  assert.equal(machineName({ address: '2001:db8::17', hostname: 'ascend-02' }), '2001:db8::17')
+  assert.equal(machineName({ address: 'service.example', hostname: 'ascend-03' }), 'ascend-03')
+  const machine = { id: 'm-node', target: 'node', ssh: 'ops@node', address: '192.0.2.2' }
+  const label = machineLabels([machine, { target: 'node', hostname: 'previous-hostname' }])
+  for (const id of [machine.id, machine.target, machine.ssh]) assert.equal(label(id), machine.address)
+  assert.equal(machine.target, 'node')
 })
 
 test('真实部署保存同一 ID 和起止时间，并与其他会话及日志任务隔离', async () => {

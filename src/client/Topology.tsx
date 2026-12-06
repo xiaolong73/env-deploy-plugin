@@ -4,22 +4,23 @@ import {
   type Edge, type Node, type NodeProps, type NodeTypes,
 } from '@xyflow/react'
 import { Activity, ArrowUpRight, Cpu, Network, Server, Terminal, X } from 'lucide-react'
-import type { Component, Connection, DeploymentPlan, Destination, Machine } from './model'
+import type { Component, Connection, DeploymentPlan, Destination } from './model'
 import type { SessionOperationsData } from './SessionOperations'
+import type { MachineLabel } from './machine-name.js'
 import { Badge } from './ui'
 import '@xyflow/react/dist/style.css'
 
 type TopologyNode = Node<{
   component: Component
-  machines: Machine[]
+  labelMachine: MachineLabel
   onSelect: (id: string) => void
 }, 'component'>
 
 function ComponentNode({ data }: NodeProps<TopologyNode>) {
-  const { component, machines, onSelect } = data
+  const { component, labelMachine, onSelect } = data
   const npuCount = component.placements.reduce((count, placement) => count + placement.devices.length, 0)
-  const hosts = component.placements.map((placement) =>
-    machines.find((machine) => machine.id === placement.machineId)?.hostname ?? placement.machineId)
+  const hosts = component.placements.map(({ machineId }) => labelMachine(machineId))
+  const title = hosts.length === 1 ? hosts[0] : component.name
   return (
     <div className="topology-node node-pending">
       <Handle type="target" position={Position.Top} id="top" />
@@ -30,14 +31,14 @@ function ComponentNode({ data }: NodeProps<TopologyNode>) {
       <Handle type="source" position={Position.Bottom} id="bottom" />
       <Handle type="source" position={Position.Right} id="right" />
       <Handle type="source" position={Position.Left} id="left-source" />
-      <button type="button" className="node-button nopan nodrag" onClick={() => onSelect(component.id)} aria-label={`查看 ${component.name} 组件`}>
+      <button type="button" className="node-button nopan nodrag" onClick={() => onSelect(component.id)} aria-label={`查看 ${title} 组件`}>
         <span className="node-title">
           <span className="node-symbol"><Cpu size={17} /></span>
-          <span><strong>{component.name}</strong><small>{component.role}</small></span>
+          <span><strong>{title}</strong><small>{component.role}</small></span>
           <ArrowUpRight className="node-arrow" size={14} />
         </span>
         <span className="node-meta">
-          <span title={hosts.join('、')}><Server size={12} />{hosts.length > 1 ? `${hosts.length} 台机器` : hosts[0] ?? '待分配'}</span>
+          {hosts.length !== 1 && <span title={hosts.join('、')}><Server size={12} />{hosts.length ? `${hosts.length} 台机器` : '待分配'}</span>}
           <span><Cpu size={12} />{npuCount ? `${npuCount} NPU` : 'NPU 未分配'}</span>
         </span>
         <Badge status="pending">方案分配</Badge>
@@ -88,9 +89,10 @@ function createLayout(components: Component[], connections: Connection[]) {
   }))
 }
 
-export function Topology({ plan, navigate, savedPlan, preview, registered }: {
+export function Topology({ plan, navigate, savedPlan, preview, registered, labelMachine }: {
   plan: DeploymentPlan; navigate: (destination: Destination) => void
   savedPlan: boolean; preview?: boolean; registered?: SessionOperationsData['machines']
+  labelMachine: MachineLabel
 }) {
   const [selectedId, setSelectedId] = useState<string>()
   const positions = useMemo(() => createLayout(plan.components, plan.connections), [plan.components, plan.connections])
@@ -104,7 +106,7 @@ export function Topology({ plan, navigate, savedPlan, preview, registered }: {
     height: nodeHeight,
     data: {
       component,
-      machines: plan.machines,
+      labelMachine,
       onSelect: (id) => setSelectedId((current) => current === id ? undefined : id),
     },
   }))
@@ -140,8 +142,8 @@ export function Topology({ plan, navigate, savedPlan, preview, registered }: {
     <p className="slot-empty">{registered?.length ? '以下仅为当前会话登记的机器，尚无方案分配或连接。' : '尚未登记目标机器，也没有已保存的部署拓扑。'}</p>
     {Boolean(registered?.length) && <ul className="operation-content operation-machines topology-inventory">
       {registered?.map((machine) => <li key={machine.target}>
-        <h3>{machine.hostname ?? machine.target}</h3>
-        <small className="mono muted">{[machine.target, machine.address !== machine.target ? machine.address : undefined, machine.npuModel, machine.npuCount === undefined ? undefined : `${machine.npuCount} 张 NPU`].filter(Boolean).join(' · ')}</small>
+        <h3>{labelMachine(machine.target)}</h3>
+        <small className="mono muted">{[machine.npuModel, machine.npuCount === undefined ? undefined : `${machine.npuCount} 张 NPU`].filter(Boolean).join(' · ')}</small>
       </li>)}
     </ul>}
   </section>
@@ -176,13 +178,13 @@ export function Topology({ plan, navigate, savedPlan, preview, registered }: {
       </ReactFlow> : <div className="empty">{(savedPlan || plan.version) ? '部署方案中暂无组件' : '尚未制定部署方案'}</div>}
       {selected && <div className="topology-detail">
         <div className="topology-detail-title">
-          <strong>{selected.name}</strong><small>{selected.endpoint}</small>
+          <strong>{selected.placements.length === 1 ? labelMachine(selected.placements[0].machineId) : selected.name}</strong><small>{selected.endpoint}</small>
           <button className="icon-button" aria-label="关闭组件详情" onClick={() => setSelectedId(undefined)}><X size={15} /></button>
         </div>
         {selected.placements.map((placement) => <div key={placement.machineId}>
           <small className="mono">{placement.devices.length ? `分配 NPU：${placement.devices.join('、')}` : '未指定 NPU 设备'}</small>
           {!preview && <button className="text-button" onClick={() => navigate({ tab: 'monitoring', machineId: placement.machineId })}>
-            <Activity size={14} />{placement.machineId} 监控</button>}
+            <Activity size={14} />{labelMachine(placement.machineId)} 监控</button>}
         </div>)}
         {!preview && <button className="text-button" onClick={() => navigate({ tab: 'logs', logMode: 'service' })}><Terminal size={14} />打开服务日志</button>}
       </div>}

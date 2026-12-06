@@ -21,6 +21,26 @@ test('模型登记拒绝非会话调用、空值及原始对话', () => {
   }
 })
 
+test('教程输出使用 DSH 支持的字段类型，长度及链接由执行层校验', () => {
+  const model = 'Qwen/Qwen3-32B-Instruct'
+  const tutorial = { title: '部署教程', url: 'https://example.com/deploy#start' }
+  const schema = tool.output.schema.properties.tutorial
+  assert.deepEqual(schema.required, ['title'])
+  for (const property of Object.values(schema.properties)) {
+    assert.equal(property.type, 'string')
+    assert.ok(Object.keys(property).every((key) => ['type', 'description'].includes(key)))
+  }
+  const result = tool.execute({ model, tutorial }, caller)
+  assert.deepEqual(result, { model, tutorial })
+  assert.deepEqual(tool.output.presentationMeta(null, result), { modelDeploymentModel: { model, tutorial } })
+  for (const title of ['', 'a'.repeat(161)]) {
+    assert.throws(() => tool.execute({ model, tutorial: { title } }, caller), /教程的简短标题/)
+  }
+  for (const url of ['https://example.com/' + 'a'.repeat(2048), 'https://user:pass@example.com/', 'javascript:alert(1)']) {
+    assert.throws(() => tool.execute({ model, tutorial: { title: tutorial.title, url } }, caller), /教程链接/)
+  }
+})
+
 test('待部署模型出现在摘要中，但没有虚构方案或运行结果', () => {
   const view = pendingModelSnapshot('Qwen/Qwen3-32B-Instruct')
   assert.deepEqual(view.plan, { ...emptySnapshot.plan, model: 'Qwen/Qwen3-32B-Instruct' })

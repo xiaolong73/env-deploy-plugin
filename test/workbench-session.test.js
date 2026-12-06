@@ -184,6 +184,20 @@ test('新部署方案、机器探测和任务阶段随工具事件更新', () =>
   assert.equal(panel.render().realTask.steps.prepare.detail, '拉取镜像中')
 })
 
+test('分发进度采用最近一批单机或多机结果', () => {
+  const fields = { mode: 'real', target: 'node', destination: '/opt/deploy', files: [{ name: 'start.sh' }] }
+  const entries = [
+    result(1, { modelDeploymentDelivery: { ...fields, deliveryId: 'single', status: 'uploaded' } }),
+    result(2, { modelDeploymentDelivery: { mode: 'real', deliveryId: 'batch', action: 'batch_upload', status: 'partial', targets: [] } }),
+  ]
+  const panel = mount(new Map([['session', { entries }]]))
+  assert.equal(panel.render().latestDeliveryStatus, 'partial')
+  const latest = result(3, { modelDeploymentDelivery: { ...fields, deliveryId: 'retry', status: 'verified' } })
+  entries.push(latest)
+  panel.change({ entries, change: { kind: 'append', entries: [latest] } })
+  assert.equal(panel.render().latestDeliveryStatus, 'verified')
+})
+
 test('对话方案逐步同步，回放可恢复，已保存的任务方案优先', () => {
   const previewTool = registerDeploymentPreviewTool({ tools: { register: (tool) => tool } })
   const caller = { agent: { session: { id: 'session' } } }

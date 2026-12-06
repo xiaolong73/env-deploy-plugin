@@ -137,8 +137,8 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
                 const selected = candidates.find(({ id }) => String(id) === input[field.key]) ?? (candidates.length === 1 ? candidates[0] : undefined)
                 return <select value={selected?.id ?? ''} required onChange={(event) => setInput((current) => ({ ...current, [field.key]: event.target.value }))}>
                   <option value="">选择已确认的机器</option>
-                  {candidates.map(({ id, name, address, nic, role }) => <option value={id} key={id}>
-                    {name} · {field.type === 'ipv4' ? address : nic} · {machineRoleLabels[role]}
+                  {candidates.map(({ id, address, nic, role }) => <option value={id} key={id}>
+                    {address.trim()}{field.type === 'interface' ? ` · ${nic.trim()}` : ''} · {machineRoleLabels[role]}
                   </option>)}
                 </select>
               })()
@@ -155,7 +155,7 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
         <button className="primary-button" type="submit" disabled={!complete}>预览脚本与配置 <ArrowRight size={15} /></button></footer>
     </form> : step === 'review' && <div className="preparation-review">
       <dl className="detail-grid preparation-approved">
-        <div><dt>目标机器</dt><dd>{machines.map(({ name, address }) => `${name} (${address})`).join('、')}</dd></div>
+        <div><dt>目标机器</dt><dd>{machines.map(({ address }) => address.trim()).join('、')}</dd></div>
         <div><dt>镜像</dt><dd>{resources.imageAction === 'pull' ? '拉取' : '复用'} {resources.image}</dd></div>
         <div><dt>权重</dt><dd>{resources.weightAction === 'download' ? `下载 ${resources.weightSource}` : '复用'} · {resources.weightRevision} · {resources.weightFormat} · {resources.weightPath}</dd></div>
       </dl>

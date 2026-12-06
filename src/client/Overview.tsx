@@ -8,6 +8,7 @@ import { Topology } from './Topology'
 import { realDeploymentApproval, realDeploymentHistory, realDeploymentReview, type DeploymentPlanPreview, type RealDeploymentTask } from './real-deployment-summary'
 import { isActiveRun, orderedRuns, runLogDestination, RunList, RunLoadStatus, RunStatusBadge } from './DeploymentRuns'
 import type { DeploymentRuns } from './use-deployment-runs'
+import type { MachineLabel } from './machine-name.js'
 
 const reviewRows = [
   { id: 'hardware', title: '硬件与并行度' },
@@ -16,7 +17,21 @@ const reviewRows = [
   { id: 'acceptance', title: '启动与验收' },
 ]
 
-export function Overview({ snapshot, selectedPlan, navigate, operations, realTask, previewPlan, runMonitor }: {
+function probeStatus(operations?: SessionOperationsData) {
+  if (operations?.probeActivity === 'running') return ['running', '正在探测'] as const
+  if (operations?.probeActivity === 'failed') return ['failed', '探测调用失败'] as const
+  if (operations?.probeActivity === 'interrupted') return ['warning', '探测未完成'] as const
+  const machines = operations?.probe
+  if (!machines?.length) return ['pending', '待探测'] as const
+  if (machines.every(({ reachable }) => !reachable)) return ['failed', `最近一批 · ${machines.length} 台未取得远程结果`] as const
+  const followUp = machines.filter((machine) => !machine.reachable || machine.checks?.some(({ exitCode }) => exitCode !== 0)
+    || machine.docker === 'unavailable' || machine.docker === 'unknown' || machine.npuCount === 0
+    || Object.values(machine.deployment ?? {}).some(({ status }) => status === 'unknown')).length
+  if (followUp) return ['warning', `最近一批 · ${followUp}/${machines.length} 台需核对`] as const
+  return ['success', `最近一批 · 已采集 ${machines.length} 台`] as const
+}
+
+export function Overview({ snapshot, selectedPlan, navigate, operations, realTask, previewPlan, runMonitor, labelMachine }: {
   selectedPlan?: ReactNode
   snapshot: Snapshot
   navigate: (destination: Destination) => void
@@ -24,6 +39,7 @@ export function Overview({ snapshot, selectedPlan, navigate, operations, realTas
   realTask?: RealDeploymentTask
   previewPlan?: DeploymentPlanPreview
   runMonitor: DeploymentRuns
+  labelMachine: MachineLabel
 }) {
   const { plan, runtime } = snapshot
   const stats = [
@@ -37,11 +53,15 @@ export function Overview({ snapshot, selectedPlan, navigate, operations, realTas
   const reviewItems = realDeploymentReview(planDetails, operations?.machines, operations?.probe)
   const history = realDeploymentHistory(realTask)
   const failedSteps = Object.entries(realTask?.steps ?? {}).filter(([, step]) => step.status === 'failed' || step.status === 'warning')
-  const targetNames = plan.machines.length ? plan.machines.map(({ hostname }) => hostname)
-    : (operations?.machines ?? []).map(({ hostname, target }) => hostname ?? target)
+  const targetNames = plan.machines.length ? plan.machines.map(({ id }) => labelMachine(id))
+    : (operations?.machines ?? []).map(({ target }) => labelMachine(target))
 
   const singlePreview = operations?.scripts?.find(({ singleNode }) => singleNode)?.singleNode
   const reviewScript = () => navigate({ tab: 'scripts', scriptId: singlePreview ? `single:${singlePreview.previewId}` : undefined })
+  const [inspectionStatus, inspectionLabel] = probeStatus(operations)
+  const tutorial = operations?.tutorial
+  const tutorialUrl = tutorial?.url && /^https?:\/\//i.test(tutorial.url) ? tutorial.url : undefined
+  const scriptCount = operations?.scripts?.length ?? 0
 
   // Single-node jobs are already approved before the monitor receives a view. Do not
   // render unrelated task/preview state as the confirmation or outcome for this run.
@@ -53,16 +73,16 @@ export function Overview({ snapshot, selectedPlan, navigate, operations, realTas
     return <div className="overview tab-content">
       <section className="deployment-summary surface" aria-label="当前部署任务">
         <div className="summary-heading"><div><p className="eyebrow">单机部署 · 方案已确认</p><h2>{single.path}</h2></div><RunStatusBadge run={single} /></div>
-        <dl className="summary-stats"><div><dt>目标机器</dt><dd>{single.target}</dd></div><div><dt>任务 ID</dt><dd className="mono">{single.id}</dd></div></dl>
+        <dl className="summary-stats"><div><dt>目标机器</dt><dd>{labelMachine(single.target)}</dd></div><div><dt>任务 ID</dt><dd className="mono">{single.id}</dd></div></dl>
         {singlePreview && <button className="secondary-button" onClick={reviewScript}>审阅最新脚本 <ArrowRight size={14} /></button>}
       </section>
       <RunLoadStatus view={runMonitor} />
-      <section className="surface" aria-label="部署进度">
-        <header className="card-header"><h3>部署进度</h3></header>
+      <DeploymentProgress single={single} labelMachine={labelMachine} />
+      <Disclosure title="阶段记录" id="deployment-run-events">
         <div className="progress-content"><p role="status">{latest ?? '正在等待阶段记录…'}</p>
           <ol className="events-list">{events.map((log) => <li key={log.id}><time dateTime={log.time}>{new Date(log.time).toLocaleTimeString('zh-CN', { hour12: false })}</time>{' '}{log.message}</li>)}</ol>
         </div>
-      </section>
+      </Disclosure>
       <section className="surface" aria-label="部署结果"><header className="card-header"><h3>{needsReview ? '异常与排查' : '推理验证'}</h3></header>
         <div className="progress-content"><p>{needsReview ? (latest ?? '暂无可用于判断原因的阶段证据。') : single.status === 'succeeded' ? latest : '以实际推理验证完成为准。'}</p>
           <button type="button" className="text-button" onClick={() => navigate(runLogDestination(single))}>{needsReview ? '查看阶段日志并分析' : '查看阶段日志'} <ArrowRight size={13} /></button>
@@ -85,6 +105,30 @@ export function Overview({ snapshot, selectedPlan, navigate, operations, realTas
       </dl>
     </section>
 
+    <section className="surface" aria-labelledby="deployment-inputs-title">
+      <header className="card-header"><h3 id="deployment-inputs-title">部署准备</h3></header>
+      <dl className="deployment-intake">
+        <div>
+          <dt>部署教程</dt>
+          <dd>{tutorial ? (tutorialUrl ? <a className="text-button" href={tutorialUrl} target="_blank" rel="noreferrer">{tutorial.title} <ArrowUpRight size={13} /></a>
+            : tutorial.title) : selectedPlan ? <button className="text-button" onClick={() => navigate({ tab: 'overview', section: 'official-plan' })}>查看已选官方方案 <ArrowRight size={13} /></button>
+            : <span className="muted">在对话中提供教程、附件或官方章节</span>}</dd>
+        </div>
+        <div>
+          <dt>机器探测</dt>
+          <dd><Badge status={inspectionStatus}>{inspectionLabel}</Badge>
+            <button className="text-button" onClick={() => navigate({ tab: 'machines' })}>查看机器 <ArrowRight size={13} /></button></dd>
+        </div>
+        <div>
+          <dt>部署脚本</dt>
+          <dd>{scriptCount || plan.scripts.length ? <>
+            <span>{scriptCount ? `会话中已同步 ${scriptCount} 个文件` : '方案已包含脚本'}</span>
+            <button className="text-button" onClick={reviewScript}>审阅脚本 <ArrowRight size={13} /></button>
+          </> : <span className="muted">待根据教程和机器检查结果编写</span>}</dd>
+        </div>
+      </dl>
+    </section>
+
     <section className="surface" aria-label="部署确认">
       <header className="card-header"><h3>部署确认</h3>
         <Badge status={taskApproval.status}>{taskApproval.label}</Badge>
@@ -96,21 +140,20 @@ export function Overview({ snapshot, selectedPlan, navigate, operations, realTas
             : !realTask?.plan && selectedPlan ? '已选官方章节，尚未同步本次部署方案。' : taskApproval.detail}</p>
         </div>
         <div className="review-actions">
-          <button className="secondary-button" disabled={!plan.scripts.length && !operations?.scripts?.length && !operations?.delivery && !operations?.batchDelivery} onClick={reviewScript}>审阅脚本 <ArrowRight size={14} /></button>
           <button className="secondary-button" disabled={!plan.sources.length && !selectedPlan}
             onClick={() => navigate({ tab: 'overview', section: plan.sources.length ? 'plan-references' : 'official-plan' })}>参考文档</button>
         </div>
       </div>
-      {realTask?.plan?.distribution && <PlanDistribution targets={realTask.plan.distribution} />}
+      {realTask?.plan?.distribution && <PlanDistribution targets={realTask.plan.distribution} labelMachine={labelMachine} />}
     </section>
 
-    <DeploymentProgress task={realTask} planDeliveryProgress={operations?.planDeliveryProgress} registeredCount={operations?.machines?.length ?? 0}
-      selected={Boolean(selectedPlan)} preview={Boolean(previewPlan)} />
+    <DeploymentProgress task={realTask} runs={runMonitor.runs} operations={operations} planDeliveryProgress={operations?.planDeliveryProgress}
+      selected={Boolean(selectedPlan)} preview={Boolean(previewPlan)} labelMachine={labelMachine} />
     <Topology key={`${plan.id}:${plan.version}`} plan={plan} navigate={navigate}
-      savedPlan={Boolean(realTask?.plan)} preview={Boolean(previewPlan?.nodes.length)} registered={operations?.machines} />
+      savedPlan={Boolean(realTask?.plan)} preview={Boolean(previewPlan?.nodes.length)} registered={operations?.machines} labelMachine={labelMachine} />
 
     <Disclosure title="官方部署方案" id="official-plan" meta={selectedPlan ? '已选章节' : '待选择'}>
-      {selectedPlan ?? <p className="muted">{plan.model && !plan.id ? '请在当前对话确认文档版本并选择官方章节。' : '暂无已选官方章节'}</p>}
+      {selectedPlan ?? <p className="muted">{plan.model && !plan.id && !tutorial ? '请在当前对话确认文档版本并选择官方章节。' : '暂无已选官方章节'}</p>}
     </Disclosure>
 
     <section className="surface" aria-labelledby="deployment-review-title">
@@ -161,7 +204,7 @@ export function Overview({ snapshot, selectedPlan, navigate, operations, realTas
       </header>
       <div className="progress-content">
         <RunLoadStatus view={runMonitor} />
-        <RunList runs={orderedRuns(runMonitor.runs).slice(0, 3)} sampledAt={runMonitor.sampledAt} navigate={navigate} />
+        <RunList runs={orderedRuns(runMonitor.runs).slice(0, 3)} sampledAt={runMonitor.sampledAt} navigate={navigate} labelMachine={labelMachine} />
         {runMonitor.state === 'ready' && !runMonitor.runs.length && <p className="run-notice">暂无脚本执行记录。</p>}
       </div>
     </section>}

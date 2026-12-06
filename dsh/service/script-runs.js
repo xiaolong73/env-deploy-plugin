@@ -70,7 +70,7 @@ export function createScriptRuns({ launch, now = () => new Date().toISOString() 
     }
   }
 
-  function start(owner, target, path, kind, { port } = {}) {
+  function start(owner, target, path, kind, { port, stage, taskId, planVersion } = {}) {
     if (disposed) throw new Error('脚本跟踪服务已停止。')
     prune()
     if (children.size >= 16) throw new Error('同时运行的脚本已达上限，请稍后再试。')
@@ -90,7 +90,9 @@ export function createScriptRuns({ launch, now = () => new Date().toISOString() 
       session.runs.splice(index, 1)
     }
     session.touched = Date.now()
-    const run = { id: randomUUID(), target, path, kind, ...(port !== undefined && { port }), status: 'connecting', startedAt: now(), logs: [] }
+    const run = { id: randomUUID(), target, path, kind, ...(port !== undefined && { port }),
+      ...(stage !== undefined && { stage }), ...(taskId !== undefined && { taskId, planVersion }),
+      status: 'connecting', startedAt: now(), logs: [] }
     session.runs.unshift(run)
     function log(message, stream, level, lineEnding) {
       message = redact(message.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, ''))

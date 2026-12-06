@@ -64,6 +64,63 @@ test('结束的任务按实际证据保留各阶段状态', () => {
   assert.deepEqual(failed.current, [])
 })
 
+test('没有独立任务时跟随真实探测和分发记录，不把脚本退出视为验收', () => {
+  const operations = { machines: [{ target: 'node', port: 2222 }] }
+  const probing = deploymentStages({ operations: { ...operations, probeActivity: 'running' } })
+  assert.equal(probing.steps[0].status, 'running')
+  const probe = [{ target: 'node', reachable: true, port: 2222 }]
+  const probed = deploymentStages({ operations: { ...operations, probe } })
+  assert.equal(probed.steps[0].status, 'success')
+  assert.equal(probed.current[0].id, 'plan')
+  assert.equal(deploymentStages({ operations: { ...operations, probe: [{ ...probe[0], port: 22 }] } }).steps[0].status, 'pending')
+  const distributed = deploymentStages({ operations: { ...operations, probe, latestDeliveryStatus: 'uploaded' } })
+  assert.equal(distributed.steps[3].status, 'success')
+  assert.equal(distributed.current[0].id, 'start')
+  const run = { kind: 'script', stage: 'start', status: 'succeeded', target: 'node', path: '/opt/start.sh' }
+  const started = deploymentStages({ operations: { ...operations, probe }, runs: [run] })
+  assert.equal(started.current[0].id, 'start')
+  assert.match(started.current[0].detail, /等待阶段验收/)
+  assert.equal(started.steps[5].status, 'pending')
+})
+
+test('已有任务优先使用该版本的真实执行，前面未登记的阶段保持原状态', () => {
+  const running = { ...task, status: 'running', planVersion: 2, steps: {
+    plan: { status: 'success' }, distribute: { status: 'skipped' },
+  } }
+  assert.equal(deploymentStages({ task: running }).current[0].id, 'prepare')
+  const run = { taskId: running.id, planVersion: 2, kind: 'script', stage: 'start', status: 'running', target: 'node', path: '/opt/start.sh' }
+  const view = deploymentStages({ task: running, runs: [run] })
+  assert.equal(view.current[0].id, 'start')
+  assert.equal(view.steps[0].status, 'pending')
+  assert.equal(view.steps[2].status, 'pending')
+  const unrelated = deploymentStages({ task: running, runs: [{ ...run, planVersion: 1 }, { ...run, taskId: undefined }] })
+  assert.equal(unrelated.steps[4].status, 'pending')
+  const started = deploymentStages({ task: { ...running, steps: { ...running.steps, start: { status: 'success' } } } })
+  assert.equal(started.current[0].id, 'verify')
+})
+
+test('单机部署使用后端阶段，超时或失败停在对应位置', () => {
+  const run = { kind: 'deployment', status: 'running', stageEvidence: '阶段输出' }
+  for (const [deploymentStage, id, completed] of [
+    ['approved', 'inspect', 1], ['upload', 'distribute', 2], ['launch', 'start', 3],
+    ['readiness', 'start', 4], ['verify', 'verify', 5],
+  ]) {
+    const view = deploymentStages({ single: { ...run, deploymentStage } })
+    assert.equal(view.current[0].id, id)
+    assert.equal(view.current[0].detail, run.stageEvidence)
+    assert.equal(view.steps.filter(({ status }) => status === 'success').length, completed)
+  }
+  const success = deploymentStages({ single: { ...run, deploymentStage: 'verify', status: 'succeeded' } })
+  assert.ok(success.ended)
+  assert.ok(success.steps.every(({ status }) => status === 'success'))
+  const failed = deploymentStages({ single: { ...run, deploymentStage: 'upload', status: 'failed' } })
+  assert.equal(failed.steps[3].status, 'failed')
+  assert.equal(failed.steps[4].status, 'pending')
+  const timedOut = deploymentStages({ single: { ...run, deploymentStage: 'readiness', status: 'timed-out' } })
+  assert.equal(timedOut.steps[4].status, 'warning')
+  assert.deepEqual(timedOut.current, [])
+})
+
 test('真实拓扑只有当前版本保存的目标、设备和显式连接', () => {
   assert.deepEqual(realDeploymentPlan(task), { id: 'task-real' })
   const view = realDeploymentPlan({ ...task, planVersion: 2, plan: {

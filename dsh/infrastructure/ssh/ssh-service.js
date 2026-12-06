@@ -11,6 +11,8 @@ import { openSshWorkbenchStore, workbenchTargetId } from './ssh-workbench-store.
  * }} RemoteStream */
 /** @typedef {{
  *   run(target: string, command: RemoteCommand, options?: { port?: number, timeout?: number, signal?: AbortSignal }): Promise<string>,
+ *   runDetailed(target: string, command: RemoteCommand, options?: { port?: number, timeout?: number, signal?: AbortSignal }):
+ *     Promise<{ stdout: string, stderr: string, exitCode: number | null, truncated: boolean }>,
  *   stream(target: string, command: RemoteCommand, options?: { port?: number }): RemoteStream,
  *   upload(target: string, request: { directory: string, files: { name: string, body: string | Uint8Array }[], verify?: boolean },
  *          options?: { port?: number, signal?: AbortSignal }): Promise<{ destination: string, files: { name: string, sha256?: string }[] }>,
@@ -75,6 +77,10 @@ export async function createSshService({
     async run(target, command, { port, timeout, signal } = {}) {
       const config = requireTarget(target, port)
       return ssh2.run(config, command, { timeout, signal })
+    },
+    async runDetailed(target, command, { port, timeout, signal } = {}) {
+      const config = requireTarget(target, port)
+      return ssh2.run(config, command, { timeout, signal, captureResult: true })
     },
     stream(target, command, { port } = {}) {
       const config = requireTarget(target, port)

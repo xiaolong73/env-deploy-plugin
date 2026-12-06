@@ -7,6 +7,7 @@ import { useLiveLogs, type LiveLogView } from './use-live-logs'
 import { runKindLabel, runLoadMessage } from './DeploymentRuns'
 import type { DeploymentRuns } from './use-deployment-runs'
 import { RunLogTerminal } from './RunLogTerminal'
+import type { MachineLabel } from './machine-name.js'
 
 function Match({ text, query }: { text: string; query: string }) {
   if (!query) return text
@@ -22,6 +23,7 @@ interface LogsProps {
   plan?: DeploymentPlan
   initialFilter?: LogFilter
   askAgent: (request: AgentRequest) => void
+  labelMachine: MachineLabel
 }
 
 export function Logs({ initialMode, runMonitor, ...props }: LogsProps & {
@@ -30,7 +32,7 @@ export function Logs({ initialMode, runMonitor, ...props }: LogsProps & {
 }) {
   const [choice, setChoice] = useState<LogMode>()
   const mode = choice ?? initialMode ?? (runMonitor.state !== 'untracked' ? 'runs' : 'service')
-  const { initialFilter, liveView, plan, askAgent } = props
+  const { initialFilter, liveView, plan, askAgent, labelMachine } = props
   const directRun = initialMode === 'runs' ? initialFilter?.componentId : undefined
   const eventOnly = runMonitor.runs.length > 0 && runMonitor.runs.every((run) => run.kind === 'deployment')
   const [preferredView, setRunView] = useState<'list' | 'terminal'>()
@@ -44,14 +46,15 @@ export function Logs({ initialMode, runMonitor, ...props }: LogsProps & {
       <button type="button" className="secondary-button" aria-pressed={runView === 'list'} onClick={() => setRunView('list')}>列表</button>
       <button type="button" className="secondary-button" aria-pressed={runView === 'terminal'} onClick={() => setRunView('terminal')}>终端原文</button>
     </div>}
-    {mode === 'runs' && runView === 'terminal' ? <RunLogTerminal view={runMonitor} initialFilter={initialMode === 'runs' ? initialFilter : undefined} />
+    {mode === 'runs' && runView === 'terminal' ? <RunLogTerminal view={runMonitor} initialFilter={initialMode === 'runs' ? initialFilter : undefined} labelMachine={labelMachine} />
       : <LogViewer key={`${mode}:${mode === 'service' ? liveView?.taskId ?? plan?.id ?? '' : ''}`}
       askAgent={askAgent} plan={mode === 'service' && !liveView ? plan : undefined} liveView={mode === 'service' ? liveView : undefined}
-      runMonitor={mode === 'runs' ? runMonitor : undefined} initialFilter={mode === (initialMode ?? mode) ? initialFilter : undefined} />}
+      runMonitor={mode === 'runs' ? runMonitor : undefined} initialFilter={mode === (initialMode ?? mode) ? initialFilter : undefined}
+      labelMachine={labelMachine} />}
   </div>
 }
 
-function LogViewer({ plan, initialFilter, askAgent, liveView, runMonitor }: LogsProps & { runMonitor?: DeploymentRuns }) {
+function LogViewer({ plan, initialFilter, askAgent, liveView, runMonitor, labelMachine }: LogsProps & { runMonitor?: DeploymentRuns }) {
   const [filters, setFilters] = useState({
     machineId: '', componentId: '', level: '', scriptId: '', source: '', ...initialFilter,
   })
@@ -63,16 +66,22 @@ function LogViewer({ plan, initialFilter, askAgent, liveView, runMonitor }: Logs
   const viewport = useRef<HTMLDivElement>(null)
   const live = useLiveLogs(liveView, history, filters.machineId)
   const currentLogs = runMonitor?.logs ?? live.logs
-  const machines = new Map(plan?.machines.map((m) => [m.id, m.hostname]))
+  const machines = useMemo(() => {
+    const names = new Map(plan?.machines.map(({ id }) => [id, labelMachine(id)]))
+    for (const { target } of runMonitor?.runs ?? []) names.set(target, labelMachine(target))
+    for (const { machineId, target } of liveView?.sources ?? []) names.set(machineId, labelMachine(target ?? machineId))
+    for (const { machineId } of currentLogs) {
+      if (!names.has(machineId)) names.set(machineId, labelMachine(machineId))
+    }
+    return names
+  }, [plan, labelMachine, runMonitor, liveView, currentLogs])
   const components = new Map(plan?.components.map((c) => [c.id, c.name]))
   const status = runMonitor ? runLoadMessage(runMonitor) : liveView ? `${live.status} · ${liveView.taskId}` : ''
   for (const run of runMonitor?.runs ?? []) {
-    machines.set(run.target, run.target)
     components.set(run.id, run.id)
   }
   if (filters.componentId && !components.has(filters.componentId)) components.set(filters.componentId, filters.componentId)
   for (const entry of [...(liveView?.sources ?? []), ...currentLogs]) {
-    if (!machines.has(entry.machineId)) machines.set(entry.machineId, entry.machineId)
     if (entry.componentId && !components.has(entry.componentId)) components.set(entry.componentId, entry.componentId)
   }
   const search = query.trim().toLowerCase()
@@ -82,8 +91,8 @@ function LogViewer({ plan, initialFilter, askAgent, liveView, runMonitor }: Logs
       && (!filters.level || filters.level === (log.level ?? 'unknown'))
       && (!filters.scriptId || filters.scriptId === log.scriptId)
       && (!filters.source || filters.source === log.source)
-      && (!search || formatLogEvidence(log).toLowerCase().includes(search)),
-    ).sort((a, b) => a.time.localeCompare(b.time)), [filters, search, currentLogs])
+      && (!search || formatLogEvidence(log).toLowerCase().includes(search) || machines.get(log.machineId)?.toLowerCase().includes(search)),
+    ).sort((a, b) => a.time.localeCompare(b.time)), [filters, search, currentLogs, machines])
   const selectedLogs = filtered.filter((log) => selected.includes(log.id))
 
   useEffect(() => {

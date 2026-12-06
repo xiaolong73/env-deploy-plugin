@@ -5,8 +5,9 @@ import { terminalRows, terminalText, type LogStream } from './log-terminal'
 import type { LogFilter } from './model'
 import type { DeploymentRuns } from './use-deployment-runs'
 import { copyText } from './ui'
+import type { MachineLabel } from './machine-name.js'
 
-export function RunLogTerminal({ view, initialFilter }: { view: DeploymentRuns; initialFilter?: LogFilter }) {
+export function RunLogTerminal({ view, initialFilter, labelMachine }: { view: DeploymentRuns; initialFilter?: LogFilter; labelMachine: MachineLabel }) {
   const [machineId, setMachineId] = useState(initialFilter?.machineId ?? '')
   const [executionId, setExecutionId] = useState(initialFilter?.componentId ?? '')
   const [stream, setStream] = useState<LogStream | ''>('')
@@ -40,8 +41,8 @@ export function RunLogTerminal({ view, initialFilter }: { view: DeploymentRuns; 
             setCopyStatus('')
           }}>
             <option value="">选择机器</option>
-            {machineId && !machines.includes(machineId) && <option value={machineId}>{machineId}</option>}
-            {machines.map((machine) => <option key={machine}>{machine}</option>)}
+            {machineId && !machines.includes(machineId) && <option value={machineId}>{labelMachine(machineId)}</option>}
+            {machines.map((machine) => <option key={machine} value={machine}>{labelMachine(machine)}</option>)}
           </select>
           <select aria-label="选择执行 ID" value={executionId} disabled={!machineId} onChange={(event) => {
             setExecutionId(event.target.value)

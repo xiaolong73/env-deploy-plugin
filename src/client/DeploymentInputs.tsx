@@ -13,9 +13,8 @@ export function MachineForm({ machines, onChange, onAdd, onRemove, ready, onCont
   onContinue: () => void
 }) {
   return <form onSubmit={(event) => { event.preventDefault(); if (ready) onContinue() }}>
-    {machines.map(({ id, name, address, npu, count, nic, role }, index) => <fieldset className="preparation-fields preparation-machine" key={id}>
-      <legend>机器 {index + 1}</legend>
-      <label>主机名<input value={name} required placeholder="ascend-p1" onChange={(event) => onChange(id, { name: event.target.value })} /></label>
+    {machines.map(({ id, address, npu, count, nic, role }, index) => <fieldset className="preparation-fields preparation-machine" key={id}>
+      <legend>{address.trim() || `机器 ${index + 1}`}</legend>
       <label>机器 IPv4<input value={address} required placeholder="10.0.0.11" onChange={(event) => onChange(id, { address: event.target.value })} /></label>
       <label>部署角色<select value={role} onChange={(event) => onChange(id, { role: event.target.value as MachineRole })}>
         {Object.entries(machineRoleLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}

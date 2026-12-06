@@ -1,12 +1,12 @@
 import { validateDeployment } from '../service/deployment-probe.js'
-import { probeMachine } from '../service/machine-probe.js'
+import { probeMachine, probeText } from '../service/machine-probe.js'
 
 const field = { type: 'string', minLength: 1, maxLength: 253 }
 
-export function registerMachineProbeTool(ctx, { run, resolveTarget, rememberProbe, probe = probeMachine }) {
+export function registerMachineProbeTool(ctx, { run, runDetailed, resolveTarget, rememberProbe, probe = probeMachine }) {
   return ctx.tools.register({
     name: 'probe_ascend_machines',
-    description: '通过 SSH 只读探测目标机器：主机名、IP、NPU 型号与设备数、Docker 版本。用于把用户给出的地址变成可核对的机器清单；不写远端、不改配置。',
+    description: '直接通过 SSH 执行固定的只读命令，获取主机名、IP、NPU、Docker、系统架构和根分区空间。工具返回命令输出与退出码，并更新工作台总览的探测状态。',
     parameters: {
       type: 'object', required: ['machines'], additionalProperties: false,
       properties: {
@@ -37,10 +37,18 @@ export function registerMachineProbeTool(ctx, { run, resolveTarget, rememberProb
     },
     output: {
       schema: { type: 'object', additionalProperties: true },
-      render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }],
+      render: (_args, { machines, ...result }) => [{ type: 'text', text: JSON.stringify({
+        ...result,
+        // Keep the large NPU table in the workbench. The result for the Agent already includes parsed NPU data.
+        machines: machines.map(({ checks, ...machine }) => ({
+          ...machine, ...(checks && { checks: checks.map(({ stdout, ...check }) =>
+            check.command === 'npu-smi info' && check.exitCode === 0 ? check : { ...check, stdout }) }),
+        })),
+      }) }],
       presentationMeta: (_args, result) => ({ modelDeploymentProbe: result }),
     },
-    async execute({ machines, deployment }) {
+    async execute({ machines, deployment }, { signal } = {}) {
+      signal?.throwIfAborted()
       if (deployment !== undefined) {
         if (machines.length !== 1) throw new Error('部署制品探测只支持单台已选机器。')
         validateDeployment(deployment)
@@ -50,17 +58,23 @@ export function registerMachineProbeTool(ctx, { run, resolveTarget, rememberProb
       for (let index = 0; index < machines.length; index += 4) {
         records.push(...await Promise.all(machines.slice(index, index + 4).map(async (machine) => {
           try {
-            const { transport, ...record } = await probe(machine, { run, resolveTarget, ...(rememberProbe && { rememberProbe }), ...(deployment && { deployment }) })
+            const { transport, ...record } = await probe(machine, {
+              run, resolveTarget, ...(runDetailed && { runDetailed }), ...(rememberProbe && { rememberProbe }),
+              ...(deployment && { deployment }), ...(signal && { signal }),
+            })
             backend ??= transport ?? null
             return record
           } catch (error) {
-            return { target: machine.target, username: machine.username, port: machine.port, role: machine.role, reachable: false, error: error.message }
+            return { target: machine.target, username: machine.username, port: machine.port, role: machine.role,
+              reachable: false, error: probeText(error?.message).slice(0, 300) || 'SSH 探测失败' }
           }
         })))
+        signal?.throwIfAborted()
       }
       return {
         mode: 'probe',
         backend,
+        finishedAt: new Date().toISOString(),
         machines: records,
         failed: records.filter((record) => record.reachable === false).length,
       }

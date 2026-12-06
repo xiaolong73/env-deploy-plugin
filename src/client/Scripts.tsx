@@ -4,6 +4,7 @@ import { scriptLocationLabel, type DeploymentPlan, type Destination, type Script
 import { copyText } from './ui'
 import { orderedRuns, RunList, RunLoadStatus } from './DeploymentRuns'
 import type { DeploymentRuns } from './use-deployment-runs'
+import type { MachineLabel } from './machine-name.js'
 
 function HighlightedLine({ line }: { line: string }) {
   const tokens = line.match(/#[^\n]*|"[^"]*"|'[^']*'|\$[a-zA-Z_][\w]*|--[\w-]+|\b(?:set|exec|test|echo|if|then|fi|curl|docker|vllm|npu-smi)\b|\d+|[^ "'#$\w-]+|[\w-]+|./g) ?? []
@@ -18,13 +19,14 @@ function HighlightedLine({ line }: { line: string }) {
   })}</>
 }
 
-export function Scripts({ plan, localScripts, initialScriptId, navigate, runMonitor, olderScripts }: {
+export function Scripts({ plan, localScripts, initialScriptId, navigate, runMonitor, olderScripts, labelMachine }: {
   plan: DeploymentPlan
   localScripts: Script[]
   initialScriptId?: string
   navigate: (destination: Destination) => void
   runMonitor: DeploymentRuns
   olderScripts?: boolean
+  labelMachine: MachineLabel
 }) {
   const [scriptId, setScriptId] = useState(initialScriptId)
   const [versionId, setVersionId] = useState('')
@@ -35,6 +37,7 @@ export function Scripts({ plan, localScripts, initialScriptId, navigate, runMoni
   const script = scripts.find((item) => item.id === scriptId) ?? scripts[0]
   const runs = orderedRuns(runMonitor.runs)
   const version = script?.versions.find((item) => item.id === versionId) ?? script?.versions[0]
+  const targets = (item: Script) => item.singleNode ? item.singleNode.endpoint : item.machineIds.map(labelMachine).join('、')
 
   useEffect(() => {
     function receive(event: MessageEvent) {
@@ -53,7 +56,7 @@ export function Scripts({ plan, localScripts, initialScriptId, navigate, runMoni
       <header className="card-header"><h3 id="script-runs-title">脚本执行记录</h3></header>
       <div className="progress-content">
         <RunLoadStatus view={runMonitor} />
-        {runs.length ? <RunList runs={runs} sampledAt={runMonitor.sampledAt} navigate={navigate} />
+        {runs.length ? <RunList runs={runs} sampledAt={runMonitor.sampledAt} navigate={navigate} labelMachine={labelMachine} />
           : runMonitor.sampledAt !== undefined && <p className="run-notice">暂无真实脚本执行记录。</p>}
       </div>
     </section>
@@ -70,7 +73,7 @@ export function Scripts({ plan, localScripts, initialScriptId, navigate, runMoni
           }}>
             <span><FileCode2 size={16} /><b className="mono">{item.name}</b><ChevronRight size={13} /></span>
             {item.localPath ? <small>{item.localPath}</small> : <>
-              <small>{component ? `${component.name} · ` : ''}{item.machineIds.join('、')}</small>
+              <small>{component ? `${component.role} · ` : ''}{targets(item)}</small>
               <small>{item.singleNode ? '单机部署 · 脚本预览' : scriptLocationLabel(item)}</small>
             </>}
           </button>
@@ -84,7 +87,7 @@ export function Scripts({ plan, localScripts, initialScriptId, navigate, runMoni
       </aside>
       <div className="code-workspace">
         <header className="code-header">
-          <div><h3 className="mono">{script?.name ?? '脚本预览'}</h3><small>{script?.localPath ?? (script ? `${script.machineIds.join('、')} · ${scriptLocationLabel(script)}` : '暂无选中脚本')}</small>
+          <div><h3 className="mono">{script?.name ?? '脚本预览'}</h3><small>{script?.localPath ?? (script ? `${targets(script)} · ${scriptLocationLabel(script)}` : '暂无选中脚本')}</small>
             {script?.singleNode && <div className="muted" style={{ overflowWrap: 'anywhere' }}>
               <div>计划写入：<span className="mono">{script.remotePath}</span></div>
               <div>SHA-256：<span className="mono">{script.singleNode.sha256}</span></div>

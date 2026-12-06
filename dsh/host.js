@@ -126,7 +126,9 @@ export async function apply(ctx) {
   ctx.effect(() => registerAscendLogTool(ctx))
   ctx.effect(() => registerMachineInfoTool(ctx))
   ctx.effect(() => registerMachineConnectionsTool(ctx, listConnections))
-  ctx.effect(() => registerMachineProbeTool(ctx, { run: ssh.run, resolveTarget: ssh.resolveTarget, rememberProbe: metrics.rememberProbe }))
+  ctx.effect(() => registerMachineProbeTool(ctx, {
+    run: ssh.run, runDetailed: ssh.runDetailed, resolveTarget: ssh.resolveTarget, rememberProbe: metrics.rememberProbe,
+  }))
   ctx.effect(() => registerScriptPreviewTool(ctx))
   ctx.effect(() => registerRealLogQuery(ctx, taskClient))
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/logs`, auth: 'required', resource: (request) => liveLogResponse(request, taskClient) }))

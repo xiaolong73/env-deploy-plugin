@@ -78,11 +78,13 @@ test('关联任务时运行端口取自已确认方案的节点，计划外的�
   const tasks = {
     assertApproved: async () => ({ id: 'task-1', planVersion: 2, plan: { nodes: [{ target: input.target, role: 'prefill', port: 2222 }] } }),
   }
-  const { tool, launches, approvals } = setup(t, 'allowed-once', tasks)
-  const run = await tool.execute({ ...input, taskId: 'task-1', planVersion: 2 }, user)
+  const { tool, launches, approvals, response } = setup(t, 'allowed-once', tasks)
+  const run = await tool.execute({ ...input, stage: 'prepare', taskId: 'task-1', planVersion: 2 }, user)
   assert.equal(run.status, 'connecting')
   assert.equal(launches[0].options.port, 2222)
   assert.match(approvals[0], /SSH 端口 2222/)
+  const { runs: [{ stage, taskId, planVersion }] } = await response(run.viewId).json()
+  assert.deepEqual({ stage, taskId, planVersion }, { stage: 'prepare', taskId: 'task-1', planVersion: 2 })
   launches[0].child.emit('close', 0)
   await assert.rejects(tool.execute({ ...input, target: 'ops@node-02', taskId: 'task-1', planVersion: 2, port: 22 }, user), /不在已确认部署节点中/)
   const undeclared = { assertApproved: async () => ({ id: 'task-1', planVersion: 2, plan: { nodes: [{ target: input.target, role: 'prefill' }] } }) }

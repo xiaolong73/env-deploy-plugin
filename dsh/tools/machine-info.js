@@ -55,7 +55,7 @@ export function registerMachineInfoTool(ctx) {
               address: { ...address, description: '已知的实际主机名或 IP。target 本身是实际地址时，也可填入此处。' },
               username: { type: 'string', pattern: '^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$', maxLength: 64 },
               port: { type: 'integer', minimum: 1, maximum: 65535 },
-              hostname: { ...hostname, description: '探测得到的主机名；用于工作台显示真实机器名。' },
+              hostname: { ...hostname, description: '可选的探测主机名。已知 IP 时，工作台使用 IP 作为机器名称。' },
               networkInterface: { ...hostname, maxLength: 64 },
               role: { type: 'string', enum: ['prefill', 'decode', 'colocated', 'support'] },
               npuModel: { type: 'string', pattern: '^[a-zA-Z0-9][a-zA-Z0-9 _.-]*$', maxLength: 64 },

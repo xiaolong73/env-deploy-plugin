@@ -12,6 +12,7 @@ import { Badge } from './ui'
 import { BatchDistribution, DistributionFiles, Machines, sessionMachines, type SessionOperationsData, type SshConnection } from './SessionOperations'
 import { useDeploymentRuns } from './use-deployment-runs'
 import type { DeploymentPlanPreview, RealDeploymentTask } from './real-deployment-summary'
+import { machineIp, machineLabels } from './machine-name.js'
 
 export const tabs = [
   { id: 'overview', label: '总览', Icon: LayoutGrid },
@@ -77,7 +78,8 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
       const [connection] = matches
       if (used.has(connection.id)) return record
       used.add(connection.id)
-      return { ...record, ...connection, id: record.id ?? connection.id }
+      return { ...record, ...connection, id: record.id ?? connection.id,
+        address: machineIp(connection.address) ?? machineIp(record.address) ?? connection.address }
     })
   }, [operations?.machines, operations?.probe, connections, loadSavedConnections])
   const viewOperations = operations || registered.length ? { ...operations, machines: registered.length ? registered : undefined } : undefined
@@ -108,7 +110,7 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
       return {
         ...machine,
         hostname: match.hostname,
-        ip: match.ip,
+        ip: machineIp(match.ip) ?? machineIp(machine.ip) ?? match.ip,
         npuType: match.npuType === '未知' ? machine.npuType : match.npuType,
         npuCount: match.npuCount || machine.npuCount,
         target: match.target,
@@ -117,6 +119,7 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
     const additions = inventory.filter((item) => !represented.has(item.id) && !planned.some((machine) => machine.id === item.id))
     return [...additions.filter((item) => item.managed), ...planned, ...additions.filter((item) => !item.managed)]
   }, [registered, snapshot?.plan.machines])
+  const labelMachine = machineLabels([...view.plan.machines, ...connections, ...(operations?.probe ?? []), ...registered, ...machines])
   const standalone = operations?.progress === 'approving' ? ['approval', '待审批'] as const
     : operations?.progress === 'transferring' ? ['running', '上传中'] as const
     : operations?.progress === 'denied' ? ['cancelled', '未批准'] as const : undefined
@@ -148,20 +151,20 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
         <div hidden={destination.tab !== 'overview'}>
           <Overview snapshot={view} selectedPlan={selectedPlan}
             navigate={navigate} operations={viewOperations} realTask={realTask}
-            previewPlan={previewPlan} runMonitor={runMonitor} />
+            previewPlan={previewPlan} runMonitor={runMonitor} labelMachine={labelMachine} />
         </div>
         <Fragment key={navigationId}>
           {destination.tab === 'machines' && <Machines operations={viewOperations} snapshot={snapshot} realPlan={Boolean(realTask?.plan)} preview={Boolean(previewPlan)} />}
           {destination.tab === 'scripts' && <div className="tab-content">
             <Scripts plan={view.plan} localScripts={localScripts}
-              initialScriptId={destination.scriptId} navigate={navigate} runMonitor={runMonitor} olderScripts={operations?.olderScripts} />
-            {operations?.batchDelivery && <BatchDistribution batch={operations.batchDelivery} task={realTask} />}
+              initialScriptId={destination.scriptId} navigate={navigate} runMonitor={runMonitor} olderScripts={operations?.olderScripts} labelMachine={labelMachine} />
+            {operations?.batchDelivery && <BatchDistribution batch={operations.batchDelivery} task={realTask} labelMachine={labelMachine} />}
             <section className="surface" aria-label="单机分发文件">
               <header className="card-header"><h3>单机分发文件</h3>{standalone && <Badge status={standalone[0]}>{standalone[1]}</Badge>}</header>
               {operations?.progress === 'approving' && <p className="slot-empty">请在当前 DSH 对话的审批卡片确认单机上传。</p>}
               {operations?.delivery ? <>
                 <dl className="detail-grid">
-                  <div><dt>上传目标</dt><dd className="mono">{operations.delivery.target}</dd></div>
+                  <div><dt>上传目标</dt><dd className="mono">{labelMachine(operations.delivery.target)}</dd></div>
                   <div><dt>{['uploaded', 'verified'].includes(operations.delivery.status) ? '上传目录' : '拟上传目录'}</dt>
                     <dd className="mono">{operations.delivery.destination}</dd></div>
                 </dl>
@@ -173,7 +176,7 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
           {destination.tab === 'monitoring' && <Monitoring machines={machines} initialMachineId={destination.machineId} registered={registered} resolvingConnections={resolvingConnections} />}
           {destination.tab === 'logs' && <Logs key={operations?.runView}
             liveView={operations?.logView} plan={snapshot?.plan} runMonitor={runMonitor} initialMode={destination.logMode ?? (destination.filter ? 'service' : undefined)}
-            initialFilter={destination.filter} askAgent={askAgent} />}
+            initialFilter={destination.filter} askAgent={askAgent} labelMachine={labelMachine} />}
         </Fragment>
       </div>
     </div>

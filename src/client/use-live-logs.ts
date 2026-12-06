@@ -4,7 +4,7 @@ import type { Log } from './model'
 export interface LiveLogView {
   taskId: string
   viewKey: string
-  sources: { machineId: string; componentId: string }[]
+  sources: { machineId: string; componentId: string; target?: string }[]
 }
 
 interface Page {

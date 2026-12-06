@@ -2,7 +2,9 @@
 
 在 DeepSeek Harness 的会话右侧打开部署工作台，可以切换「总览」「机器」「脚本」「监控」和「日志」。工作台读取当前会话的机器、部署方案及执行数据，支持审阅方案和复制日志证据到 DSH 对话中。
 
-机器状态由专用工具直接只读探测，不生成或上传巡检脚本。真实单机快速部署先生成脚本，在右侧「模型部署 → 脚本」显示完整正文、目标、计划写入路径和 SHA-256。执行时复用这份预览，经当前对话的一次 DSH 审批后才上传、执行和验收。其他方案的脚本和配置保存到工作区后，通过 `record_ascend_scripts` 同步到同一页。
+在部署对话中提供目标模型、SSH 机器信息和教程链接、附件或正文。右侧「总览 → 部署准备」显示教程来源、探测状态和脚本入口。「机器」页显示目标机器清单。专用工具直接通过 SSH 执行只读命令，Agent 根据教程和实测结果编写部署脚本。
+
+真实单机快速部署在「脚本」显示完整正文、目标、计划写入路径和 SHA-256。执行时复用这份预览，经当前对话的一次 DSH 审批后才上传、执行和验收。其他方案的脚本和配置保存到工作区后，通过 `record_ascend_scripts` 同步到同一页。
 
 总览显示任务摘要、部署确认、六阶段进度、拓扑、官方部署方案、预检、异常与资源，以及参数、参考文档、历史事件和验证结果。进度卡显示真实脚本上传状态，详细记录在「脚本」页。空项显示待采集或暂无记录，用户可以切换页签、筛选或展开记录。顶部可以在「部署工作台」和「测试工作台」之间切换。测试工作台包含精度测试、性能测试和硬件测试，当前提供结果展示界面。
 
@@ -15,7 +17,7 @@
 在已安装插件的 DSH Desktop 中，从会话底部选择一个支持工具调用的模型。也可以在项目目录运行 `npm run demo:dsh` 启动隔离的 DSH Web 环境，按提示选择工作区并配置支持工具调用的模型。
 
 1. 在对话框发送「帮我部署 DeepSeek-V4.1-Flash 模型」。Agent 先登记待部署模型，右侧「总览」立即显示模型名与「待制定方案」；登记不会创建或启动部署任务。接着选择 vLLM Ascend 中文文档版本，再从该版本的教程中选择部署方案。快捷版本为 v0.30.0、v0.23.0、v0.18.0，也可输入其他已发布的版本。
-2. 在右侧工作台的「总览」展开「官方部署方案」，进入「填写目标机器」。填写每台机器的主机名、IPv4、角色、网卡和可用 NPU 型号及数量。
+2. 在右侧工作台的「总览」展开「官方部署方案」，进入「填写目标机器」。填写每台机器的 IPv4、角色、网卡和可用 NPU 型号及数量。工作台使用 IPv4 作为机器名称。
 3. 分别确认镜像和权重。选择镜像拉取或复用，核对具体 Tag 或 Digest。选择权重下载或复用，填入权重的来源或已有版本、格式及目标路径。官方候选附带原文章节链接。
 4. 选择部署片段，把识别到的节点和网卡参数绑定到已确认的机器。确认权重的路径会带入模型权重占位符。
 5. 预览脚本与配置，核对固定示例值后可下载片段或导出 Markdown 部署清单。清单记录所选文档版本、机器和资源。
@@ -34,7 +36,7 @@ Agent 会查询官方文档，在对话中生成演练方案和脚本。用户�
 
 可以在对话中逐个指定脚本的执行位置。方案用 `hosts` 指定目标机器，用 `runIn: host` 或 `runIn: container` 指定执行位置，容器脚本还需填写 `container` 名称。
 
-机器探测只需目标 IPv4、主机名或 SSH 别名，演练可使用示例地址。探测工具返回模拟的主机名、IPv4、网卡和 NPU 信息，账号和密码无需提供。上面的官方部署方案页面仍支持手工填入机器配置并导出脚本。
+真实探测复用已接入的连接或已配置的 SSH 目标。纯演练可以对用户同意的示例机器进行模拟，模拟结果留在对话里。官方部署方案页面仍支持手工填入机器配置并导出脚本。
 
 裸机 Docker 方案在对话里核对设备、制品、网络和验收条件。[部署审阅参考](skills/vllm-ascend-deployment/references/bare-metal-review.md)
 
@@ -90,7 +92,7 @@ node dsh/task-service-cli.js --data ./deployments
 
 ## 构建与安装
 
-通过 Git 分发时，先克隆仓库或下载源码，然后在源码目录使用 Node.js 22.17 或更高版本执行以下命令。Git 源码不含构建目录 `dist/`。`npm pack` 会先构建，再生成 `dsh-plugin-model-deployment-0.1.27.tgz`。
+通过 Git 分发时，先克隆仓库或下载源码，然后在源码目录使用 Node.js 22.17 或更高版本执行以下命令。Git 源码不含构建目录 `dist/`。`npm pack` 会先构建，再生成 `dsh-plugin-model-deployment-0.1.31.tgz`。
 
 ```sh
 npm ci
@@ -104,7 +106,7 @@ npm pack
 先用 ⌘Q 退出 DSH Desktop，再将安装包添加到 Desktop profile。macOS 可在项目目录运行：
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.27.tgz --offline
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.31.tgz --offline
 ```
 
 重启 DSH Desktop，展开右侧栏，从「开始」页打开「模型部署」。工作台顶部会显示已加载的插件版本。在 DSH 对话中发起部署后，可在右侧跟踪进度。若 profile 通过链接加载本地工作区，执行 `npm run build` 后完整退出并重开 DSH Desktop 即可。仅关闭窗口或刷新页面会保留原来的插件进程。
@@ -117,7 +119,7 @@ npm pack
 
 ```sh
 dsh --profile model-deployment-demo --from-default-profile web --dump-config
-dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.27.tgz --offline
+dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.31.tgz --offline
 dsh --profile model-deployment-demo
 ```
 

@@ -2,6 +2,7 @@ import { ArrowRight, ScrollText } from 'lucide-react'
 import type { Destination, Status } from './model'
 import type { DeploymentRun, DeploymentRuns } from './use-deployment-runs'
 import { Badge } from './ui'
+import type { MachineLabel } from './machine-name.js'
 
 export const runKindLabel: Record<DeploymentRun['kind'], string> = {
   weights: '权重下载', image: '镜像拉取', script: '脚本执行', deployment: '单机部署',
@@ -54,10 +55,11 @@ export function RunLoadStatus({ view }: { view: DeploymentRuns }) {
   return message && <p className={view.state === 'error' ? 'run-notice run-notice-error' : 'run-notice'} role="status">{message}</p>
 }
 
-export function RunList({ runs, sampledAt, navigate, showOutput = false }: {
+export function RunList({ runs, sampledAt, navigate, labelMachine, showOutput = false }: {
   runs: DeploymentRun[]
   sampledAt?: number
   navigate: (destination: Destination) => void
+  labelMachine: MachineLabel
   showOutput?: boolean
 }) {
   if (!runs.length) return null
@@ -65,11 +67,11 @@ export function RunList({ runs, sampledAt, navigate, showOutput = false }: {
     {runs.map((run) => <li className="run-row" key={run.id}>
       <div className="run-row-heading">
         <strong>{runKindLabel[run.kind]}</strong><RunStatusBadge run={run} />
-        <button className="text-button" type="button" aria-label={`查看 ${run.target} ${run.path}（${run.id}）的日志`}
+        <button className="text-button" type="button" aria-label={`查看 ${labelMachine(run.target)} ${run.path}（${run.id}）的日志`}
           onClick={() => navigate(runLogDestination(run))}><ScrollText size={14} aria-hidden="true" />查看日志<ArrowRight size={13} aria-hidden="true" /></button>
       </div>
       <dl className="run-metadata">
-        <div><dt>机器</dt><dd className="mono">{run.target}</dd></div>
+        <div><dt>机器</dt><dd className="mono">{labelMachine(run.target)}</dd></div>
         <div><dt>运行时长</dt><dd>{duration(run, sampledAt)}</dd></div>
         <div><dt>退出码</dt><dd className="mono">{run.exitCode ?? '—'}</dd></div>
         <div className="run-path"><dt>{run.kind === 'deployment' ? '任务阶段' : '脚本路径'}</dt><dd className="mono">{run.path || '—'}</dd></div>

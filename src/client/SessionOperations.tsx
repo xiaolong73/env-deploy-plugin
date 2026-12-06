@@ -5,6 +5,7 @@ import type { Snapshot, Status } from './model'
 import type { RealDeploymentPlan, RealDeploymentTask } from './real-deployment-summary'
 import { Badge } from './ui'
 import type { PlanDeliveryProgress } from './deployment-stages'
+import { machineIp, machineName, type MachineLabel } from './machine-name.js'
 
 export interface TargetMachine {
   id?: string
@@ -31,6 +32,8 @@ export interface ProbedMachine extends TargetMachine {
   reachable: boolean
   docker?: string
   error?: string
+  checks?: { exitCode: number | null }[]
+  deployment?: Record<string, { status: string }>
 }
 
 export function sessionMachines(registered?: TargetMachine[], probe?: ProbedMachine[]): TargetMachine[] {
@@ -43,7 +46,8 @@ export function sessionMachines(registered?: TargetMachine[], probe?: ProbedMach
     const { hostname, address, username, port, networkInterface, npuModel, npuCount } = detected
     return {
       ...machine,
-      hostname: machine.hostname ?? hostname, address: machine.address ?? address,
+      hostname: machine.hostname ?? hostname,
+      address: machineIp(machine.address) ?? machineIp(machine.target) ?? machineIp(address) ?? machine.address ?? address,
       username: machine.username ?? username, port: machine.port ?? port,
       networkInterface: machine.networkInterface ?? networkInterface, npuModel: machine.npuModel ?? npuModel,
       npuCount: machine.npuCount ?? npuCount,
@@ -85,17 +89,17 @@ export interface SessionOperationsData {
   runView?: string
   machines?: TargetMachine[]
   probe?: ProbedMachine[]
+  probeActivity?: 'running' | 'failed' | 'interrupted'
+  tutorial?: { title: string; url?: string }
   delivery?: ScriptDelivery
   batchDelivery?: BatchDelivery
+  latestDeliveryStatus?: ScriptDelivery['status'] | BatchDelivery['status']
   planApprovalActive?: boolean
   planDeliveryProgress?: PlanDeliveryProgress
   scripts?: { path: string; versions: { id: string; body: string }[]; singleNode?: import('./model').SingleNodeScriptPreview }[]
   olderScripts?: boolean
   progress?: 'approving' | 'transferring' | 'denied'
 }
-
-const displayName = (machine: TargetMachine) => machine.hostname
-  ?? (isWorkbenchTarget(machine.target) && machine.address ? `${machine.address}:${machine.port}` : machine.target)
 
 function MachineList({ targets, source, titleId }: {
   targets: TargetMachine[]; source: string; titleId: string
@@ -108,7 +112,7 @@ function MachineList({ targets, source, titleId }: {
     {!targets.length && <p className="slot-empty">当前会话的目标机器将从对话同步到这里。</p>}
     <ul className="operation-content operation-machines">
       {targets.map((machine, index) => <li key={`${machine.target}-${index}`}>
-        <div className="card-title"><h3 className="mono">{displayName(machine)}</h3>
+        <div className="card-title"><h3 className="mono">{machineName(machine)}</h3>
           {isWorkbenchTarget(machine.target) && <Badge status="success">已接入</Badge>}</div>
         <dl className="detail-grid">
           <div><dt>连接目标</dt><dd className="mono">{machine.target}</dd></div>
@@ -144,7 +148,7 @@ export function Machines({ operations, snapshot, realPlan, preview }: {
         ...match,
         ...machine,
         hostname: machine.hostname ?? match.hostname,
-        address: machine.address ?? match.address,
+        address: machineIp(machine.address) ?? machineIp(match.address) ?? machine.address ?? match.address,
         npuModel: machine.npuModel ?? match.npuModel,
         npuCount: machine.npuCount ?? match.npuCount,
       }
@@ -152,7 +156,7 @@ export function Machines({ operations, snapshot, realPlan, preview }: {
     : planned
 
   const source = registered.length
-    ? (operations?.probe?.length ? '机器探测' : operations?.machines ? '对话提供' : '交付记录')
+    ? (operations?.machines ? '当前会话' : '交付记录')
     : (realPlan ? '已保存任务方案' : preview ? '方案预览' : '当前会话')
 
   return <div className="tab-content">
@@ -174,7 +178,7 @@ const batchStatuses = {
   cancelled: ['cancelled', '已取消'], skipped: ['skipped', '已跳过'],
 } as const satisfies Record<BatchDelivery['status'] | BatchDelivery['targets'][number]['status'], readonly [Status, string]>
 
-export function BatchDistribution({ batch, task }: { batch: BatchDelivery; task?: RealDeploymentTask }) {
+export function BatchDistribution({ batch, task, labelMachine }: { batch: BatchDelivery; task?: RealDeploymentTask; labelMachine: MachineLabel }) {
   const [status, label] = batchStatuses[batch.status]
   const currentPlan = task?.id === batch.taskId && task?.planVersion === batch.planVersion && Boolean(batch.taskId)
   return <section className="surface" aria-label="批量分发文件">
@@ -187,7 +191,7 @@ export function BatchDistribution({ batch, task }: { batch: BatchDelivery; task?
         {batch.targets.map((target) => {
           const [targetStatus, targetLabel] = batchStatuses[target.status]
           return <li key={JSON.stringify([target.target, target.destination])}>
-            <div className="card-title"><h3 className="mono">{target.target}</h3><Badge status={targetStatus}>{targetLabel}</Badge></div>
+            <div className="card-title"><h3 className="mono">{labelMachine(target.target)}</h3><Badge status={targetStatus}>{targetLabel}</Badge></div>
             <dl className="detail-grid">
               <div><dt>远端目录</dt><dd className="mono">{target.destination}</dd></div>
               {target.verifiedAt && <div><dt>校验时间</dt><dd className="mono">{target.verifiedAt}</dd></div>}
@@ -201,13 +205,13 @@ export function BatchDistribution({ batch, task }: { batch: BatchDelivery; task?
   </section>
 }
 
-export function PlanDistribution({ targets }: { targets: NonNullable<RealDeploymentPlan['distribution']> }) {
+export function PlanDistribution({ targets, labelMachine }: { targets: NonNullable<RealDeploymentPlan['distribution']>; labelMachine: MachineLabel }) {
   const count = targets.reduce((sum, target) => sum + target.files.length, 0)
   return <details className="deployment-stage-detail plan-distribution">
     <summary>本版方案分发清单 <span>{targets.length ? `${targets.length} 个目标 · ${count} 项文件` : '无需分发脚本'}</span></summary>
     <ul className="operation-machines">
       {targets.map(({ target, destination, files }) => <li key={JSON.stringify([target, destination])}>
-        <h3 className="mono">{target}</h3>
+        <h3 className="mono">{labelMachine(target)}</h3>
         <p className="mono">{destination}</p>
         <DistributionFiles files={files} />
       </li>)}

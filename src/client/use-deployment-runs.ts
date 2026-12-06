@@ -6,6 +6,11 @@ export interface DeploymentRun {
   target: string
   path: string
   kind: 'weights' | 'image' | 'script' | 'deployment'
+  stage?: 'prepare' | 'start' | 'verify'
+  taskId?: string
+  planVersion?: number
+  deploymentStage?: 'approved' | 'upload' | 'launch' | 'readiness' | 'verify'
+  stageEvidence?: string
   status: 'connecting' | 'running' | 'succeeded' | 'failed' | 'disconnected' | 'timed-out' | 'cancelled'
   startedAt: string | number
   finishedAt?: string | number

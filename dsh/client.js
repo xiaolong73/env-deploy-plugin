@@ -115,7 +115,9 @@ window.__ModuleLoader__.load({
         const event = entries[index].event
         if (event?.type !== 'tool/result' || event.data.message.isError) continue
         const input = toolPayload(event.data, calls, 'record_ascend_model', 'modelDeploymentModel')
-        if (typeof input?.model === 'string' && input.model.trim()) return { seq: event.seq, model: input.model }
+        if (typeof input?.model === 'string' && input.model.trim()) {
+          return { seq: event.seq, model: input.model, tutorial: input.tutorial }
+        }
       }
     }
 
@@ -173,6 +175,21 @@ window.__ModuleLoader__.load({
         }
       }
       return { machines, delivery, batchDelivery, probe, logView, runView, sshLogin }
+    }
+
+    function latestProbeActivity(entries, calls) {
+      let ended = false
+      for (let index = entries.length - 1; index >= 0; index--) {
+        const event = entries[index].event
+        if (!event) continue
+        const { type, data } = event
+        if (type === 'turn/end') ended = true
+        if (type === 'tool/call' && data.name === 'probe_ascend_machines') return ended ? 'interrupted' : 'running'
+        if (type !== 'tool/result') continue
+        const { message } = data
+        if ((message.toolName ?? calls.get(message.toolCallId)?.name) === 'probe_ascend_machines'
+          || data.meta?.modelDeploymentProbe) return message.isError ? 'failed' : undefined
+      }
     }
 
     function deliveryProgress(entries, delivery, taskScoped = false) {
@@ -239,7 +256,7 @@ window.__ModuleLoader__.load({
           // The sidebar body slot injects tabInfo, not a top-level sessionId.
           const sessionId = useSyncExternalStore(subscribeCurrent, currentSessionId)
           const state = useSyncExternalStore(subscribe, () => sessions.get(sessionId))
-          const { official: latestOfficial, real: latestReal, preview, registration, machines, probe, delivery, batchDelivery, scripts, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore } = state ?? {}
+          const { official: latestOfficial, real: latestReal, preview, registration, machines, probe, probeActivity, delivery, batchDelivery, scripts, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore } = state ?? {}
           const realContext = latestReal && { seq: latestReal.seq, model: latestReal.task.model }
           const context = [realContext, preview, latestOfficial, registration]
             .filter((item) => item?.model).sort((left, right) => right.seq - left.seq)[0]
@@ -281,11 +298,14 @@ window.__ModuleLoader__.load({
                 batchDelivery: batchDelivery?.record,
                 logView: logView?.view,
                 runView: runView?.viewId,
-                official, model,
+                official, model, tutorial: registration?.model === model ? registration?.tutorial : undefined,
                 machines: machines?.items,
                 sshConnectionRevision: sshLogin?.seq,
                 probe: probe?.items,
+                probeActivity,
                 delivery: delivery?.record,
+                latestDeliveryStatus: (batchDelivery && (!delivery || batchDelivery.seq > delivery.seq)
+                  ? batchDelivery : delivery)?.record.status,
                 scripts,
                 olderScripts: hasMore && typeof activeSession?.loadOlder === 'function',
                 progress,
@@ -313,7 +333,7 @@ window.__ModuleLoader__.load({
               sendSession.current = undefined
               window.removeEventListener('message', onReady)
             }
-          }, [sessionId, official, real, draft, model, machines, probe, delivery, batchDelivery, scripts, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore])
+          }, [sessionId, official, real, draft, model, registration, machines, probe, probeActivity, delivery, batchDelivery, scripts, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore])
 
           if (!ready) {
             return createElement('div', { style: { padding: '14px', fontSize: '12px', opacity: 0.65 } }, '正在加载部署工作台…')
@@ -386,6 +406,7 @@ window.__ModuleLoader__.load({
               const registration = merge(latestModelRegistration(candidates, calls), previous.registration)
               const machines = merge(operations.machines, previous.machines)
               const probe = merge(operations.probe, previous.probe)
+              const probeActivity = latestProbeActivity(entries, calls)
               const delivery = merge(operations.delivery, previous.delivery)
               const batchDelivery = merge(operations.batchDelivery, previous.batchDelivery)
               const planApproval = pendingPlanApproval(entries, calls)
@@ -397,9 +418,9 @@ window.__ModuleLoader__.load({
               const sshLogin = merge(operations.sshLogin, previous.sshLogin)
               const progress = deliveryProgress(entries, delivery)
               const taskDelivery = deliveryProgress(entries, undefined, true)
-              if (hasMore === previous.hasMore && oldestSeq === previous.oldestSeq && probe === previous.probe && taskDelivery === previous.taskDelivery && planApproval === previous.planApproval && batchDelivery === previous.batchDelivery && real === previous.real && runView === previous.runView && sshLogin === previous.sshLogin && logView === previous.logView && official === previous.official && machines === previous.machines
+              if (hasMore === previous.hasMore && oldestSeq === previous.oldestSeq && probe === previous.probe && probeActivity === previous.probeActivity && taskDelivery === previous.taskDelivery && planApproval === previous.planApproval && batchDelivery === previous.batchDelivery && real === previous.real && runView === previous.runView && sshLogin === previous.sshLogin && logView === previous.logView && official === previous.official && machines === previous.machines
                 && preview === previous.preview && registration === previous.registration && delivery === previous.delivery && scripts === previous.scripts && progress === previous.progress) return
-              if (hasMore || official || real || preview || registration || machines || probe || delivery || batchDelivery || scripts || logView || runView || sshLogin || progress || planApproval || taskDelivery) sessions.set(sessionId, { official, real, preview, registration, machines, probe, delivery, batchDelivery, scripts, batches, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore, oldestSeq })
+              if (hasMore || official || real || preview || registration || machines || probe || probeActivity || delivery || batchDelivery || scripts || logView || runView || sshLogin || progress || planApproval || taskDelivery) sessions.set(sessionId, { official, real, preview, registration, machines, probe, probeActivity, delivery, batchDelivery, scripts, batches, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore, oldestSeq })
               else sessions.delete(sessionId)
               for (const listener of listeners) listener()
             }

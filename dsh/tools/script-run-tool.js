@@ -17,6 +17,7 @@ export function registerScriptRunTool(ctx, tracker, deploymentTasks) {
         taskId: { type: 'string', description: '作为真实部署的一部分执行时，绑定部署任务 ID。' },
         planVersion: { type: 'integer', minimum: 1, description: '与 taskId 一起提供当前已确认方案版本。' },
         kind: { type: 'string', enum: ['weights', 'image', 'script'], description: '该脚本的实际用途；同时包含多种操作时选 script。' },
+        stage: { type: 'string', enum: ['prepare', 'start', 'verify'], description: '脚本对应的部署阶段，仅在执行确属该阶段时填写。权重下载和镜像拉取默认属于 prepare。' },
       },
     },
     output: {
@@ -24,12 +25,13 @@ export function registerScriptRunTool(ctx, tracker, deploymentTasks) {
       render: (_args, { viewId: _viewId, ...result }) => [{ type: 'text', text: JSON.stringify(result) }],
       presentationMeta: (_args, { viewId }) => ({ modelDeploymentRunView: { viewId } }),
     },
-    async execute({ target, path, kind, taskId, planVersion, port }, { agent, callId, signal }) {
+    async execute({ target, path, kind, stage, taskId, planVersion, port }, { agent, callId, signal }) {
       if (!agent?.session?.id) throw new Error('请在 DSH 会话中运行脚本。')
       validateTarget(target)
       if (port !== undefined) validateSshPort(port)
       scriptPath(path)
       if (!Object.hasOwn(sources, kind)) throw new Error('请选择脚本用途。')
+      if (stage !== undefined && !['prepare', 'start', 'verify'].includes(stage)) throw new Error('无效的脚本部署阶段。')
       if ((taskId === undefined) !== (planVersion === undefined)) throw new Error('部署任务 ID 和方案版本须一起填写。')
       async function resolvePort() {
         if (taskId === undefined) return port
@@ -47,7 +49,9 @@ export function registerScriptRunTool(ctx, tracker, deploymentTasks) {
       // 审批前再核一次已确认方案，端口仍然取自已确认的节点。
       effectivePort = await resolvePort()
       signal?.throwIfAborted()
-      return tracker.start(agent.session.id, target, path, kind, { port: effectivePort })
+      return tracker.start(agent.session.id, target, path, kind, {
+        port: effectivePort, ...(stage !== undefined && { stage }), ...(taskId !== undefined && { taskId, planVersion }),
+      })
     },
   })
 }

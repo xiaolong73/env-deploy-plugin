@@ -1,4 +1,5 @@
 import type { DeploymentPlanPreview } from './real-deployment-summary'
+import { validIPv4 } from './machine-name.js'
 
 export interface DeploymentSnippet {
   id: string
@@ -22,7 +23,6 @@ export type MachineRole = keyof typeof machineRoleLabels
 
 export interface DeploymentMachine {
   id: number
-  name: string
   address: string
   role: MachineRole
   nic: string
@@ -48,13 +48,13 @@ export interface DeploymentResources {
 }
 
 export function newMachine(id: number, role: MachineRole): DeploymentMachine {
-  return { id, role, name: '', address: '', nic: '', npu: '', count: '' }
+  return { id, role, address: '', nic: '', npu: '', count: '' }
 }
 
 export function preparedDeploymentPreview(machines: DeploymentMachine[], resources: DeploymentResources): DeploymentPlanPreview {
   return {
-    nodes: machines.map(({ name, address, role, nic, npu, count }) => ({
-      target: address.trim(), address: address.trim(), hostname: name.trim(), role, networkInterface: nic.trim(),
+    nodes: machines.map(({ address, role, nic, npu, count }) => ({
+      target: address.trim(), address: address.trim(), role, networkInterface: nic.trim(),
       ...(npu.trim() && { npuModel: npu.trim() }),
       ...(count.trim() && { npuCount: Number(count) }),
     })),
@@ -68,8 +68,7 @@ export function machinesComplete(machines: DeploymentMachine[], disaggregated: b
   const roles = new Set(machines.map(({ role }) => role))
   return (disaggregated ? roles.has('prefill') && roles.has('decode') : roles.has('colocated'))
     && new Set(machines.map(({ address }) => address.trim())).size === machines.length
-    && machines.every(({ name, address, nic, role, npu, count }) => /^[A-Za-z\d][A-Za-z\d._-]{0,127}$/.test(name.trim())
-      && validIPv4(address.trim()) && validNic(nic.trim())
+    && machines.every(({ address, nic, role, npu, count }) => validIPv4(address.trim()) && validNic(nic.trim())
       && (role === 'support' || (/^[\w .+/-]{1,80}$/.test(npu.trim()) && /^\d{1,3}$/.test(count) && Number(count) >= 1 && Number(count) <= 512)))
 }
 
@@ -86,10 +85,6 @@ export function weightsConfirmed(resources: DeploymentResources) {
     && /^[\w][\w./-]{0,127}$/.test(resources.weightRevision.trim())
     && /^[\w .+/-]{1,80}$/.test(resources.weightFormat.trim())
     && validPath(resources.weightPath.trim())
-}
-
-function validIPv4(value: string) {
-  return /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(value) && value.split('.').every((part) => Number(part) <= 255)
 }
 
 const validPath = (value: string) => /^\/[A-Za-z0-9._/+\-]*$/.test(value)
@@ -197,8 +192,8 @@ export function deploymentChecklist(model: string, version: string, source: stri
     `官方参考：vLLM Ascend ${version} · ${source}`,
     '下列片段应按原文章节部署到对应节点。执行前请核验机器环境、镜像、硬件及示例固定值。',
     '## 已确认的机器',
-    ...machines.map(({ name, address, role, nic, count, npu }) =>
-      `- ${name.trim()} · ${address.trim()} · ${machineRoleLabels[role]} · 网卡 \`${nic.trim()}\`${role === 'support' ? '' : ` · ${npu.trim()} × ${count}`}`),
+    ...machines.map(({ address, role, nic, count, npu }) =>
+      `- ${address.trim()} · ${machineRoleLabels[role]} · 网卡 \`${nic.trim()}\`${role === 'support' ? '' : ` · ${npu.trim()} × ${count}`}`),
     '## 已确认的镜像与权重',
     `- 镜像：${resources.imageAction === 'pull' ? '拉取' : '复用'} \`${resources.image.trim()}\``,
     ...(imageSource ? [`  [镜像官方出处](${imageSource.url})`] : []),

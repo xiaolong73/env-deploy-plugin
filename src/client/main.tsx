@@ -72,14 +72,18 @@ function App({ embedded }: { embedded: boolean }) {
     const receive = (event: MessageEvent) => {
       if (event.origin !== origin || event.source !== window.parent) return
       if (event.data?.type !== 'model-deployment:session') return
-      const { realTask, planPreview, official, model, machines, probe, delivery, batchDelivery, scripts, olderScripts, progress, logView, runView, sshConnectionRevision, planApprovalActive, planDeliveryProgress } = event.data
+      const { realTask, planPreview, official, model, tutorial, machines, probe, probeActivity,
+        delivery, batchDelivery, latestDeliveryStatus, scripts, olderScripts, progress, logView, runView,
+        sshConnectionRevision, planApprovalActive, planDeliveryProgress } = event.data
       setSessionConnected(event.data.sessionConnected !== false)
       setRealTask(realTask)
       setSessionPreview(planPreview)
       setNow(Date.now())
       setOfficial(official)
       setRegisteredModel(model)
-      setOperations({ machines, probe, delivery, batchDelivery, scripts, olderScripts, progress, logView, sshConnectionRevision, planDeliveryProgress, planApprovalActive: planApprovalActive === true, runView: typeof runView === 'string' ? runView : undefined })
+      setOperations({ tutorial, machines, probe, probeActivity, delivery, batchDelivery, latestDeliveryStatus, scripts, olderScripts,
+        progress, logView, sshConnectionRevision, planDeliveryProgress, planApprovalActive: planApprovalActive === true,
+        runView: typeof runView === 'string' ? runView : undefined })
     }
     window.addEventListener('message', receive)
     window.parent.postMessage({ type: 'model-deployment:ready' }, origin)
@@ -133,7 +137,7 @@ function App({ embedded }: { embedded: boolean }) {
           </div>
         </div>
         <div className="workbench-view" id="deployment-workbench-view" hidden={workbench !== 'deployment'}>
-          {!displaySnapshot && !operations?.machines?.length && !operations?.probe?.length && !operations?.scripts?.length && !operations?.delivery && !operations?.batchDelivery && !operations?.runView && !operations?.logView &&
+          {!displaySnapshot && !operations?.machines?.length && !operations?.probe?.length && !operations?.probeActivity && !operations?.scripts?.length && !operations?.delivery && !operations?.batchDelivery && !operations?.runView && !operations?.logView &&
             <p className="session-data-notice" role="status">{!embedded || sessionConnected === false ? '请在 DSH 部署会话中打开此工作台。'
               : sessionConnected === undefined ? '正在同步 DSH 会话数据…'
                 : '当前会话暂无部署记录。'}</p>}
