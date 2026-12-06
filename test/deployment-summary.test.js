@@ -9,7 +9,7 @@ import { registerDeploymentTaskTool } from '../dsh/tools/deployment-task-tool.js
 import { openTaskStore } from '../dsh/infrastructure/storage/task-store.js'
 import { realDeploymentElapsed, realDeploymentHistory, realDeploymentPlan, realDeploymentReview } from '../src/client/real-deployment-summary.ts'
 import { deploymentStages } from '../src/client/deployment-stages.ts'
-import { machinesComplete, preparedDeploymentPreview, preparedDocumentScripts, prepareSnippet, resolveEnvironment } from '../src/client/deployment-preparation.ts'
+import { environmentFields, machinesComplete, preparedDeploymentPreview, preparedDocumentScripts, prepareSnippet, resolveEnvironment } from '../src/client/deployment-preparation.ts'
 import { machineLabels, machineName } from '../src/client/machine-name.js'
 import { validateDeploymentPlan, validateDeploymentPreview } from '../dsh/domain/deployment-plan.js'
 
@@ -68,6 +68,16 @@ test('文档脚本文件列表使用已绑定参数的正文，并保留来源',
     id: 'document:example:1', name: 'start.sh', document: { title: snippet.title, url: snippet.url },
     machineIds: [], versions: [{ id: 'preview', body: 'vllm serve /data/models/chat\n' }],
   }])
+})
+
+test('网页配置带入已确认的镜像和权重，保留教程命令格式', () => {
+  const path = '/models/chat', image = `local/vllm-ascend@sha256:${'a'.repeat(64)}`
+  const snippet = { id: 'example:2', title: '启动', url: 'https://example.com/deploy', language: 'bash', reference: '',
+    text: '# docker image and weights\ndocker run \\\n  <DOCKER_IMAGE> \\\n  vllm serve <PATH_TO_WEIGHT> --tensor-parallel-size 8  \n\n' }
+  const values = resolveEnvironment(environmentFields([snippet]), [], { image, weightPath: path }, {})
+  const text = prepareSnippet(snippet, values)
+  assert.equal(text, snippet.text.replace('<DOCKER_IMAGE>', image).replace('<PATH_TO_WEIGHT>', path))
+  assert.equal(preparedDocumentScripts('model', [{ ...snippet, text }])[0].versions[0].body, text)
 })
 
 test('真实部署保存同一 ID 和起止时间，并与其他会话及日志任务隔离', async () => {

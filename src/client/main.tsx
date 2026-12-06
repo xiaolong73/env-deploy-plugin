@@ -73,7 +73,7 @@ function App({ embedded }: { embedded: boolean }) {
     const receive = (event: MessageEvent) => {
       if (event.origin !== origin || event.source !== window.parent) return
       if (event.data?.type !== 'model-deployment:session') return
-      const { realTask, planPreview, official, model, tutorial, machines, probe, probeActivity,
+      const { realTask, planPreview, official, model, tutorial, machines, probe, probeActivity, prepareProbeActivity,
         delivery, batchDelivery, latestDeliveryStatus, scripts, olderScripts, progress, logView, runView,
         sshConnectionRevision, planApprovalActive, planDeliveryProgress, singleDeployment, machineProbes } = event.data
       setSessionConnected(event.data.sessionConnected !== false)
@@ -82,7 +82,7 @@ function App({ embedded }: { embedded: boolean }) {
       setNow(Date.now())
       setOfficial(official)
       setRegisteredModel(model)
-      setOperations({ tutorial, machines, probe, machineProbes, probeActivity, delivery, batchDelivery, latestDeliveryStatus, scripts, olderScripts, singleDeployment,
+      setOperations({ tutorial, machines, probe, machineProbes, probeActivity, prepareProbeActivity, delivery, batchDelivery, latestDeliveryStatus, scripts, olderScripts, singleDeployment,
         progress, logView, sshConnectionRevision, planDeliveryProgress, planApprovalActive: planApprovalActive === true,
         runView: typeof runView === 'string' ? runView : undefined })
     }

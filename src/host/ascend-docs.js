@@ -69,6 +69,7 @@ function documentSections($, url) {
     const link = new URL(url)
     link.hash = id
     const noteSelector = 'p, ul, ol, .admonition'
+    let snippetNumber = 0
     const blocks = body.find('pre').add(body.filter(`pre, ${noteSelector}`)).toArray().flatMap((node) => {
       const pre = $(node)
       if (!pre.is('pre')) {
@@ -81,8 +82,8 @@ function documentSections($, url) {
       const classNames = [wrapper.attr('class'), wrapper.parent().attr('class'), pre.attr('class')].join(' ')
       const language = classNames.match(/\b(?:language|highlight)-([\w+-]+)/)?.[1] ?? 'text'
       const code = pre.children('code')
-      const text = (code.length ? code.text() : pre.text()).trimEnd()
-      return text.trim() ? [{ kind: 'code', language, text }] : []
+      const text = (code.length ? code.text() : pre.text()).replace(/\r\n/g, '\n')
+      return text.trim() ? [{ kind: 'code', id: `${id}:${++snippetNumber}`, language, text }] : []
     })
     const references = new Map()
     const weights = new Map()

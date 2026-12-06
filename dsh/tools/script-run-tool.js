@@ -7,7 +7,7 @@ const toolName = 'run_ascend_script'
 export function registerScriptRunTool(ctx, tracker, deploymentTasks) {
   return ctx.tools.register({
     name: toolName,
-    description: '通过一次 DSH 审批，在指定 Linux 宿主机上运行一个已审阅的 Bash 脚本，实时跟踪输出并展示到部署工作台。支持按用途归类为权重下载、镜像拉取或其他脚本。不上传、不自动重试。',
+    description: '经一次 DSH 审批运行远端已审阅的 Bash 脚本，在工作台实时跟踪输出。适合权重下载、镜像拉取或服务启动。只读检查或诊断命令直接用 probe_ascend_machines 或 ascend_ssh_session。',
     parameters: {
       type: 'object', required: ['target', 'path', 'kind'], additionalProperties: false,
       properties: {

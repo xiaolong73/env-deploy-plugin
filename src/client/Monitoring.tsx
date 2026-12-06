@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Activity, Clock3, Cpu, Gauge, RefreshCw, Server, Thermometer, Zap } from 'lucide-react'
-import { isWorkbenchTarget } from '../../dsh/domain/ssh-target.js'
-import type { Machine, NpuMetrics } from './model'
-import type { TargetMachine } from './SessionOperations'
+import type { NpuMetrics } from './model'
+import type { MonitoringMachine } from './machine-inventory.js'
 import { Badge, Meter } from './ui'
 import { STALE_AFTER, useMachineMetrics } from './use-machine-metrics'
 import { machineName } from './machine-name.js'
@@ -30,39 +29,22 @@ function NpuCard({ device }: { device: NpuMetrics }) {
   </article>
 }
 
-function registrationFor(machine: Machine | undefined, registered?: TargetMachine[]) {
-  if (!machine || !registered) return undefined
-  const parts = machine.target?.split('@')
-  return registered.find((row) => row.target === machine.target)
-    ?? registered.find((row) => parts?.length === 2 && row.target === parts[1] && (!isWorkbenchTarget(row.target) || parts[0] === row.username))
-    ?? registered.find((row) => !isWorkbenchTarget(row.target) && ((machine.ip && [row.target, row.address].includes(machine.ip))
-      || row.hostname === machine.hostname))
-}
-
 const ageText = (ms: number) => {
   // 刷新拿到的新样本可能比上一次 5 秒 tick 更新，夹到 0 避免出现「-3 秒前」。
   const elapsed = Math.max(0, ms)
   return elapsed < 60000 ? `${Math.round(elapsed / 1000)} 秒前` : `${Math.round(elapsed / 60000)} 分钟前`
 }
 
-function displayName(machine: Machine | undefined, registered: TargetMachine | undefined) {
-  return machine ? machineName({ ...machine, ...registered }) : ''
-}
-
-export function Monitoring({ machines, initialMachineId, registered, resolvingConnections }: {
-  machines: Machine[]
+export function Monitoring({ machines, initialMachineId, resolvingConnections }: {
+  machines: MonitoringMachine[]
   initialMachineId?: string
-  registered?: TargetMachine[]
   resolvingConnections: boolean
 }) {
   const [machineId, setMachineId] = useState(initialMachineId)
   const [now, setNow] = useState(Date.now)
-  const machine = machines.find((item) => item.id === machineId) ?? machines[0]
-  // 登记时的用户名（如 root）决定 SSH 登录身份；缺省时退回快照里的目标。
-  const record = registrationFor(machine, registered)
-  const base = machine?.target ?? record?.target
-  const sshTarget = base && !base.includes('@') && record?.username && !isWorkbenchTarget(base) ? `${record.username}@${base}` : base
-  const port = record?.port
+  const machine = machines.find((item) => item.id === machineId || (machineId && item.aliases?.includes(machineId))) ?? machines[0]
+  const sshTarget = machine?.target
+  const port = machine?.port
   const { sample, error, at, loading: sampling, reload } = useMachineMetrics({
     target: sshTarget, machineId: machine?.id, port, enabled: !resolvingConnections,
   })
@@ -70,7 +52,7 @@ export function Monitoring({ machines, initialMachineId, registered, resolvingCo
   const devices = sample?.devices ?? []
   const age = at ? Math.max(0, now - at) : Infinity
   const stale = Boolean(sample) && age > STALE_AFTER
-  const name = displayName(machine, record)
+  const name = machine ? machineName(machine) : ''
 
   // 相对时间每 5 秒刷新一次，避免"刚刚"永远不变。
   useEffect(() => {
@@ -98,10 +80,9 @@ export function Monitoring({ machines, initialMachineId, registered, resolvingCo
           <select aria-label="选择目标机器" disabled={!machine} value={machine?.id ?? ''} onChange={(event) => setMachineId(event.target.value)}>
             {!machine && <option value="">暂无机器</option>}
             {machines.map((item) => {
-              const registration = registrationFor(item, registered)
-              const label = displayName(item, registration)
-              const sharedName = machines.some((other) => other.id !== item.id && displayName(other, registrationFor(other, registered)) === label)
-              const connection = registration?.username && registration.port ? `${registration.username} · SSH ${registration.port}` : item.target
+              const label = machineName(item)
+              const sharedName = machines.some((other) => other.id !== item.id && machineName(other) === label)
+              const connection = item.username && item.port ? `${item.username} · SSH ${item.port}` : item.target
               return <option value={item.id} key={item.id}>{label}{sharedName && connection ? ` · ${connection}` : ''}</option>
             })}
           </select>

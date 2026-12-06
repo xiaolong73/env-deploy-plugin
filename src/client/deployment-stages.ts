@@ -20,19 +20,28 @@ const realStages = [
 type StageState = Pick<Phase, 'status' | 'detail'>
 
 function inspection(task: RealDeploymentTask | undefined, operations?: SessionOperationsData): StageState | undefined {
-  if (!task && operations?.probeActivity === 'running') return { status: 'running', detail: '正在通过 SSH 检查目标环境。' }
-  if (!task && operations?.probeActivity) return { status: 'warning', detail: '本次探测未完成，请在对话中查看工具结果。' }
-  const targets = task ? task.plan?.nodes : operations?.machines
-  const probe = operations?.machineProbes ?? operations?.probe
-  if (!probe?.length || (task && !targets?.length)) return
-  const matched = targets?.length ? targets.map((target) => matchingMachine(target, probe)) : probe
+  if (operations?.probeActivity === 'running') return { status: 'running', detail: '正在通过 SSH 检查目标环境。' }
+  if (operations?.probeActivity === 'failed' || operations?.probeActivity === 'interrupted') {
+    return { status: 'warning', detail: '本次探测未完成，请在对话中查看工具结果。' }
+  }
+  const targets = task?.plan?.nodes ?? operations?.machines
+  const probe = operations?.machineProbes ?? operations?.probe ?? []
+  const matched = targets?.length ? targets.map((target) => matchingMachine(target, probe)) : task ? [] : probe
   const reachable = matched.filter((machine) => machine?.reachable)
-  if (!matched.some(Boolean)) return
+  if (!matched.some(Boolean)) return operations?.probeActivity === 'checked'
+    ? { status: 'pending', detail: 'SSH 检查已返回，等待同步环境探测结果。' } : undefined
   const partial = reachable.length < matched.length || reachable.some((machine) =>
     machine?.checks?.some(({ exitCode }) => exitCode !== 0) || machine?.docker === 'unavailable' || machine?.npuCount === 0)
   return partial ? { status: 'warning', detail: `已采集 ${reachable.length}/${matched.length} 台，部分结果待核对。` }
     : { status: 'success', detail: `已采集 ${reachable.length} 台的 SSH 探测结果。` }
 }
+
+const preparationProbe = {
+  running: { status: 'running', detail: '正在通过 SSH 检查本地镜像和权重。' },
+  checked: { status: 'pending', detail: '资源检查已返回，等待核对各节点的结果。' },
+  failed: { status: 'warning', detail: '本次资源检查有失败，请查看对话中的工具结果。' },
+  interrupted: { status: 'warning', detail: '本次资源检查未完成，请查看对话中的工具结果。' },
+} as const
 
 function sessionDistribution(operations?: SessionOperationsData): StageState | undefined {
   const live = operations?.progress
@@ -91,9 +100,9 @@ export function deploymentStages({ phases = [], task, single, runs = [], operati
   const inspected = !ended && inspection(task, operations)
   const eligibleRuns = ended ? [] : runs.filter((run) => run.kind !== 'deployment' &&
     (task ? task.id === run.taskId && task.planVersion === run.planVersion : run.taskId === undefined))
-  const observedScripts = new Set<string>()
-  const liveStages = new Set<string>()
-  const steps = realStages.map(([id, name]): Phase => {
+  const observedStages = new Set<RealDeploymentStep>()
+  if (preview || selected || task?.plan || (!task && operations?.scripts?.length)) observedStages.add('plan')
+  const steps = realStages.map(([id, name]): Phase & { id: RealDeploymentStep } => {
     const reported = task ? task.steps?.[id] : phases.find((phase) => phase.id === id)
     const passing = reported?.status === 'success' || reported?.status === 'skipped'
     const matchingRuns = eligibleRuns.filter((run) => scriptStage(run) === id)
@@ -101,7 +110,7 @@ export function deploymentStages({ phases = [], task, single, runs = [], operati
     const run = latest.find(({ status }) => status === 'connecting' || status === 'running')
       ?? latest.find(({ status }) => status !== 'succeeded') ?? latest[0]
     const live = run && (!reported || reported.status === 'running' || reported.status === 'pending') ? scriptProgress(run, labelMachine) : undefined
-    if (live) observedScripts.add(id)
+    if (live) observedStages.add(id)
     const detail = !task && id === 'inspect' && registeredCount ? `已登记 ${registeredCount} 台，环境待核对`
       : id === 'plan' && preview ? '已同步方案预览，待确认镜像、权重、节点及执行顺序'
         : id === 'prepare' ? '检查或获取各节点所需的镜像和权重'
@@ -110,17 +119,17 @@ export function deploymentStages({ phases = [], task, single, runs = [], operati
     const delivery = !ended && id === 'distribute' && !passing
       ? (task ? planDeliveryProgress && deliveryStages[planDeliveryProgress] : sessionDistribution(operations)) : undefined
     const observedInspection = id === 'inspect' && (!reported || reported.status === 'pending' || reported.status === 'running') && inspected
-    if (live?.status === 'running' || delivery || (observedInspection && observedInspection.status === 'running')) liveStages.add(id)
-    return { status: 'pending', detail, ...reported, ...observedInspection, ...delivery, ...live, id, name }
+    const probeActivity = operations?.prepareProbeActivity
+    const prepare = id === 'prepare' && task && !ended && probeActivity && (!live || live.status === 'pending')
+      && (!reported || reported.status === 'pending' || (reported.status === 'running' && probeActivity !== 'checked'))
+      ? preparationProbe[probeActivity] : undefined
+    if (prepare) observedStages.add('prepare')
+    return { status: 'pending', detail, ...reported, ...observedInspection, ...delivery, ...live, ...prepare, id, name }
   })
-  // A later recorded milestone supersedes earlier missing evidence. Planned skips don't move the focus.
+  // Later observed work advances the focus without marking earlier stages as complete.
   const lastSuccess = steps.map(({ status }) => status).lastIndexOf('success')
-  const active = steps.filter(({ id, status }, index) =>
-    (index > lastSuccess || liveStages.has(id)) && (status === 'running' || status === 'approval'))
   const unresolved = steps.slice(lastSuccess + 1).filter(({ status }) => status !== 'skipped')
-  const observed = unresolved.filter(({ id, status }) => status !== 'pending' || observedScripts.has(id)).at(-1)
-  const current = ended ? [] : active.length ? active
-    : task?.status === 'awaiting-approval' && task.approvalState !== 'approved' ? steps.filter(({ id }) => id === 'plan')
-    : observed ? [observed] : unresolved.slice(0, 1)
+  const observed = unresolved.filter(({ id, status }) => status !== 'pending' || observedStages.has(id)).at(-1)
+  const current = ended ? [] : observed ? [observed] : unresolved.slice(0, 1)
   return { steps, current, ended }
 }

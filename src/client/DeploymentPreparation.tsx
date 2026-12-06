@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, Download } from 'lucide-react'
 import { MachineForm, ResourcesForm } from './DeploymentInputs'
 import {
   deploymentChecklist, environmentFields, fieldMachines, imageConfirmed, machinesComplete, machineRoleLabels, newMachine,
-  preparedDeploymentPreview, preparedDocumentScripts, prepareSnippet, resolveEnvironment, snippetFileName, validEnvironmentValue, weightPathField, weightsConfirmed,
+  preparedDeploymentPreview, preparedDocumentScripts, prepareSnippet, resolveEnvironment, resourceParameter, snippetFileName, validEnvironmentValue, weightsConfirmed,
   type DeploymentResources, type DeploymentSnippet, type ResourceCandidates,
 } from './deployment-preparation'
 import type { DeploymentPlanPreview } from './real-deployment-summary'
@@ -134,7 +134,7 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
             : field.type === 'path' ? '请输入绝对路径。' : field.type === 'interface' ? '请输入有效的网卡名。' : '请输入不含空格或引号的参数值。'
           return <label key={field.key}><span>{field.label} <code>{field.token}</code></span>
             {field.context && <small>{field.context}</small>}
-            {weightPathField(field) ? <input type="text" value={value} readOnly title="来自已确认的权重路径" />
+            {resourceParameter(field, resources) !== undefined ? <input type="text" value={value} readOnly title="来自已确认的镜像或权重参数" />
               : field.type === 'ipv4' || field.type === 'interface' ? (() => {
                 const candidates = fieldMachines(field, machines)
                 const selected = candidates.find(({ id }) => String(id) === input[field.key]) ?? (candidates.length === 1 ? candidates[0] : undefined)
@@ -169,7 +169,7 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
         <div className="preparation-code-actions">
           <a href={snippet.url} target="_blank" rel="noreferrer">打开原文章节 ↗</a>
           <button className="text-button" type="button" disabled={!approved} onClick={() => {
-            downloadText(snippet.text + '\n', snippetFileName(model, snippet, index))
+            downloadText(snippet.text.endsWith('\n') ? snippet.text : snippet.text + '\n', snippetFileName(model, snippet, index))
           }}><Download size={14} />下载片段</button>
         </div>
         <pre tabIndex={0}><code>{snippet.text}</code></pre>

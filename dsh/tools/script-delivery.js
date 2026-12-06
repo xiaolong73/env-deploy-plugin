@@ -99,7 +99,7 @@ export function registerScriptDeliveryTool(ctx, { upload }, deploymentTasks) {
   const deliveries = new Map()
   return ctx.tools.register({
     name: toolName,
-    description: '经一次 DSH 审批分发 Bash 脚本到一台或多台远端机器。目录缺失时按批准的绝对路径创建；不覆盖同名文件、不执行、不自动重试。',
+    description: '经一次 DSH 审批分发部署脚本或用户明确要求交付的 Bash 文件，不执行或覆盖文件。仅查机器、镜像、权重或服务状态时，直接用 probe_ascend_machines 或 ascend_ssh_session，省去上传。',
     parameters: {
       type: 'object', required: ['action'], additionalProperties: false,
       properties: {

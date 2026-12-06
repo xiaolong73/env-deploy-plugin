@@ -15,7 +15,7 @@ export interface EnvironmentField {
   key: string
   token: string
   label: string
-  type: 'ipv4' | 'path' | 'interface' | 'value'
+  type: 'ipv4' | 'path' | 'interface' | 'image' | 'value'
   context?: string
 }
 
@@ -80,7 +80,7 @@ export function machinesComplete(machines: DeploymentMachine[], disaggregated: b
 
 export function imageConfirmed(resources: DeploymentResources) {
   return resources.imageApproved && resources.imageAction !== ''
-    && /^(?:(?:[a-z\d][a-z\d._-]*(?::\d+)?\/)*)[a-z\d][a-z\d._-]*(?::[\w][\w.-]{0,127}|@sha256:[a-f\d]{64})$/i.test(resources.image.trim())
+    && validImage(resources.image.trim())
 }
 
 export function weightsConfirmed(resources: DeploymentResources) {
@@ -95,7 +95,14 @@ export function weightsConfirmed(resources: DeploymentResources) {
 
 const validPath = (value: string) => /^\/[A-Za-z0-9._/+\-]*$/.test(value)
 const validNic = (value: string) => /^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,14}$/.test(value)
-export const weightPathField = (field: EnvironmentField) => /^<(?:YOUR_)?MODEL_PATH>$/i.test(field.token)
+const validImage = (value: string) => /^(?:(?:[a-z\d][a-z\d._-]*(?::\d+)?\/)*)[a-z\d][a-z\d._-]*(?::[\w][\w.-]{0,127}|@sha256:[a-f\d]{64})$/i.test(value)
+const weightPathToken = /^<(?:YOUR_)?(?:MODEL_PATH|MODEL_WEIGHT_PATH|WEIGHTS?_PATH|PATH_TO_WEIGHTS?)>$/i
+const imageToken = /^<(?:(?:DOCKER|CONTAINER)_)?IMAGE(?:_REF)?>$/i
+
+export function resourceParameter(field: EnvironmentField, resources: DeploymentResources) {
+  if (weightPathToken.test(field.token)) return resources.weightPath.trim()
+  if (imageToken.test(field.token)) return resources.image.trim()
+}
 
 export function fieldMachines(field: EnvironmentField, machines: DeploymentMachine[]) {
   const hint = `${field.token} ${field.context ?? ''}`
@@ -108,7 +115,8 @@ export function fieldMachines(field: EnvironmentField, machines: DeploymentMachi
 
 export function resolveEnvironment(fields: EnvironmentField[], machines: DeploymentMachine[], resources: DeploymentResources, input: Record<string, string>) {
   return Object.fromEntries(fields.map((field) => {
-    if (weightPathField(field)) return [field.key, resources.weightPath.trim()]
+    const resource = resourceParameter(field, resources)
+    if (resource !== undefined) return [field.key, resource]
     if (field.type !== 'ipv4' && field.type !== 'interface') return [field.key, input[field.key] ?? '']
     const known = fieldMachines(field, machines)
     const selected = known.find(({ id }) => String(id) === input[field.key]) ?? (known.length === 1 ? known[0] : undefined)
@@ -116,7 +124,7 @@ export function resolveEnvironment(fields: EnvironmentField[], machines: Deploym
   }))
 }
 
-const placeholders = /<[A-Z][A-Z\d_]{1,63}>|<[a-z][a-z\d]*_[a-z\d_]+>|<ip>|\b(?:[xX]{1,2}|\d{1,3})(?:\.(?:[xX]{1,2}|\d{1,3})){3}\b/g
+const placeholders = /<[A-Z][A-Z\d_]{1,63}>|<[a-z][a-z\d]*_[a-z\d_]+>|<ip>|<image>|\b(?:[xX]{1,2}|\d{1,3})(?:\.(?:[xX]{1,2}|\d{1,3})){3}\b/g
 
 const knownLabels: Record<string, string> = {
   YOUR_MODEL_PATH: '模型权重路径',
@@ -134,12 +142,13 @@ function fieldFor(token: string, snippet: DeploymentSnippet): EnvironmentField |
   const upper = token.slice(1, -1).toUpperCase()
   const maskedAddress = !token.startsWith('<') && /x/i.test(token)
   if (!token.startsWith('<') && !maskedAddress) return
-  const type = maskedAddress || /(?:^|_)IP(?:_|$)/.test(upper) ? 'ipv4'
-    : /(?:PATH|DIR|REPO)$/.test(upper) ? 'path'
+  const type = imageToken.test(token) ? 'image'
+    : maskedAddress || /(?:^|_)IP(?:_|$)/.test(upper) ? 'ipv4'
+    : weightPathToken.test(token) || /(?:PATH|DIR|REPO)$/.test(upper) ? 'path'
       : /(?:NIC|IFNAME|INTERFACE)/.test(upper) ? 'interface' : 'value'
   const local = type === 'interface' || /^(?:YOUR_|LOCAL_)?(?:IP|NODE_IP|HOST_IP)$/.test(upper) || /^LOCAL_/.test(upper)
   const key = local || maskedAddress ? `${snippet.id}:${token}` : token
-  const label = maskedAddress ? '替换示例 IPv4' : knownLabels[upper] || upper
+  const label = maskedAddress ? '替换示例 IPv4' : type === 'image' ? '容器镜像' : weightPathToken.test(token) ? '模型权重路径' : knownLabels[upper] || upper
   return { key, token, label, type, context: local || maskedAddress ? snippet.title : undefined }
 }
 
@@ -161,6 +170,7 @@ export function validEnvironmentValue(field: EnvironmentField, input: string) {
     case 'ipv4': return validIPv4(value)
     case 'path': return validPath(value)
     case 'interface': return validNic(value)
+    case 'image': return validImage(value)
     case 'value':
       return /^[A-Za-z0-9/][A-Za-z0-9_,.:/+\-]*$/.test(value)
   }
@@ -179,7 +189,7 @@ export function preparedDocumentScripts(model: string, snippets: DeploymentSnipp
     name: snippetFileName(model, snippet, index),
     document: { title: snippet.title, url: snippet.url },
     machineIds: [],
-    versions: [{ id: 'preview', body: `${snippet.text}\n` }],
+    versions: [{ id: 'preview', body: snippet.text.endsWith('\n') ? snippet.text : `${snippet.text}\n` }],
   }))
 }
 

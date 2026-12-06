@@ -8,11 +8,40 @@ const task = { id: 'task-real', model: 'DeepSeek-V4.1-Flash', status: 'planning'
 test('真实会话显示独立分发和启动阶段，机器登记不等于探测成功', () => {
   const empty = deploymentStages({})
   assert.deepEqual(empty.steps.map(({ id }) => id), ['inspect', 'plan', 'distribute', 'prepare', 'start', 'verify'])
-  const view = deploymentStages({ selected: true, registeredCount: 2 })
+  const view = deploymentStages({ registeredCount: 2 })
   assert.equal(view.current[0].id, 'inspect')
   assert.match(view.steps[0].detail, /已登记 2 台/)
   assert.equal(view.steps[0].status, 'pending')
   assert.equal(view.steps[1].status, 'pending')
+})
+
+test('章节、方案预览或已同步的脚本使总览推进到部署方案', () => {
+  for (const parameters of [{ selected: true }, { preview: true }, { operations: { scripts: [{ path: 'start.sh', versions: [] }] } }]) {
+    const view = deploymentStages({ ...parameters, operations: { probeActivity: 'running', ...parameters.operations } })
+    assert.equal(view.current[0].id, 'plan')
+    assert.notEqual(view.steps[0].status, 'success')
+  }
+})
+
+test('SSH 环境检查和资源检查实时对应各自阶段，回执仍需验收', () => {
+  const machines = [{ target: 'node', port: 2222 }]
+  const planning = deploymentStages({ task, operations: { machines, probeActivity: 'running' } })
+  assert.equal(planning.current[0].id, 'inspect')
+  assert.equal(planning.current[0].status, 'running')
+  const checked = deploymentStages({ task, operations: { machines, probeActivity: 'checked' } })
+  assert.match(checked.steps[0].detail, /等待同步/)
+  assert.equal(checked.steps[0].status, 'pending')
+  const prepared = deploymentStages({ task, operations: { machines, probe: [{ ...machines[0], reachable: true }] } })
+  assert.equal(prepared.steps[0].status, 'success')
+
+  const running = { ...task, status: 'running', steps: { plan: { status: 'success' }, distribute: { status: 'success' } } }
+  const checking = deploymentStages({ task: running, operations: { prepareProbeActivity: 'running', probeActivity: 'running' } })
+  assert.equal(checking.current[0].id, 'prepare')
+  assert.equal(checking.current[0].status, 'running')
+  const assets = deploymentStages({ task: running, operations: { prepareProbeActivity: 'checked' } })
+  assert.equal(assets.current[0].id, 'prepare')
+  assert.equal(assets.current[0].status, 'pending')
+  assert.match(assets.current[0].detail, /等待核对各节点/)
 })
 
 test('真实阶段只采纳当前任务的阶段证据，不看独立脚本和上传记录', () => {

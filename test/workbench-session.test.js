@@ -4,12 +4,14 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { registerDeploymentPreviewTool } from '../dsh/tools/deployment-preview.js'
 import { registerMachineInfoTool } from '../dsh/tools/machine-info.js'
-import { sessionMachines, workbenchMachineIps } from '../src/client/machine-inventory.js'
+import { monitoringMachines, sessionMachines, workbenchMachineIps } from '../src/client/machine-inventory.js'
+import { registerSshSessionTool } from '../dsh/tools/ssh-session-tool.js'
 
 const client = readFileSync(new URL('../dsh/client.js', import.meta.url), 'utf8')
 
 const slotProps = { t: (label) => label, hooks: { tabInfo() {} } }
 const result = (seq, meta, message = {}) => ({ event: { seq, type: 'tool/result', data: { message, meta } } })
+const call = (seq, name, args, callId = String(seq)) => ({ event: { seq, type: 'tool/call', data: { name, callId, arguments: JSON.stringify(args) } } })
 
 function mount(repos) {
   let selected = repos.keys().next().value
@@ -19,13 +21,27 @@ function mount(repos) {
   let onSelect
   let onEvent
   let onMessage
+  let effectIndex = 0
+  let refIndex = 0
+  const effects = []
+  const refs = []
   const output = []
   const frame = { postMessage: (data) => output.push(data) }
   const window = { location: { origin: 'http://localhost' }, addEventListener: (_name, fn) => { onMessage = fn }, removeEventListener() {},
     __ModuleLoader__: { load: ({ factory }) => { plugin = factory(() => ({
       createElement: (type, props, ...children) => ({ type, props, children }),
-      useEffect: (effect) => effect(),
-      useRef: (value) => ({ current: value === null ? { contentWindow: frame } : value }),
+      useEffect: (effect, dependencies) => {
+        const index = effectIndex++
+        const previous = effects[index]
+        if (previous && dependencies?.length === previous.dependencies?.length
+          && dependencies.every((value, index) => Object.is(previous.dependencies[index], value))) return
+        previous?.cleanup?.()
+        effects[index] = { dependencies, cleanup: effect() }
+      },
+      useRef: (value) => {
+        const index = refIndex++
+        return refs[index] ??= { current: value === null ? { contentWindow: frame } : value }
+      },
       useState: (value) => [typeof value === 'boolean' ? true : value, () => {}],
       useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
     })) } },
@@ -47,10 +63,12 @@ function mount(repos) {
       onEvent()
     } } } }) },
   })
+  const render = () => { effectIndex = 0; refIndex = 0; return registration(slotProps) }
   return {
     select(key) { selected = key; onSelect() },
     change(snapshot) { repos.set(selected, snapshot); onEvent() },
-    render() { registration(slotProps).props.onLoad(); return output.at(-1) },
+    render() { render().props.onLoad(); return output.at(-1) },
+    renderLive() { render(); return output.at(-1) },
     renderLogin(phase, meta) { return loginView({ phase, block: { meta } }) },
     async loadOlder() {
       onMessage({ source: frame, origin: window.location.origin, data: { type: 'model-deployment:older-scripts' } })
@@ -303,6 +321,96 @@ test('P/D 分批探测保留每台机器，按 SSH 身份合并网卡和 NPU 数
   assert.equal(workbenchMachineIps(merged[0]).privateIp, '10.0.0.1')
   assert.deepEqual(Array.from(merged[1].networkInterfaces), ['eno1', 'eno2'])
   assert.equal(merged[1].npuCount, 8)
+})
+
+test('已保留的监控连接与方案 IP 或 SSH 别名合并，已有选择可继续定位', () => {
+  const address = '192.0.2.10'
+  const target = 'ssh-0123456789abcdef0123456789abcdef'
+  const connection = { target, id: target, address, username: 'root', port: 2222 }
+  const registered = [{ target: address, id: 'm-ip', npuCount: 8 }, { ...connection, npuModel: 'Ascend910' }]
+  const inventory = sessionMachines(registered, [], [connection])
+  assert.equal(inventory.length, 1)
+  assert.equal(sessionMachines(registered).length, 1)
+  const node = { id: address, hostname: address, ip: address, npuCount: 0, npuType: '未知', online: false }
+  const monitored = monitoringMachines(inventory, [node, { ...node, id: 'prefill-alias', target }])
+  assert.equal(monitored.length, 1)
+  assert.equal(monitored[0].id, address)
+  assert.deepEqual(monitored[0].aliases, ['m-ip', 'prefill-alias'])
+  assert.equal(monitored[0].target, target)
+  assert.equal(monitored[0].port, 2222)
+  assert.equal(monitored[0].npuCount, 8)
+  assert.equal(monitored[0].npuType, 'Ascend910')
+})
+
+test('相同地址的不同 SSH 账号或端口仍分别采样', () => {
+  const address = '192.0.2.10'
+  const registered = [{ id: 'root-node', target: address, username: 'root', port: 2222 },
+    { id: 'ops-node', target: `ops@${address}`, username: 'ops', port: 22 }]
+  const planned = [{ id: 'prefill', hostname: address, ip: address, target: `root@${address}`, port: 2222, npuCount: 0, npuType: '未知' }]
+  const entries = monitoringMachines(sessionMachines(registered), planned)
+  assert.deepEqual(entries.map(({ target, port }) => [target, port]), [[`root@${address}`, 2222], [`ops@${address}`, 22]])
+  assert.equal(entries[0].id, 'prefill')
+})
+
+test('持久在线 SSH 预检与绑定到当前方案的资源检查即时更新工作台', () => {
+  const official = { model: 'DeepSeek-Flash', version: 'v0.30.0', section: 'a3' }
+  const task = { ...official, id: 'pd-task', revision: 3, planVersion: 2, status: 'running', createdAt: '2026-12-05T01:00:00Z' }
+  const panel = mount(new Map([['session', { entries: [] }]]))
+  let entries = []
+  function add(entry) {
+    entries = [...entries, entry]
+    panel.change({ entries, change: { kind: 'append', entries: [entry] } })
+    return panel.renderLive()
+  }
+  const terminalTool = registerSshSessionTool({ tools: { register: (tool) => tool } }, {})
+  const inspection = { action: 'run', sessionId: 'shell', command: 'npu-smi info', stage: 'inspect' }
+  assert.equal(add(call(1, terminalTool.name, inspection)).probeActivity, 'running')
+  const meta = terminalTool.output.presentationMeta(inspection, { exitCode: 0 })
+  assert.equal(add(result(2, meta, { toolCallId: '1' })).probeActivity, 'checked')
+
+  add(result(3, { modelDeploymentRealTask: task }))
+  const inspect = add(call(4, 'probe_ascend_machines', { machines: [{ target: 'prefill' }] }))
+  assert.equal(inspect.probeActivity, 'running')
+  const resource = add(call(5, 'probe_ascend_machines', { taskId: task.id, planVersion: 2, deployment: { image: 'image:tag' } }))
+  assert.equal(resource.prepareProbeActivity, 'running')
+  const checked = add(result(6, { modelDeploymentProbe: { mode: 'probe', taskId: task.id, planVersion: 2,
+    machines: [{ target: 'decode', reachable: true }] } }, { toolCallId: '5' }))
+  assert.equal(checked.probeActivity, 'running')
+  assert.equal(checked.prepareProbeActivity, 'checked')
+  const finished = add(result(7, { modelDeploymentProbe: { mode: 'probe', machines: [{ target: 'prefill', reachable: true }] } }, { toolCallId: '4' }))
+  assert.equal(finished.probeActivity, undefined)
+  assert.deepEqual(Array.from(finished.machineProbes, ({ target }) => target), ['prefill', 'decode'])
+  assert.equal(add(call(8, 'probe_ascend_machines', { taskId: task.id, planVersion: 1 })).prepareProbeActivity, 'checked')
+})
+
+test('只新增较早的机器探测证据也会刷新已打开的总览', () => {
+  const newer = result(3, { modelDeploymentProbe: { mode: 'probe', machines: [{ target: 'decode', reachable: true }] } })
+  const older = result(1, { modelDeploymentProbe: { mode: 'probe', machines: [{ target: 'prefill', reachable: true }] } })
+  const panel = mount(new Map([['session', { entries: [newer], hasMore: true }]]))
+  assert.equal(panel.renderLive().machineProbes.length, 1)
+  panel.change({ entries: [older, newer], hasMore: true, change: { kind: 'prepend', entries: [older] } })
+  assert.deepEqual(Array.from(panel.renderLive().machineProbes, ({ target }) => target), ['decode', 'prefill'])
+})
+
+test('官方脚本预览按正文版本保留来源和替换行，回放可恢复', () => {
+  const path = 'deploy/prefill.sh'
+  const body = 'vllm serve /data/model\n'
+  const document = { title: 'Prefill', url: 'https://docs.vllm.ai/projects/ascend/zh-cn/v0.30.0/tutorials/models/example.html#prefill' }
+  const changes = [{ line: 1, from: '/weights', to: '/data/model' }]
+  const prepared = result(1, undefined, { toolName: 'prepare_ascend_official_scripts', content: [{ type: 'text',
+    text: JSON.stringify({ files: [{ path, body, document, changes }] }) }] })
+  const same = result(2, { modelDeploymentScripts: { files: [{ path, body }] } })
+  const modified = result(3, { modelDeploymentScripts: { files: [{ path, body: 'vllm serve /other\n' }] } })
+  const panel = mount(new Map([['session', { entries: [prepared, same, modified] }], ['other', { entries: [] }]]))
+  const { versions } = panel.renderLive().scripts[0]
+  assert.equal(versions.length, 2)
+  assert.equal(versions[0].document, undefined)
+  assert.equal(versions[1].document.url, document.url)
+  assert.equal(versions[1].changes[0].to, '/data/model')
+  panel.select('other')
+  assert.equal(panel.renderLive().scripts, undefined)
+  panel.select('session')
+  assert.equal(panel.renderLive().scripts[0].versions[1].body, body)
 })
 
 test('登记保留双 IP，只有一个候选时才推断内网地址', () => {

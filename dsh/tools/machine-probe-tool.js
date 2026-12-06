@@ -7,7 +7,7 @@ const field = { type: 'string', minLength: 1, maxLength: 253 }
 export function registerMachineProbeTool(ctx, { run, runDetailed, resolveTarget, rememberProbe, deploymentTasks, probe = probeMachine }) {
   return ctx.tools.register({
     name: 'probe_ascend_machines',
-    description: '直接通过 SSH 执行固定的只读命令，获取主机名、IP、网卡、NPU、Docker、系统架构和根分区空间。工具更新工作台总览与机器页。',
+    description: '通过 SSH 直接检查主机名、IP、网卡、NPU、Docker、系统架构及磁盘，也可核对本地镜像和权重。机器探测无需生成或上传脚本，结果同步到总览和机器页。需运行其他命令时使用 ascend_ssh_session。',
     parameters: {
       type: 'object', required: ['machines'], additionalProperties: false,
       properties: {
@@ -88,6 +88,7 @@ export function registerMachineProbeTool(ctx, { run, runDetailed, resolveTarget,
       }
       return {
         mode: 'probe',
+        ...(taskId !== undefined && { taskId, planVersion }),
         backend,
         finishedAt: new Date().toISOString(),
         machines: records,

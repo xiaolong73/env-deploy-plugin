@@ -15,6 +15,7 @@ interface Source {
 
 interface Snippet {
   kind: 'code'
+  id?: string
   language: string
   text: string
 }
@@ -90,7 +91,7 @@ function deploymentSnippets(sections: Section[]): DeploymentSnippet[] {
       }
       number++
       const title = count > 1 ? `${section.title} · 片段 ${number}` : section.title
-      return [{ ...block, title, id: `${section.url}:${index}`, url: section.url, reference }]
+      return [{ ...block, title, id: block.id ?? `${section.url}:${index}`, url: section.url, reference }]
     })
   })
 }
@@ -118,7 +119,9 @@ export function OfficialPlan({ model, section, version, onMode, onPreview }: {
     if (result?.status === 'selected') onMode?.(officialDeploymentMode(result.selected), result.selected.url)
   }, [result, onMode])
 
-  const snippets = result?.status === 'selected' ? deploymentSnippets(result.sections) : []
+  const snippets = result?.status === 'selected' ? deploymentSnippets([
+    ...result.setup.filter(({ title }) => /docker|镜像/i.test(title)), ...result.sections,
+  ]) : []
   const hardwareNotes = result?.status === 'selected' ? result.setup.filter(({ title }) => /硬件|前提条件|prerequisites/i.test(title)) : []
   return <section className="official-plan" aria-labelledby="official-title">
     <header className="tab-page-heading"><h2 id="official-title">从文档配置脚本</h2></header>

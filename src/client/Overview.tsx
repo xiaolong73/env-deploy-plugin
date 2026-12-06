@@ -14,7 +14,7 @@ function probeStatus(operations?: SessionOperationsData) {
   if (operations?.probeActivity === 'failed') return ['failed', '探测调用失败'] as const
   if (operations?.probeActivity === 'interrupted') return ['warning', '探测未完成'] as const
   const machines = operations?.probe
-  if (!machines?.length) return ['pending', '待探测'] as const
+  if (!machines?.length) return ['pending', operations?.probeActivity === 'checked' ? 'SSH 检查已返回 · 待同步结果' : '待探测'] as const
   if (machines.every(({ reachable }) => !reachable)) return ['failed', `最近一批 · ${machines.length} 台未取得远程结果`] as const
   const followUp = machines.filter((machine) => !machine.reachable || machine.checks?.some(({ exitCode }) => exitCode !== 0)
     || machine.docker === 'unavailable' || machine.docker === 'unknown' || machine.npuCount === 0

@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadAscendDocs } from './infrastructure/docs/ascend-docs.js'
 import { registerAscendTool } from './tools/ascend-tool.js'
+import { registerOfficialScriptTool } from './tools/official-script-tool.js'
 import { registerAscendMockTool } from './tools/ascend-mock-tool.js'
 import { registerAscendLogTool } from './tools/ascend-log-tool.js'
 import { registerScriptDeliveryTool } from './tools/script-delivery.js'
@@ -120,6 +121,7 @@ export async function apply(ctx) {
   const metrics = createMetricsSampler({ run: ssh.run })
   ctx.effect(() => () => metrics.clear())
   registerAscendTool(ctx, lookupDeployment)
+  ctx.effect(() => registerOfficialScriptTool(ctx, lookupDeployment))
   const taskClient = await setupTaskClient(ctx, ssh.stream)
   const deploymentTasks = createDeploymentTaskService({ request: taskClient, lookup: lookupDeployment })
   ctx.effect(() => registerModelInfoTool(ctx))

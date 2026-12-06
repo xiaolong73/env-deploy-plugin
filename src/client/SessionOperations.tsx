@@ -1,7 +1,7 @@
 import { Server } from 'lucide-react'
 import { isWorkbenchTarget } from '../../dsh/domain/ssh-target.js'
 import { machineRoleLabels } from './deployment-preparation'
-import type { Snapshot, Status } from './model'
+import type { Script, Snapshot, Status } from './model'
 import type { DeploymentPlanPreview, RealDeploymentPlan, RealDeploymentTask } from './real-deployment-summary'
 import type { DeploymentRun } from './use-deployment-runs'
 import { Badge } from './ui'
@@ -81,17 +81,20 @@ export interface SessionOperationsData {
   machines?: TargetMachine[]
   probe?: ProbedMachine[]
   machineProbes?: ProbedMachine[]
-  probeActivity?: 'running' | 'failed' | 'interrupted'
+  probeActivity?: ProbeActivity
+  prepareProbeActivity?: ProbeActivity
   tutorial?: { title: string; url?: string }
   delivery?: ScriptDelivery
   batchDelivery?: BatchDelivery
   latestDeliveryStatus?: ScriptDelivery['status'] | BatchDelivery['status']
   planApprovalActive?: boolean
   planDeliveryProgress?: PlanDeliveryProgress
-  scripts?: { path: string; versions: { id: string; body: string }[]; singleNode?: import('./model').SingleNodeScriptPreview }[]
+  scripts?: { path: string; versions: Script['versions']; singleNode?: import('./model').SingleNodeScriptPreview }[]
   olderScripts?: boolean
   progress?: 'approving' | 'transferring' | 'denied'
 }
+
+type ProbeActivity = 'running' | 'failed' | 'interrupted' | 'checked'
 
 function MachineList({ targets, source, titleId }: {
   targets: TargetMachine[]; source: string; titleId: string

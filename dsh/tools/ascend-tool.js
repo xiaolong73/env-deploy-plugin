@@ -5,7 +5,7 @@ export const lookupToolName = 'lookup_ascend_deployment'
 export function registerAscendTool(ctx, lookupDeployment) {
   return ctx.tools.register({
     name: lookupToolName,
-    description: '查阅用户选定版本的 vLLM Ascend 中文官方文档。返回部署章节、代码与配置，以及镜像和权重候选。',
+    description: '查阅用户选定版本的 vLLM Ascend 中文官网，返回原始代码块及其 ID、部署配置、镜像和权重候选。生成官方部署脚本时，把所选代码块 ID 交给 prepare_ascend_official_scripts 做参数替换。',
     parameters: {
       type: 'object',
       required: ['model', 'version'],

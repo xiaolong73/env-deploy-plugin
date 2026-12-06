@@ -78,6 +78,7 @@ window.__ModuleLoader__.load({
         if (event?.type !== 'tool/result' || event.data.message.isError || batches?.has(event.seq)) continue
         const single = event.data.meta?.modelDeploymentSingleNodeScript
         const preview = toolPayload(event.data, calls, 'record_ascend_scripts', 'modelDeploymentScripts')
+          ?? toolPayload(event.data, calls, 'prepare_ascend_official_scripts', 'modelDeploymentScripts')
         const call = calls.get(event.data.message.toolCallId)
         let files = typeof single?.previewId === 'string' && typeof single.endpoint === 'string'
           && typeof single.scriptPath === 'string' && /^[a-f0-9]{64}$/.test(single.sha256)
@@ -99,11 +100,13 @@ window.__ModuleLoader__.load({
       if (!batches) return
       const scripts = new Map()
       for (const [seq, files] of [...batches].sort(([left], [right]) => left - right)) {
-        for (const { path, body, singleNode } of files) {
+        for (const { path, body, singleNode, document, changes } of files) {
           const key = singleNode ? `single:${singleNode.previewId}` : path
           if (!scripts.has(key)) scripts.set(key, { path, versions: [], ...(singleNode && { singleNode }) })
           const { versions } = scripts.get(key)
-          if (versions[0]?.body !== body) versions.unshift({ id: String(seq), body })
+          const source = document && { document, changes }
+          if (versions[0]?.body !== body) versions.unshift({ id: String(seq), body, ...source })
+          else if (source) versions[0] = { ...versions[0], ...source }
         }
       }
       const values = [...scripts.values()]
@@ -230,19 +233,51 @@ window.__ModuleLoader__.load({
       return { machines, delivery, batchDelivery, probe, logView, runView, sshLogin }
     }
 
-    function latestProbeActivity(entries, calls) {
+    function probeStage(name, args, task) {
+      if (name === 'ascend_ssh_session') return args?.action === 'run' && args.stage === 'inspect' ? 'inspect' : undefined
+      if (name !== 'probe_ascend_machines') return
+      if (args?.taskId === undefined && args?.planVersion === undefined) return 'inspect'
+      if (task?.status === 'running' && args?.taskId === task.id && args.planVersion === task.planVersion) return 'prepare'
+    }
+
+    function callArguments(call) {
+      if (call?.arguments && typeof call.arguments === 'object') return call.arguments
+      try { return JSON.parse(call?.arguments) } catch { /* Historical results may omit call arguments. */ }
+    }
+
+    function latestProbeActivity(entries, calls, task) {
       let ended = false
+      const completed = new Set()
+      const recent = new Map()
+      const running = new Set()
       for (let index = entries.length - 1; index >= 0; index--) {
         const event = entries[index].event
         if (!event) continue
         const { type, data } = event
         if (type === 'turn/end') ended = true
-        if (type === 'tool/call' && data.name === 'probe_ascend_machines') return ended ? 'interrupted' : 'running'
-        if (type !== 'tool/result') continue
-        const { message } = data
-        if ((message.toolName ?? calls.get(message.toolCallId)?.name) === 'probe_ascend_machines'
-          || data.meta?.modelDeploymentProbe) return message.isError ? 'failed' : undefined
+        if (type === 'tool/call' && !completed.has(data.callId)) {
+          const stage = probeStage(data.name, callArguments(data), task)
+          if (!stage) continue
+          if (!ended) running.add(stage)
+          else if (!recent.has(stage)) recent.set(stage, 'interrupted')
+        }
+        if (type === 'tool/result') {
+          const { message, meta } = data
+          completed.add(message.toolCallId)
+          const call = calls.get(message.toolCallId)
+          const probe = meta?.modelDeploymentProbe
+          const shell = meta?.modelDeploymentSshInspection
+          const name = call?.name ?? message.toolName ?? (probe ? 'probe_ascend_machines' : shell ? 'ascend_ssh_session' : undefined)
+          const stage = probeStage(name, callArguments(call) ?? probe ?? (shell && { action: 'run', stage: 'inspect' }), task)
+          if (!stage || recent.has(stage)) continue
+          const failed = message.isError || (stage === 'prepare' && probe?.failed > 0) || (shell && shell.exitCode !== 0)
+          recent.set(stage, failed ? 'failed' : stage === 'prepare' || name === 'ascend_ssh_session' ? 'checked' : undefined)
+        }
+        if (ended && (running.has('inspect') || recent.has('inspect'))
+          && (!task || running.has('prepare') || recent.has('prepare'))) break
       }
+      const activity = (stage) => running.has(stage) ? 'running' : recent.get(stage)
+      return { probeActivity: activity('inspect'), prepareProbeActivity: activity('prepare') }
     }
 
     function deliveryProgress(entries, delivery, taskScoped = false) {
@@ -309,7 +344,7 @@ window.__ModuleLoader__.load({
           // The sidebar body slot injects tabInfo, not a top-level sessionId.
           const sessionId = useSyncExternalStore(subscribeCurrent, currentSessionId)
           const state = useSyncExternalStore(subscribe, () => sessions.get(sessionId))
-          const { official: latestOfficial, real: latestReal, single, preview, registration, machines, probe, inventory, probeActivity, delivery, batchDelivery, scripts, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore } = state ?? {}
+          const { official: latestOfficial, real: latestReal, single, preview, registration, machines, probe, inventory, probeActivity, prepareProbeActivity, delivery, batchDelivery, scripts, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore } = state ?? {}
           const realContext = latestReal && { seq: latestReal.seq, model: latestReal.task.model }
           const context = [realContext, preview, latestOfficial, registration, single]
             .filter((item) => item?.model).sort((left, right) => right.seq - left.seq)[0]
@@ -360,6 +395,7 @@ window.__ModuleLoader__.load({
                 probe: probe?.items,
                 machineProbes: inventory && [...inventory.values()].sort((left, right) => right.seq - left.seq).map(({ machine }) => machine),
                 probeActivity,
+                prepareProbeActivity: real ? prepareProbeActivity : undefined,
                 delivery: delivery?.record,
                 latestDeliveryStatus: (batchDelivery && (!delivery || batchDelivery.seq > delivery.seq)
                   ? batchDelivery : delivery)?.record.status,
@@ -390,7 +426,7 @@ window.__ModuleLoader__.load({
               sendSession.current = undefined
               window.removeEventListener('message', onReady)
             }
-          }, [sessionId, official, real, draft, model, registration, machines, probe, probeActivity, delivery, batchDelivery, scripts, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore])
+          }, [sessionId, state])
 
           if (!ready) {
             return createElement('div', { style: { padding: '14px', fontSize: '12px', opacity: 0.65 } }, '正在加载部署工作台…')
@@ -465,7 +501,7 @@ window.__ModuleLoader__.load({
               const registration = merge(latestModelRegistration(candidates, calls), previous.registration)
               const machines = merge(operations.machines, previous.machines)
               const probe = merge(operations.probe, previous.probe)
-              const probeActivity = latestProbeActivity(entries, calls)
+              const { probeActivity, prepareProbeActivity } = latestProbeActivity(entries, calls, real?.task)
               const delivery = merge(operations.delivery, previous.delivery)
               const batchDelivery = merge(operations.batchDelivery, previous.batchDelivery)
               const planApproval = pendingPlanApproval(entries, calls)
@@ -478,9 +514,9 @@ window.__ModuleLoader__.load({
               const sshLogin = merge(operations.sshLogin, previous.sshLogin)
               const progress = deliveryProgress(entries, delivery)
               const taskDelivery = deliveryProgress(entries, undefined, true)
-              if (hasMore === previous.hasMore && oldestSeq === previous.oldestSeq && probe === previous.probe && inventory === previous.inventory && probeActivity === previous.probeActivity && taskDelivery === previous.taskDelivery && planApproval === previous.planApproval && batchDelivery === previous.batchDelivery && real === previous.real && single === previous.single && runView === previous.runView && sshLogin === previous.sshLogin && logView === previous.logView && official === previous.official && machines === previous.machines
+              if (hasMore === previous.hasMore && oldestSeq === previous.oldestSeq && probe === previous.probe && inventory === previous.inventory && probeActivity === previous.probeActivity && prepareProbeActivity === previous.prepareProbeActivity && taskDelivery === previous.taskDelivery && planApproval === previous.planApproval && batchDelivery === previous.batchDelivery && real === previous.real && single === previous.single && runView === previous.runView && sshLogin === previous.sshLogin && logView === previous.logView && official === previous.official && machines === previous.machines
                 && preview === previous.preview && registration === previous.registration && delivery === previous.delivery && scripts === previous.scripts && progress === previous.progress) return
-              if (hasMore || official || real || single || preview || registration || machines || probe || inventory || probeActivity || delivery || batchDelivery || scripts || logView || runView || sshLogin || progress || planApproval || taskDelivery) sessions.set(sessionId, { official, real, single, preview, registration, machines, probe, inventory, probeActivity, delivery, batchDelivery, scripts, batches, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore, oldestSeq })
+              if (hasMore || official || real || single || preview || registration || machines || probe || inventory || probeActivity || prepareProbeActivity || delivery || batchDelivery || scripts || logView || runView || sshLogin || progress || planApproval || taskDelivery) sessions.set(sessionId, { official, real, single, preview, registration, machines, probe, inventory, probeActivity, prepareProbeActivity, delivery, batchDelivery, scripts, batches, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore, oldestSeq })
               else sessions.delete(sessionId)
               for (const listener of listeners) listener()
             }

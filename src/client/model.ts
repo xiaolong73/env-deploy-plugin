@@ -61,7 +61,12 @@ export interface Script extends ScriptLocation {
   localPath?: string
   componentId?: string
   machineIds: string[]
-  versions: { id: string; body: string }[]
+  versions: {
+    id: string
+    body: string
+    document?: { title: string; url: string }
+    changes?: { line: number; from: string; to: string }[]
+  }[]
 }
 
 export interface Phase {

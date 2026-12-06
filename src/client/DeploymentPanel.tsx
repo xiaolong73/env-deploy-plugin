@@ -1,6 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Activity, Braces, LayoutGrid, ScrollText, Server } from 'lucide-react'
-import { isWorkbenchTarget } from '../../dsh/domain/ssh-target.js'
 import type { AgentRequest, Destination, Snapshot, Tab } from './model'
 import { Logs } from './Logs'
 import { Monitoring } from './Monitoring'
@@ -10,10 +9,10 @@ import { emptySnapshot } from './model'
 import { WorkbenchTabs } from './WorkbenchTabs'
 import { Badge } from './ui'
 import { BatchDistribution, DistributionFiles, Machines, PlanDistribution, type SessionOperationsData, type SshConnection } from './SessionOperations'
-import { sessionMachines } from './machine-inventory.js'
+import { monitoringMachines, sessionMachines } from './machine-inventory.js'
 import { useDeploymentRuns } from './use-deployment-runs'
 import type { DeploymentPlanPreview, RealDeploymentTask } from './real-deployment-summary'
-import { machineIp, machineLabels } from './machine-name.js'
+import { machineLabels } from './machine-name.js'
 
 export const tabs = [
   { id: 'overview', label: '总览', Icon: LayoutGrid },
@@ -78,44 +77,7 @@ export function DeploymentPanel({ snapshot, scriptPreparation, destination, navi
     return sessionMachines(operations?.machines, operations?.machineProbes ?? operations?.probe, loadSavedConnections ? connections : [])
   }, [operations?.machines, operations?.machineProbes, operations?.probe, connections, loadSavedConnections])
   const viewOperations = operations || registered.length ? { ...operations, machines: registered.length ? registered : undefined } : undefined
-  // 登记过的机器就是可见机器：没有方案时监控页也按它采样，有方案时用真实信息覆盖方案里的占位值。
-  const machines = useMemo(() => {
-    const inventory = registered.map((item) => {
-      const managed = isWorkbenchTarget(item.target)
-      return {
-        id: item.id ?? item.target,
-        hostname: item.hostname ?? (managed && item.address ? `${item.address}:${item.port}` : item.target),
-        ip: item.address ?? item.target,
-        publicIp: item.publicIp, privateIp: item.privateIp,
-        npuType: item.npuModel ?? '未知',
-        npuCount: item.npuCount ?? 0,
-        online: true,
-        target: item.username && !managed && !item.target.includes('@') ? `${item.username}@${item.target}` : item.target,
-        managed,
-        username: item.username,
-      }
-    })
-    const represented = new Set<string>()
-    const planned = (snapshot?.plan.machines ?? []).map((machine) => {
-      const match = inventory.find((item) => item.target === machine.target
-        || (item.managed && machine.target === `${item.username}@${item.target}`)
-        || (!item.managed && !machine.target?.includes('@') && (item.target.split('@').at(-1) === machine.target
-          || (machine.ip && item.ip === machine.ip) || item.hostname === machine.hostname)))
-      if (!match) return machine
-      represented.add(match.id)
-      return {
-        ...machine,
-        hostname: match.hostname,
-        ip: machineIp(match.ip) ?? machineIp(machine.ip) ?? match.ip,
-        publicIp: match.publicIp ?? machine.publicIp, privateIp: machine.privateIp ?? match.privateIp,
-        npuType: match.npuType === '未知' ? machine.npuType : match.npuType,
-        npuCount: match.npuCount || machine.npuCount,
-        target: match.target,
-      }
-    })
-    const additions = inventory.filter((item) => !represented.has(item.id) && !planned.some((machine) => machine.id === item.id))
-    return [...additions.filter((item) => item.managed), ...planned, ...additions.filter((item) => !item.managed)]
-  }, [registered, snapshot?.plan.machines])
+  const machines = useMemo(() => monitoringMachines(registered, snapshot?.plan.machines), [registered, snapshot?.plan.machines])
   const labelMachine = machineLabels([...view.plan.machines, ...connections, ...(operations?.probe ?? []), ...registered, ...machines])
   const standalone = operations?.progress === 'approving' ? ['approval', '待审批'] as const
     : operations?.progress === 'transferring' ? ['running', '上传中'] as const
@@ -163,7 +125,7 @@ export function DeploymentPanel({ snapshot, scriptPreparation, destination, navi
               </> : <p className="slot-empty">暂无上传记录</p>}
             </section>
           </div>}
-          {destination.tab === 'monitoring' && <Monitoring machines={machines} initialMachineId={destination.machineId} registered={registered} resolvingConnections={resolvingConnections} />}
+          {destination.tab === 'monitoring' && <Monitoring machines={machines} initialMachineId={destination.machineId} resolvingConnections={resolvingConnections} />}
           {destination.tab === 'logs' && <Logs key={operations?.runView}
             liveView={operations?.logView} plan={snapshot?.plan} runMonitor={executionMonitor} initialMode={destination.logMode ?? (destination.filter ? 'service' : undefined)}
             initialFilter={destination.filter} askAgent={askAgent} labelMachine={labelMachine} />}
