@@ -2,8 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { registerScriptDeliveryTool } from '../dsh/tools/script-delivery.js'
-import { ensureSftpUploadDirectory } from '../dsh/infrastructure/ssh/sftp-upload-directory.js'
-import { uploadFiles } from '../dsh/infrastructure/ssh/ssh2-sftp.js'
+import { ensureSftpUploadDirectory, uploadFiles } from '../dsh/infrastructure/ssh/ssh2-sftp.js'
 
 const session = { agent: { session: { id: 'test-session' } } }
 const input = { action: 'upload', target: 'ops@host', destination: '/opt/deploy/scripts', files: [{ name: 'start.sh', body: '#!/bin/sh\r\n' }] }

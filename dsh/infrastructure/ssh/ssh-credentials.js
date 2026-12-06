@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { linkSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -32,7 +32,7 @@ export function readSshPassword(file) {
   }
 }
 
-export function saveSshFile(path, content, { secret = false, exclusive = false } = {}) {
+export function saveSshFile(path, content, { secret = false } = {}) {
   const temporary = `${path}.${randomUUID()}.tmp`
   try {
     writeFileSync(temporary, '', { flag: 'wx', mode: 0o600 })
@@ -42,19 +42,13 @@ export function saveSshFile(path, content, { secret = false, exclusive = false }
       execFileSync('icacls', [temporary, '/inheritance:r', '/grant:r', `${user}:(R,W)`], { stdio: 'ignore', windowsHide: true })
     }
     writeFileSync(temporary, content, 'utf8')
-    if (exclusive) linkSync(temporary, path)
-    else renameSync(temporary, path)
+    renameSync(temporary, path)
   } finally {
     rmSync(temporary, { force: true })
   }
 }
 
-export function trustFile() {
+export function sshTargetsFile() {
   const base = sshConfigDirectory()
   return base ? join(base, 'ssh-trust.json') : null
-}
-
-export function knownHostsFile() {
-  const home = process.env.USERPROFILE || process.env.HOME || homedir()
-  return home ? join(home, '.ssh', 'known_hosts') : null
 }

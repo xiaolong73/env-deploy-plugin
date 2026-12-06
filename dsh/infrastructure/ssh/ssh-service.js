@@ -1,12 +1,9 @@
 import { dirname, join } from 'node:path'
 import { validateSshEndpoint } from '../../domain/ssh-target.js'
-import { knownHostsFile, trustFile } from './ssh-credentials.js'
-import { loadKnownHosts } from './known-hosts.js'
+import { sshTargetsFile } from './ssh-credentials.js'
 import { createSsh2Backend, ssh2Available } from './ssh2-backend.js'
-import { createSshTargetResolver, loadTrustedHosts } from './ssh-target-resolver.js'
+import { createSshTargetResolver, loadSshTargets } from './ssh-target-resolver.js'
 import { openSshWorkbenchStore, workbenchTargetId } from './ssh-workbench-store.js'
-
-export { parseTrustedHosts } from './ssh-target-resolver.js'
 
 /** @typedef {string | string[]} RemoteCommand */
 /** @typedef {Pick<import('node:events').EventEmitter, 'on' | 'once'> & {
@@ -28,24 +25,22 @@ export { parseTrustedHosts } from './ssh-target-resolver.js'
  * @returns {Promise<SshService>}
  */
 export async function createSshService({
-  trust = process.env.DSH_DEPLOY_SSH_TRUST,
-  configPath = trustFile(),
-  knownHostsPath = knownHostsFile(),
+  trust: rawTargets = process.env.DSH_DEPLOY_SSH_TRUST,
+  configPath = sshTargetsFile(),
   workbenchPath = configPath && join(dirname(configPath), 'ssh-workbench'),
   available = ssh2Available,
   createBackend = createSsh2Backend,
 } = {}) {
-  const trusted = loadTrustedHosts(trust, configPath)
-  const knownHosts = loadKnownHosts(knownHostsPath)
+  const configured = loadSshTargets(rawTargets, configPath)
   const workbench = workbenchPath && openSshWorkbenchStore(workbenchPath)
-  const targets = createSshTargetResolver({ trusted, knownHosts, workbench })
-  const ssh2 = (workbench || trusted.size || knownHosts) && await available() ? createBackend() : null
+  const resolve = createSshTargetResolver({ configured, workbench })
+  const ssh2 = await available() ? createBackend() : null
   const enrolling = new Set()
   let disposed = false
 
   function requireTarget(target, port) {
     if (disposed) throw new Error('SSH 服务已停止。')
-    const config = targets.resolve(target, port)
+    const config = resolve(target, port)
     if (!ssh2) throw new Error('ssh2 不可用，请检查插件的 ssh2 依赖。')
     return config
   }
@@ -57,21 +52,20 @@ export async function createSshService({
       if (!workbench) throw new Error('找不到本机 SSH 配置目录。')
       if (!ssh2) throw new Error('ssh2 不可用，请检查插件的 ssh2 依赖。')
       const endpoint = validateSshEndpoint(request)
-      const { hostname, port } = endpoint
-      if (trusted.has(workbenchTargetId(endpoint))) throw new Error('SSH 机器标识与现有别名冲突。')
+      const { hostname, port, username: user } = endpoint
+      if (configured.has(workbenchTargetId(endpoint))) throw new Error('SSH 机器标识与现有别名冲突。')
       const password = request.password
       if (typeof password !== 'string' || !password.length || password.length > 1024) throw new Error('请提供有效的 SSH 密码。')
       const key = JSON.stringify([hostname, port])
       if (enrolling.has(key)) throw new Error(`正在测试 ${hostname}:${port} 的 SSH 连接，请稍后再试。`)
       enrolling.add(key)
       try {
-        const { target, save } = targets.prepareEnrollment(endpoint)
-        return await ssh2.connectPassword(target, password, {
+        return await ssh2.connectPassword({ hostname, port, user }, password, {
           signal,
-          commit(observed) {
+          commit() {
             signal?.throwIfAborted()
             if (disposed) throw new Error('SSH 服务已停止。')
-            const record = save(password, observed)
+            const record = workbench.save(endpoint, password)
             return { record, connection: requireTarget(record.target) }
           },
         })

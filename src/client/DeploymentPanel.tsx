@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Activity, Braces, LayoutGrid, ScrollText, Server } from 'lucide-react'
-import { matchingSshConnections } from '../../dsh/domain/ssh-target.js'
+import { isWorkbenchTarget, matchingSshConnections } from '../../dsh/domain/ssh-target.js'
 import type { AgentRequest, Destination, Snapshot, Tab } from './model'
 import { Logs } from './Logs'
 import { Monitoring } from './Monitoring'
@@ -83,17 +83,20 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
   const viewOperations = operations || registered.length ? { ...operations, machines: registered.length ? registered : undefined } : undefined
   // 登记过的机器就是可见机器：没有方案时监控页也按它采样，有方案时用真实信息覆盖方案里的占位值。
   const machines = useMemo(() => {
-    const inventory = registered.map((item) => ({
-      id: item.id ?? item.target,
-      hostname: item.hostname ?? (item.trustSource ? `${item.address}:${item.port}` : item.target),
-      ip: item.address ?? item.target,
-      npuType: item.npuModel ?? '未知',
-      npuCount: item.npuCount ?? 0,
-      online: true,
-      target: item.username && !item.trustSource && !item.target.includes('@') ? `${item.username}@${item.target}` : item.target,
-      managed: Boolean(item.trustSource),
-      username: item.username,
-    }))
+    const inventory = registered.map((item) => {
+      const managed = isWorkbenchTarget(item.target)
+      return {
+        id: item.id ?? item.target,
+        hostname: item.hostname ?? (managed && item.address ? `${item.address}:${item.port}` : item.target),
+        ip: item.address ?? item.target,
+        npuType: item.npuModel ?? '未知',
+        npuCount: item.npuCount ?? 0,
+        online: true,
+        target: item.username && !managed && !item.target.includes('@') ? `${item.username}@${item.target}` : item.target,
+        managed,
+        username: item.username,
+      }
+    })
     const represented = new Set<string>()
     const planned = (snapshot?.plan.machines ?? []).map((machine) => {
       const match = inventory.find((item) => item.target === machine.target

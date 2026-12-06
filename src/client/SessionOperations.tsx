@@ -1,4 +1,5 @@
 import { Server } from 'lucide-react'
+import { isWorkbenchTarget } from '../../dsh/domain/ssh-target.js'
 import { machineRoleLabels } from './deployment-preparation'
 import type { Snapshot, Status } from './model'
 import type { RealDeploymentPlan, RealDeploymentTask } from './real-deployment-summary'
@@ -16,7 +17,6 @@ export interface TargetMachine {
   role?: 'prefill' | 'decode' | 'colocated' | 'support'
   npuModel?: string
   npuCount?: number
-  trustSource?: 'manual' | 'known_hosts' | 'tofu'
 }
 
 export interface SshConnection extends TargetMachine {
@@ -24,7 +24,6 @@ export interface SshConnection extends TargetMachine {
   address: string
   username: string
   port: number
-  trustSource: NonNullable<TargetMachine['trustSource']>
 }
 
 export interface ProbedMachine extends TargetMachine {
@@ -96,7 +95,7 @@ export interface SessionOperationsData {
 }
 
 const displayName = (machine: TargetMachine) => machine.hostname
-  ?? (machine.trustSource && machine.address ? `${machine.address}:${machine.port}` : machine.target)
+  ?? (isWorkbenchTarget(machine.target) && machine.address ? `${machine.address}:${machine.port}` : machine.target)
 
 function MachineList({ targets, source, titleId }: {
   targets: TargetMachine[]; source: string; titleId: string
@@ -110,7 +109,7 @@ function MachineList({ targets, source, titleId }: {
     <ul className="operation-content operation-machines">
       {targets.map((machine, index) => <li key={`${machine.target}-${index}`}>
         <div className="card-title"><h3 className="mono">{displayName(machine)}</h3>
-          {machine.trustSource && <Badge status="success">已接入</Badge>}</div>
+          {isWorkbenchTarget(machine.target) && <Badge status="success">已接入</Badge>}</div>
         <dl className="detail-grid">
           <div><dt>连接目标</dt><dd className="mono">{machine.target}</dd></div>
           <div><dt>主机地址</dt><dd className="mono">{machine.address ?? '—'}</dd></div>

@@ -134,7 +134,7 @@ test('日志采集记录 SSH 流打开失败，并能停止重连', () => {
     appendLogRecord: (_taskId, log) => logs.push(log),
   }, () => {
     attempts++
-    throw new Error('已配置 SSH 主机指纹，但 ssh2 不可用。')
+    throw new Error('ssh2 不可用，请检查插件的 ssh2 依赖。')
   })
   const watch = { taskId: 'task-test', sources: [{ target: 'node', kind: 'docker', name: 'api' }] }
   collectors.start(watch)

@@ -1,4 +1,4 @@
-/** ssh2 adapter: configure trusted connections and delegate channel operations. */
+/** ssh2 adapter: configure connections and delegate channel operations. */
 import { execCommand, execStream } from './ssh2-exec-channel.js'
 import { uploadFiles } from './ssh2-sftp.js'
 import { createConnectionPool } from './ssh-connection-pool.js'
@@ -31,7 +31,7 @@ export async function ssh2Available() {
 }
 
 /**
- * 创建后端实例。连接按登录身份、地址、端口和主机校验策略复用，
+ * 创建后端实例。连接按登录身份、地址和端口复用，
  * 命令、日志和文件传输复用同一条连接的独立通道。
  */
 export function createSsh2Backend({
@@ -41,8 +41,8 @@ export function createSsh2Backend({
   const pool = createConnectionPool({ createClient, idleTtl })
   const connectionConfig = createSsh2ConnectionConfig({ password, getTargetPassword, getDefaultPrivateKey })
 
-  function keyOf({ hostname, user, port, pins, connectionId }) {
-    return JSON.stringify([user, hostname, port, pins?.map((pin) => pin.toString('hex')).sort(), connectionId])
+  function keyOf({ hostname, user, port, connectionId }) {
+    return JSON.stringify([user, hostname, port, connectionId])
   }
 
   function acquire(target) {
@@ -52,12 +52,12 @@ export function createSsh2Backend({
   async function connectPassword(target, password, { signal, commit }) {
     signal?.throwIfAborted()
     const pending = Symbol()
-    const config = connectionConfig(target, { password })
+    const config = connectionConfig(target, password)
     const lease = pool.acquire(pending, () => config)
     try {
       await waitFor(lease.client, signal)
       signal?.throwIfAborted()
-      const { record, connection } = commit(config.observed())
+      const { record, connection } = commit()
       pool.reuse(pending, keyOf(connection))
       return record
     } catch (error) {

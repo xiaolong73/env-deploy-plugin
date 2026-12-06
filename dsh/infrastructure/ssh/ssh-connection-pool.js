@@ -29,10 +29,6 @@ export function createConnectionPool({ createClient, idleTtl = IDLE_TTL_MS, now 
       client.once('close', () => remove(entry, config.failure(), false))
       client.once('ready', () => {
         if (entries.get(entry.key) !== entry) return
-        if (!config.verified()) {
-          remove(entry, config.failure())
-          return
-        }
         clearTimeout(entry.timer)
         entry.ready = true
         entry.resolve(client)

@@ -37,8 +37,8 @@ export function createSshLoginRequests({ registerConnection, ttl = 300000 }) {
     const failed = []
     results.forEach((result, index) => {
       if (result.status === 'fulfilled') {
-        const { id, target, address, port, username, trustSource } = result.value
-        machines.push({ id, target, address, port, username, trustSource })
+        const { id, target, address, port, username } = result.value
+        machines.push({ id, target, address, port, username })
       } else {
         const { hostname, port, password } = endpoints[index]
         const error = String(result.reason?.message ?? 'SSH 验证失败。').replaceAll(password, '•••')

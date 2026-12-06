@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHash, createHmac } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -23,9 +23,7 @@ import { registerMachineConnectionsTool } from '../dsh/tools/machine-info.js'
 import { registerScriptRunTool } from '../dsh/tools/script-run-tool.js'
 import { matchingSshConnections } from '../dsh/domain/ssh-target.js'
 
-const key = Buffer.concat([Buffer.from('\0\0\0\x0bssh-ed25519\0\0\0\x20'), Buffer.alloc(32, 1)])
-const pin = `SHA256:${createHash('sha256').update(key).digest('base64url').replace(/-/g, '+').replace(/_/g, '/')}`
-const trust = JSON.stringify({ 'node.test': { port: 2222, fingerprints: [pin] } })
+const trust = JSON.stringify({ 'node.test': { port: 2222 } })
 
 class Client extends EventEmitter {
   connect(options) { this.options = options }
@@ -37,19 +35,17 @@ class Client extends EventEmitter {
     callback(null, channel)
     queueMicrotask(() => channel.emit('close', 0))
   }
-  ready(hostKey = key) {
-    if (!this.options.hostVerifier || this.options.hostVerifier(hostKey)) this.emit('ready')
-    else this.emit('error', new Error('host verifier rejected key'))
-  }
+  ready() { this.emit('ready') }
 }
 
 async function fixture(t, { getTargetPassword = () => null, ...options } = {}) {
   const clients = []
   const service = await createSshService({
-    trust, configPath: null, knownHostsPath: null, available: async () => true, ...options,
+    trust, configPath: null, available: async () => true, ...options,
     createBackend: () => createSsh2Backend({
       password: 'test-only',
       getTargetPassword,
+      getDefaultPrivateKey: () => Buffer.from('fixture private key'),
       createClient: () => { const client = new Client(); clients.push(client); return client },
     }),
   })
@@ -57,18 +53,16 @@ async function fixture(t, { getTargetPassword = () => null, ...options } = {}) {
   return { service, clients }
 }
 
-test('SSH2 operations reject missing or malformed trust without starting a connection', async (t) => {
+test('SSH2 operations validate endpoints and configuration before starting a connection', async (t) => {
   const { service, clients } = await fixture(t)
-  await assert.rejects(service.run('unconfigured', ['hostname']), /可信指纹/)
-  assert.throws(() => service.stream('unconfigured', 'hostname'), /可信指纹/)
-  await assert.rejects(service.upload('unconfigured', {}), /可信指纹/)
-  await assert.rejects(service.resolveTarget('unconfigured'), /可信指纹/)
+  await assert.rejects(service.run('node; hostname', ['hostname']), /有效的 SSH 别名/)
+  assert.throws(() => service.stream('node.test', ['hostname'], { port: 0 }), /SSH 端口/)
+  await assert.rejects(service.upload('invalid/host', {}), /有效的 SSH 别名/)
+  await assert.rejects(service.resolveTarget('ssh-00000000000000000000000000000000'), /找不到已接入/)
   assert.equal(clients.length, 0)
   await assert.rejects(createSshService({ trust: '{', configPath: null }), /DSH_DEPLOY_SSH_TRUST/)
-  await assert.rejects(createSshService({ trust: '{"node.test":{"allowUnverified":"true"}}', configPath: null }), /allowUnverified/)
-  const empty = await createSshService({ trust: '{}', configPath: null, knownHostsPath: null })
-  await assert.rejects(empty.run('unconfigured', ['hostname']), /可信指纹/)
-  const missing = await createSshService({ trust, configPath: null, knownHostsPath: null, available: async () => false })
+  await assert.rejects(createSshService({ trust: '{"node.test":{"port":0}}', configPath: null }), /hostname、username 和 port/)
+  const missing = await createSshService({ trust, configPath: null, available: async () => false })
   await assert.rejects(missing.run('user@node.test', ['hostname']), /ssh2 不可用/)
 })
 
@@ -87,7 +81,7 @@ test('对话已提供目标账号密码时直接发起 SSH 登录，无需密码
   const requests = createSshLoginRequests({ registerConnection: async (input, options) => {
     attempts.push(input)
     assert.equal(options.signal.aborted, false)
-    return { id: 'machine', target: 'machine', address: input.hostname, port: input.port, username: input.username, trustSource: 'known_hosts' }
+    return { id: 'machine', target: 'machine', address: input.hostname, port: input.port, username: input.username }
   } })
   const tool = registerSshLoginTool({ tools: { register: (spec) => spec } }, requests, () => [])
   const messages = [
@@ -110,7 +104,7 @@ test('同一条对话里的不同机器分别使用各自凭据，缺少匹配�
   const requests = createSshLoginRequests({ registerConnection: async ({ hostname, port, username, password }) => {
     attempts.push({ hostname, port, username, password })
     if (hostname === '192.0.2.25') throw new Error(`认证失败 ${password}`)
-    return { id: hostname, target: hostname, address: hostname, port, username, trustSource: 'manual' }
+    return { id: hostname, target: hostname, address: hostname, port, username }
   } })
   t.after(() => requests.clear())
   const tool = registerSshLoginTool({ tools: { register: (spec) => spec } }, requests, () => [])
@@ -268,7 +262,7 @@ test('workbench list skips invalid records while a direct read still rejects the
   const warnings = []
   const store = openSshWorkbenchStore(directory, { warn: (message) => warnings.push(message) })
   const endpoint = { hostname: '192.0.2.50', port: 51022, username: 'ops' }
-  const machine = store.save(endpoint, 'fixture-only', { fingerprints: [pin], source: 'manual' }, pin)
+  const machine = store.save(endpoint, 'fixture-only')
   const invalid = [22, 2222].map((port) => workbenchTargetId({ ...endpoint, port }))
   await writeFile(join(directory, 'targets', `${invalid[0]}.json`), '{ "password": "invalid-raw-text"')
   await writeFile(join(directory, 'targets', `${invalid[1]}.json`), JSON.stringify(machine))
@@ -286,7 +280,7 @@ test('one workbench enrollment persists and shares an exact SSH target across di
   t.after(() => rm(workbenchPath, { recursive: true, force: true }))
   const { service, clients } = await fixture(t, { trust: '{}', workbenchPath })
   const direct = `${workbenchInput.username}@${workbenchInput.hostname}`
-  await assert.rejects(service.resolveTarget(direct, { port: workbenchInput.port }), /缺少可信指纹或直连配置.*新机器请先接入 SSH/)
+  assert.equal((await service.resolveTarget(direct, { port: workbenchInput.port })).port, workbenchInput.port)
   assert.equal(clients.length, 0)
   const enrolled = service.registerConnection(workbenchInput)
   await pause()
@@ -296,7 +290,14 @@ test('one workbench enrollment persists and shares an exact SSH target across di
   clients[0].ready()
   const machine = await enrolled
   assert.ok(!JSON.stringify(machine).includes(workbenchInput.password))
-  assert.equal(machine.trustSource, 'tofu')
+  assert.equal('hostVerifier' in clients[0].options, false)
+  await assert.rejects(readFile(join(workbenchPath, 'host-keys')), { code: 'ENOENT' })
+
+  // A target saved by the previous version keeps working with its old record.
+  await writeFile(join(workbenchPath, 'targets', `${machine.target}.json`), JSON.stringify({ ...machine, trustSource: 'tofu' }))
+  const identityName = createHash('sha256').update(JSON.stringify([machine.address, machine.port])).digest('hex')
+  await mkdir(join(workbenchPath, 'host-keys'))
+  await writeFile(join(workbenchPath, 'host-keys', `${identityName}.json`), 'obsolete record')
   await service.run(machine.target, ['hostname'])
   assert.equal(clients.length, 1)
   await assert.rejects(service.resolveTarget(`another@${machine.target}`), /绑定登录账号/)
@@ -355,49 +356,34 @@ test('one workbench enrollment persists and shares an exact SSH target across di
   const page = await tracker.response(new Request('http://localhost/runs', { headers: { 'x-run-view': run.viewId } })).json()
   assert.equal(page.runs[0].status, 'succeeded')
 
-  newClients[0].destroy()
-  const changed = assert.rejects(reopened.run(machine.target, ['hostname']), /SSH 主机密钥校验失败.*51022/)
-  await pause()
-  assert.equal(newClients[1].options.hostVerifier(Buffer.from('another host key')), false)
-  newClients[1].emit('error', new Error('handshake failure'))
-  await changed
-
-  const rejected = assert.rejects(service.registerConnection({ ...workbenchInput, username: 'new-user' }), /SSH 主机密钥校验失败/)
-  await pause()
-  assert.equal(clients[1].options.hostVerifier(Buffer.from('another host key')), false)
-  clients[1].emit('error', new Error('handshake failure'))
-  await rejected
-  assert.deepEqual(service.listConnections(), [machine])
-
+  assert.equal('hostVerifier' in newClients[0].options, false)
   const otherPort = service.registerConnection({ ...workbenchInput, port: 51023 })
   await pause()
-  clients[2].ready(Buffer.from('distinct port host key'))
+  clients[1].ready()
   const second = await otherPort
   assert.notEqual(second.target, machine.target)
   assert.deepEqual(list.execute({ address: machine.address, port: 51022 }, context).machines, [machine])
   assert.deepEqual(list.execute({ address: machine.address, port: 51023 }, context).machines, [second])
 })
 
-test('workbench does not publish credentials or trust for failed and cancelled enrollments', async (t) => {
+test('workbench does not publish credentials for failed and cancelled enrollments', async (t) => {
   const workbenchPath = await mkdtemp(join(tmpdir(), 'dsh-ssh2-enrollment-'))
   t.after(() => rm(workbenchPath, { recursive: true, force: true }))
   const { service, clients } = await fixture(t, { trust: '{}', workbenchPath })
   const failed = assert.rejects(service.registerConnection(workbenchInput), /SSH 认证失败/)
   await pause()
-  assert.equal(clients[0].options.hostVerifier(key), true)
   clients[0].emit('error', Object.assign(new Error('authentication failed'), { level: 'client-authentication' }))
   await failed
   const abort = new AbortController()
   const cancelled = assert.rejects(service.registerConnection(workbenchInput, { signal: abort.signal }), { name: 'AbortError' })
   await pause()
-  assert.equal(clients[1].options.hostVerifier(Buffer.from('different first key')), true)
   abort.abort()
   await cancelled
   assert.equal(clients[1].destroyed, true)
   assert.deepEqual(service.listConnections(), [])
 })
 
-test('configured direct targets use their own passwords and keep separate verified connections', async (t) => {
+test('configured direct targets use their own passwords and keep separate connections', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-ssh2-passwords-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const target = { hostname: '192.0.2.5', username: 'ops', port: 2222 }
@@ -408,9 +394,8 @@ test('configured direct targets use their own passwords and keep separate verifi
   await writeFile(passwordFor({ ...target, port: 22, user: 'admin' }), 'test-two', { mode: 0o600 })
   const { service, clients } = await fixture(t, {
     trust: JSON.stringify({
-      '192.0.2.5': { ...target, allowUnverified: true },
-      other: { ...target, username: 'admin', port: 22, allowUnverified: true },
-      pinned: { ...target, fingerprints: [pin], allowUnverified: true },
+      '192.0.2.5': { ...target },
+      other: { ...target, username: 'admin', port: 22 },
     }),
     getTargetPassword: (details) => readSshPassword(passwordFor(details)),
   })
@@ -419,31 +404,27 @@ test('configured direct targets use their own passwords and keep separate verifi
   })
   const direct = service.run('ops@192.0.2.5', ['hostname'])
   const other = service.run('other', ['hostname'])
-  const pinned = assert.rejects(service.run('pinned', ['hostname']), /主机密钥校验失败/)
   await Promise.resolve()
   assert.deepEqual(clients.map(({ options }) => [options.username, options.port, options.password]), [
-    ['ops', 2222, 'test-one'], ['admin', 22, 'test-two'], ['ops', 2222, 'test-one'],
+    ['ops', 2222, 'test-one'], ['admin', 22, 'test-two'],
   ])
-  for (const client of clients.slice(0, 2)) {
+  for (const client of clients) {
     assert.equal('hostVerifier' in client.options, false)
     client.ready()
   }
-  assert.equal(clients[2].options.hostVerifier(Buffer.from('wrong key')), false)
-  clients[2].emit('error', new Error('failure'))
-  await Promise.all([direct, other, pinned])
+  await Promise.all([direct, other])
 })
 
-test('configured aliases keep host, username, port and per-target trust', async (t) => {
+test('configured aliases preserve endpoint and ignore legacy trust fields', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-ssh2-trust-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const configPath = join(directory, 'ssh-trust.json')
   await writeFile(configPath, JSON.stringify({
-    'NODE-A': { hostname: 'node.test', username: 'ops', port: 2222, fingerprints: [pin] },
-    'node-b': { hostname: 'old.test', username: 'old', fingerprints: [pin] },
+    'NODE-A': { hostname: 'node.test', username: 'ops', port: 2222, fingerprints: ['obsolete-legacy-pin'] },
+    'node-b': { hostname: 'old.test', username: 'old', fingerprints: ['obsolete-legacy-pin'] },
   }))
-  const otherPin = 'SHA256:' + createHash('sha256').update('different host key').digest('base64').replace(/=+$/, '')
   const { service, clients } = await fixture(t, {
-    configPath, trust: JSON.stringify({ 'node-b': { hostname: 'node.test', username: 'ops', port: 2222, fingerprints: [otherPin] } }),
+    configPath, trust: JSON.stringify({ 'node-b': { hostname: 'node.test', username: 'ops', port: 2222, allowUnverified: false } }),
   })
   assert.deepEqual(await service.resolveTarget('NODE-A'), { hostname: 'node.test', user: 'ops', port: 2222, transport: 'ssh2' })
   assert.equal((await service.resolveTarget('admin@node-b')).user, 'admin')
@@ -453,18 +434,16 @@ test('configured aliases keep host, username, port and per-target trust', async 
   assert.equal(clients[0].options.port, 2222)
   clients[0].ready()
   await first
-  const other = assert.rejects(service.run('node-b', ['hostname']), /主机密钥校验失败/)
-  await Promise.resolve()
-  assert.equal(clients.length, 2)
-  clients[1].ready()
-  await other
+  await service.run('node-b', ['hostname'])
+  assert.equal(clients.length, 1)
+  assert.equal('hostVerifier' in clients[0].options, false)
 })
 
 test('stream and upload follow an explicit SSH port instead of the configured endpoint', async (t) => {
   const { service, clients } = await fixture(t, {
     trust: JSON.stringify({
-      alias: { hostname: 'node.test', username: 'ops', port: 51022, allowUnverified: true },
-      other: { hostname: 'node.test', username: 'ops', port: 51023, allowUnverified: true },
+      alias: { hostname: 'node.test', username: 'ops', port: 51022 },
+      other: { hostname: 'node.test', username: 'ops', port: 51023 },
     }),
   })
   assert.throws(() => service.stream('alias', ['hostname'], { port: 0 }), /SSH 端口/)
@@ -506,97 +485,37 @@ test('log sources keep an explicit SSH port and reject duplicates or invalid por
   assert.throws(() => validateSources([{ ...base, port: 0 }]), /SSH 端口/)
 })
 
-test('reuses known_hosts keys for direct targets and configured endpoints', async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), 'dsh-known-hosts-'))
-  t.after(() => rm(directory, { recursive: true, force: true }))
-  const knownHostsPath = join(directory, 'known_hosts')
-  const salt = Buffer.alloc(20, 2)
-  const digest = createHmac('sha1', salt).update('[hidden.test]:2222').digest('base64')
-  const publicKey = `ssh-ed25519 ${key.toString('base64')}`
-  const otherKey = Buffer.from(key)
-  otherKey[otherKey.length - 1] = 2
-  const otherPin = `SHA256:${createHash('sha256').update(otherKey).digest('base64').replace(/=$/, '')}`
-  await writeFile(knownHostsPath, [
-    `NODE.test,192.0.2.5 ${publicKey} comment`,
-    `|1|${salt.toString('base64')}|${digest} ${publicKey}`,
-    `*.private.test,!excluded.private.test ${publicKey}`,
-    `revoked.test ${publicKey}`,
-    `@revoked revoked.?est ${publicKey}`,
-    `@cert-authority cert.test ${publicKey}`,
-    `malformed.test ssh-rsa ${key.toString('base64')}`,
-  ].join('\r\n'))
-  const { service, clients } = await fixture(t, {
-    knownHostsPath,
-    trust: JSON.stringify({
-      alias: { hostname: 'hidden.test', username: 'ops', port: 2222 },
-      pinned: { hostname: 'node.test', username: 'ops', fingerprints: [otherPin] },
-      'revoked-pin': { hostname: 'revoked.test', username: 'ops', fingerprints: [pin], allowUnverified: true },
-      'remaining-pin': { hostname: 'revoked.test', username: 'ops', fingerprints: [pin, otherPin] },
-      'revoked.test': { allowUnverified: true },
-      'known-direct': { hostname: 'node.test', username: 'ops', allowUnverified: true },
-    }),
-  })
-  for (const host of ['hidden.test', 'excluded.private.test', 'cert.test', 'malformed.test', 'unknown.test']) {
-    await assert.rejects(service.run(`ops@${host}`, ['hostname']), /known_hosts/)
-  }
-  await assert.rejects(service.run('ops@revoked.test', ['hostname']), /主机密钥已撤销/)
-  await assert.rejects(service.run('revoked-pin', ['hostname']), /主机密钥已撤销/)
-  assert.equal(clients.length, 0)
-  for (const host of ['192.0.2.5', 'worker.private.test']) {
-    assert.equal((await service.resolveTarget(`ops@${host}`)).port, 22)
-  }
+test('direct SSH connects without saved target configuration', async (t) => {
+  const { service, clients } = await fixture(t, { trust: '{}' })
+  assert.deepEqual(await service.resolveTarget('ops@node.test'), { hostname: 'node.test', user: 'ops', port: 22, transport: 'ssh2' })
+  const direct = service.run('ops@node.test', ['hostname'], { port: 2222 })
+  await pause()
+  assert.equal(clients[0].options.port, 2222)
+  assert.equal('hostVerifier' in clients[0].options, false)
+  assert.equal('password' in clients[0].options, false)
+  clients[0].ready()
+  await direct
+})
 
-  const direct = service.run('ops@NODE.test', ['hostname'])
-  const known = service.run('known-direct', ['hostname'])
-  const mapped = service.run('alias', ['hostname'])
-  await Promise.resolve()
-  assert.deepEqual(clients.map(({ options }) => [options.host, options.port, options.username]), [
-    ['node.test', 22, 'ops'], ['hidden.test', 2222, 'ops'],
+test('the legacy shared password applies only to configured accounts and ports', async (t) => {
+  const { service, clients } = await fixture(t, {
+    trust: JSON.stringify({ alias: { hostname: 'node.test', username: 'ops', port: 2222 } }),
+  })
+  const configured = service.run('alias', ['hostname'])
+  const differentAccount = service.run('admin@alias', ['hostname'])
+  const differentPort = service.run('alias', ['hostname'], { port: 51022 })
+  await pause()
+  assert.deepEqual(clients.map(({ options }) => [options.username, options.port, options.password]), [
+    ['ops', 2222, 'test-only'], ['admin', 2222, undefined], ['ops', 51022, undefined],
   ])
-  assert.equal(typeof clients[0].options.hostVerifier, 'function')
-  for (const client of clients) client.ready()
-  await Promise.all([direct, known, mapped])
-
-  const rejected = assert.rejects(service.run('pinned', ['hostname']), /主机密钥校验失败/)
-  await Promise.resolve()
-  assert.equal(clients.length, 3)
-  clients[2].ready()
-  await rejected
-
-  const remaining = service.run('remaining-pin', ['hostname'])
-  await pause()
-  assert.equal(clients[3].options.hostVerifier(key), false)
-  clients[3].ready(otherKey)
-  await remaining
+  for (const client of clients) {
+    assert.equal('hostVerifier' in client.options, false)
+    client.ready()
+  }
+  await Promise.all([configured, differentAccount, differentPort])
 })
 
-test('SSH uses the explicit port and only trusts keys for that endpoint', async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), 'dsh-known-hosts-port-'))
-  t.after(() => rm(directory, { recursive: true, force: true }))
-  const knownHostsPath = join(directory, 'known_hosts')
-  const otherKey = Buffer.from(key)
-  otherKey[otherKey.length - 1] = 2
-  await writeFile(knownHostsPath, `[node.test]:51022 ssh-ed25519 ${otherKey.toString('base64')}\n`)
-  const { service, clients } = await fixture(t, {
-    knownHostsPath,
-    trust: JSON.stringify({ alias: { hostname: 'node.test', port: 22, username: 'ops', fingerprints: [pin], allowUnverified: true } }),
-  })
-  assert.equal((await service.resolveTarget('alias')).port, 22)
-  assert.equal((await service.resolveTarget('alias', { port: 51022 })).port, 51022)
-  await assert.rejects(service.run('alias', ['hostname'], { port: 51023 }), /别名 alias 登记的端口是 22.*指定的端口 51023.*node\.test:51023/)
-  assert.equal(clients.length, 0)
-
-  const result = service.run('alias', ['hostname'], { port: 51022 })
-  await pause()
-  assert.equal(clients.length, 1)
-  assert.equal(clients[0].options.port, 51022)
-  assert.equal(clients[0].options.host, 'node.test')
-  assert.equal(clients[0].options.hostVerifier(key), false)
-  clients[0].ready(otherKey)
-  await result
-})
-
-test('verified SSH targets can use the local default key after agent authentication fails', async (t) => {
+test('SSH targets can use the local default key after agent authentication fails', async (t) => {
   const savedAgent = process.env.SSH_AUTH_SOCK
   process.env.SSH_AUTH_SOCK = '/test/ssh-agent.sock'
   t.after(() => {
@@ -612,7 +531,7 @@ test('verified SSH targets can use the local default key after agent authenticat
     createClient: () => { const client = new Client(); clients.push(client); return client },
   })
   t.after(() => ssh.dispose())
-  const target = { hostname: 'node.test', port: 2222, user: 'ops', pins: [createHash('sha256').update(key).digest()] }
+  const target = { hostname: 'node.test', port: 2222, user: 'ops' }
   const result = ssh.run(target, ['hostname'])
   await pause()
   const { agent, authHandler } = clients[0].options
@@ -627,7 +546,7 @@ test('verified SSH targets can use the local default key after agent authenticat
   await result
 })
 
-test('reuses concurrent handshakes with the configured port and never falls back on key mismatch', async (t) => {
+test('reuses concurrent handshakes and reconnects after the old transport closes', async (t) => {
   const { service, clients } = await fixture(t)
   const first = service.run('ops@node.test', ['hostname'])
   const second = service.run('ops@NODE.test', ['hostname'])
@@ -639,11 +558,12 @@ test('reuses concurrent handshakes with the configured port and never falls back
   clients[0].ready()
   await Promise.all([first, second])
   clients[0].destroy()
-  const rejected = assert.rejects(service.run('ops@node.test', ['hostname']), /主机密钥校验失败/)
+  const reconnected = service.run('ops@node.test', ['hostname'])
   await Promise.resolve()
-  assert.equal(clients[1].options.hostVerifier(Buffer.from('wrong key')), false)
-  clients[1].emit('error', new Error('failure'))
-  await rejected
+  assert.equal(clients.length, 2)
+  assert.equal('hostVerifier' in clients[1].options, false)
+  clients[1].ready()
+  await reconnected
 })
 
 test('disposal releases both ready and handshaking clients and refuses new work', async (t) => {
@@ -681,9 +601,8 @@ test('SSH2 stream startup failure reports no remote exit code', async (t) => {
   const failed = new Promise((resolve) => stream.once('error', resolve))
   const closed = new Promise((resolve) => stream.once('close', resolve))
   await Promise.resolve()
-  assert.equal(clients[0].options.hostVerifier(Buffer.from('wrong key')), false)
-  clients[0].emit('error', new Error('failure'))
-  assert.match((await failed).message, /主机密钥校验失败/)
+  clients[0].emit('error', Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' }))
+  assert.match((await failed).message, /端口不通/)
   assert.equal(await closed, null)
 })
 

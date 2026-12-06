@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Activity, Clock3, Cpu, Gauge, RefreshCw, Server, Thermometer, Zap } from 'lucide-react'
+import { isWorkbenchTarget } from '../../dsh/domain/ssh-target.js'
 import type { Machine, NpuMetrics } from './model'
 import type { TargetMachine } from './SessionOperations'
 import { Badge, Meter } from './ui'
@@ -32,8 +33,8 @@ function registrationFor(machine: Machine | undefined, registered?: TargetMachin
   if (!machine || !registered) return undefined
   const parts = machine.target?.split('@')
   return registered.find((row) => row.target === machine.target)
-    ?? registered.find((row) => parts?.length === 2 && row.target === parts[1] && (!row.trustSource || parts[0] === row.username))
-    ?? registered.find((row) => !row.trustSource && ((machine.ip && [row.target, row.address].includes(machine.ip))
+    ?? registered.find((row) => parts?.length === 2 && row.target === parts[1] && (!isWorkbenchTarget(row.target) || parts[0] === row.username))
+    ?? registered.find((row) => !isWorkbenchTarget(row.target) && ((machine.ip && [row.target, row.address].includes(machine.ip))
       || row.hostname === machine.hostname))
 }
 
@@ -62,7 +63,7 @@ export function Monitoring({ machines, initialMachineId, registered, resolvingCo
   // 登记时的用户名（如 root）决定 SSH 登录身份；缺省时退回快照里的目标。
   const record = registrationFor(machine, registered)
   const base = machine?.target ?? record?.target
-  const sshTarget = base && !base.includes('@') && record?.username && !record.trustSource ? `${record.username}@${base}` : base
+  const sshTarget = base && !base.includes('@') && record?.username && !isWorkbenchTarget(base) ? `${record.username}@${base}` : base
   const port = record?.port
   const { sample, error, at, loading: sampling, reload } = useMachineMetrics({
     target: sshTarget, machineId: machine?.id, port, enabled: !resolvingConnections,
@@ -102,7 +103,7 @@ export function Monitoring({ machines, initialMachineId, registered, resolvingCo
               const registration = registrationFor(item, registered)
               const label = displayName(item, registration)
               return <option value={item.id} key={item.id}>
-                {label}{registration?.trustSource && registration.hostname ? ` · ${registration.address}:${registration.port}` : ''}
+                {label}{registration?.hostname && isWorkbenchTarget(registration.target) ? ` · ${registration.address}:${registration.port}` : ''}
               </option>
             })}
           </select>

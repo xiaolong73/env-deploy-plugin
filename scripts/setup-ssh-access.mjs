@@ -4,8 +4,9 @@ import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { validateTarget } from '../dsh/domain/ssh-target.js'
-import { passwordFile, saveSshFile, sshConfigDirectory, targetPasswordFile, trustFile } from '../dsh/infrastructure/ssh/ssh-credentials.js'
-import { createSshService, parseTrustedHosts } from '../dsh/infrastructure/ssh/ssh-service.js'
+import { passwordFile, saveSshFile, sshConfigDirectory, sshTargetsFile, targetPasswordFile } from '../dsh/infrastructure/ssh/ssh-credentials.js'
+import { createSshService } from '../dsh/infrastructure/ssh/ssh-service.js'
+import { parseSshTargets } from '../dsh/infrastructure/ssh/ssh-target-resolver.js'
 import { createSsh2Backend } from '../dsh/infrastructure/ssh/ssh2-backend.js'
 
 function readInfoFile(path) {
@@ -19,7 +20,7 @@ function readInfoFile(path) {
   }
 }
 
-function readLocalTrust(path) {
+function readLocalTargets(path) {
   let raw
   try {
     raw = readFileSync(path, 'utf8')
@@ -27,7 +28,7 @@ function readLocalTrust(path) {
     if (error.code === 'ENOENT') return {}
     throw error
   }
-  parseTrustedHosts(raw, 'ssh-trust.json')
+  parseSshTargets(raw, 'ssh-trust.json')
   return JSON.parse(raw)
 }
 
@@ -37,18 +38,18 @@ async function main() {
       help: { type: 'boolean' }, remove: { type: 'boolean' },
       host: { type: 'string' }, user: { type: 'string' }, alias: { type: 'string' },
       port: { type: 'string' }, info: { type: 'string' },
-      fingerprint: { type: 'string', multiple: true }, 'password-file': { type: 'string' },
+      'password-file': { type: 'string' },
     },
   })
   if (values.help) {
-    console.log('node scripts/setup-ssh-access.mjs --host HOST --user USER [--port PORT] [--alias NAME] [--password-file PATH] [--fingerprint SHA256:...]')
-    console.log('--info PATH 可读取 IP、用户名、端口和口令。缺少可信记录时，省略 --fingerprint 允许该目标通过 SSH2 直连。')
+    console.log('node scripts/setup-ssh-access.mjs --host HOST --user USER [--port PORT] [--alias NAME] [--password-file PATH]')
+    console.log('--info PATH 可读取 IP、用户名、端口和口令。')
     console.log('--remove --host HOST --user USER [--port PORT] 清除该登录的口令。仅传 --remove 清除旧的共用口令。')
     return
   }
   const directory = sshConfigDirectory()
-  const trustPath = trustFile()
-  if (!directory || !trustPath) throw new Error('找不到本机 SSH 配置目录。')
+  const configPath = sshTargetsFile()
+  if (!directory || !configPath) throw new Error('找不到本机 SSH 配置目录。')
   if (values.remove && !values.host && !values.user && !values.port && !values.info && !values.alias) {
     rmSync(passwordFile(), { force: true })
     console.log('已清除本机保存的共用 SSH 口令。')
@@ -70,20 +71,17 @@ async function main() {
   }
 
   const alias = validateTarget(values.alias ?? hostname).toLowerCase()
-  const previous = Object.entries(readLocalTrust(trustPath)).find(([name]) => name.toLowerCase() === alias)?.[1]
-  const sameEndpoint = previous && (previous.hostname ?? alias).toLowerCase() === hostname.toLowerCase() && (previous.port ?? 22) === port
-  const fingerprints = values.fingerprint ?? (sameEndpoint ? previous.fingerprints : undefined)
-  const entry = { hostname, username, port, ...(fingerprints ? { fingerprints } : { allowUnverified: true }) }
-  const trust = JSON.stringify({ [alias]: entry })
-  parseTrustedHosts(trust, 'SSH 目标配置')
-  const environmentTrust = parseTrustedHosts(process.env.DSH_DEPLOY_SSH_TRUST)
-  if (environmentTrust.has(alias)) {
+  const entry = { hostname, username, port }
+  const targets = JSON.stringify({ [alias]: entry })
+  parseSshTargets(targets, 'SSH 目标配置')
+  const environmentTargets = parseSshTargets(process.env.DSH_DEPLOY_SSH_TRUST)
+  if (environmentTargets.has(alias)) {
     throw new Error(`DSH_DEPLOY_SSH_TRUST 已配置 ${alias}。请直接更新该环境配置，或清除其中的同名条目后再保存到本地。`)
   }
   const password = values['password-file'] ? readFileSync(resolve(values['password-file']), 'utf8').replace(/\r?\n$/, '') : info.password
   if (values['password-file'] && !password) throw new Error('口令文件为空。')
   const ssh = await createSshService({
-    trust, configPath: null,
+    trust: targets, configPath: null,
     createBackend: () => createSsh2Backend(password ? { getTargetPassword: () => password } : undefined),
   })
   try {
@@ -92,13 +90,13 @@ async function main() {
     ssh.dispose()
   }
 
-  const entries = Object.fromEntries(Object.entries(readLocalTrust(trustPath)).filter(([name]) => name.toLowerCase() !== alias))
+  const entries = Object.fromEntries(Object.entries(readLocalTargets(configPath)).filter(([name]) => name.toLowerCase() !== alias))
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   if (password) {
     mkdirSync(dirname(passwordPath), { recursive: true, mode: 0o700 })
     saveSshFile(passwordPath, password, { secret: true })
   }
-  saveSshFile(trustPath, JSON.stringify({ ...entries, [alias]: entry }, null, 2) + '\n')
+  saveSshFile(configPath, JSON.stringify({ ...entries, [alias]: entry }, null, 2) + '\n')
   console.log(`SSH2 自检通过，已保存目标 ${alias}。重启 DSH Host 或独立任务服务后生效。`)
 }
 

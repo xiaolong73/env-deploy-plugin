@@ -1,6 +1,6 @@
 # 在插件中复用 SSH
 
-新增机器探测、监控、文件分发等功能时，从 DSH Host 注入现有 SSH 操作。每个运行进程持有一个 `SshService`。同一登录身份、地址、端口和主机校验策略下的操作共用连接池，命令、日志流和 SFTP 各自使用独立通道。 [Host 装配入口](../dsh/host.js#L85)
+新增机器探测、监控、文件分发等功能时，从 DSH Host 注入现有 SSH 操作。每个运行进程持有一个 `SshService`。同一登录身份、地址和端口下的操作共用连接池，命令、日志流和 SFTP 各自使用独立通道。 [Host 装配入口](../dsh/host.js#L85)
 
 ## 接入新功能
 
@@ -35,11 +35,11 @@ export function createRemoteHostname({ run }) {
 
 ## 传递目标和管理生命周期
 
-- 优先使用已接入机器返回的 `target`，例如 `ssh-…`。也可调用已配置的别名或 `user@host`。对话明确提供端口时，将 `port` 一起传入。已接入目标绑定原端口，端口冲突会被拒绝。用 `resolveTarget()` 预检或展示后，实际操作仍传原始的 `target`，这样会继续使用对应的凭据和主机信任配置。 [目标解析](../dsh/infrastructure/ssh/ssh-target-resolver.js)
+- 优先使用已接入机器返回的 `target`，例如 `ssh-…`。也可调用已配置的别名或 `user@host`。对话明确提供端口时，将 `port` 一起传入。已接入目标绑定原端口，端口冲突会被拒绝。用 `resolveTarget()` 预检或展示后，实际操作仍传原始的 `target`，这样会继续使用对应的凭据和端口。 [目标解析](../dsh/infrastructure/ssh/ssh-target-resolver.js)
 - 日志和脚本执行要同时消费 `stdout`、`stderr`，并处理 `error` 和 `close(code, signal)`。调用方取消时调用 `kill()` 并结束本地跟踪。SSH 中断后，远端进程状态需要重新核实。 [执行跟踪](../dsh/service/script-runs.js) · [日志跟读](../dsh/service/log-watch.js)
 - 普通功能使用注入的 SSH 操作，其连接池由 Host 释放。独立任务服务在进程启动时创建自己的 `SshService`，退出时调用 `dispose()`。登录登记继续走 Host 的登录用例和密码卡片，业务功能只接收目标标识。 [任务服务入口](../dsh/task-service-cli.js) · [SSH 登录用例](../dsh/service/ssh-login.js)
 - 前端通过 Host 路由读取采样结果或提交业务请求。监控页等已保存的目标配置解析结束后才首次采样。新增需要所有者权限的 GET 接口可参照监控路由的 `ownerResource` 接法。 [监控路由](../dsh/host.js#L117) · [前端目标解析](../src/client/DeploymentPanel.tsx)
 
 单测可注入返回固定 stdout 的 `run` 替身，断言传入的目标、端口、命令与取消信号。流式用例可用两个 `PassThrough` 模拟 stdout 和 stderr，再分别测试正常退出、关闭和取消。 [监控测试](../test/metrics-sampler.test.js) · [脚本流测试](../test/script-runs.test.js)
 
-配置 SSH 别名、可信指纹或本机凭据的步骤见 [SSH2 连接与远端执行](remote-execution.md)。
+配置 SSH 别名或本机凭据的步骤见 [SSH2 连接与远端执行](remote-execution.md)。

@@ -1,11 +1,8 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { validateSshEndpoint } from '../../domain/ssh-target.js'
+import { isWorkbenchTarget, validateSshEndpoint } from '../../domain/ssh-target.js'
 import { readSshPassword, saveSshFile } from './ssh-credentials.js'
-
-const targetPattern = /^ssh-[a-f0-9]{32}$/
-export const isWorkbenchTarget = (target) => targetPattern.test(target)
 
 function hash(values) {
   return createHash('sha256').update(JSON.stringify(values)).digest('hex')
@@ -26,26 +23,23 @@ function readRecord(path) {
 
 export function openSshWorkbenchStore(directory, { warn = console.warn } = {}) {
   const targets = join(directory, 'targets')
-  const identities = join(directory, 'host-keys')
   const passwords = join(directory, 'passwords')
   const targetPath = (id) => join(targets, `${id}.json`)
-  const identityPath = ({ hostname, port }) => join(identities, `${hash([hostname, port])}.json`)
   function read(id) {
     if (!isWorkbenchTarget(id)) return undefined
     const record = readRecord(targetPath(id))
     if (record === undefined) return undefined
     if (!record || typeof record !== 'object' || Array.isArray(record)) throw new Error('本机的 SSH 连接配置无效。')
-    const { address, port, username, trustSource } = record
+    const { address, port, username } = record
     const endpoint = validateSshEndpoint({ hostname: address, port, username })
-    if (workbenchTargetId(endpoint) !== id || !['manual', 'known_hosts', 'tofu'].includes(trustSource)) {
+    if (workbenchTargetId(endpoint) !== id) {
       throw new Error('本机的 SSH 连接配置无效。')
     }
-    return { id, target: id, address: endpoint.hostname, port, username, trustSource }
+    return { id, target: id, address: endpoint.hostname, port, username }
   }
 
   return {
     read,
-    identity: (endpoint) => readRecord(identityPath(endpoint)),
     password: (id) => isWorkbenchTarget(id) ? readSshPassword(join(passwords, id)) : null,
     list() {
       let entries
@@ -69,27 +63,15 @@ export function openSshWorkbenchStore(directory, { warn = console.warn } = {}) {
       }
       return records
     },
-    save(endpoint, password, identity, observed) {
+    save(endpoint, password) {
       const { hostname, port, username } = endpoint
       const target = workbenchTargetId(endpoint)
-      const path = identityPath(endpoint)
-      for (const folder of [targets, identities, passwords]) mkdirSync(folder, { recursive: true, mode: 0o700 })
-      // An enrollment in another Host process may have won the race to set the endpoint's key.
-      try {
-        saveSshFile(path, JSON.stringify(identity), { exclusive: true })
-      } catch (error) {
-        if (error.code !== 'EEXIST') throw error
-      }
-      const savedIdentity = readRecord(path)
-      if (!savedIdentity?.fingerprints?.includes(observed)) {
-        throw new Error(`SSH 主机密钥校验失败：${hostname}:${port}。`)
-      }
-
+      for (const folder of [targets, passwords]) mkdirSync(folder, { recursive: true, mode: 0o700 })
       const previous = read(target)
       if (previous && (previous.address !== hostname || previous.port !== port || previous.username !== username)) {
         throw new Error('SSH 机器标识冲突。')
       }
-      const record = previous ?? { id: target, target, address: hostname, port, username, trustSource: savedIdentity.source }
+      const record = previous ?? { id: target, target, address: hostname, port, username }
       saveSshFile(join(passwords, target), password, { secret: true })
       if (!previous) saveSshFile(targetPath(target), JSON.stringify(record))
       return record

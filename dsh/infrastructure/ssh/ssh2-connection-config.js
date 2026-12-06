@@ -1,4 +1,3 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -42,33 +41,23 @@ export function createSsh2ConnectionConfig({
   getTargetPassword = (target) => readSshPassword(targetPasswordFile(target)),
   getDefaultPrivateKey = defaultPrivateKey,
 }) {
-  return function connectionConfig(target, enrollment) {
-    const { hostname: host, user, port, pins } = target
-    let verified
-    let observed
+  return function connectionConfig(target, enrollmentPassword) {
+    const { hostname: host, user, port } = target
     const options = {
       host, port, username: user,
       readyTimeout: CONNECT_TIMEOUT_MS,
       keepaliveInterval: 15_000,
       keepaliveCountMax: 3,
     }
-    if (pins || enrollment) {
-      options.hostVerifier = (key) => {
-        const actual = createHash('sha256').update(key).digest()
-        verified = pins ? pins.some((pin) => timingSafeEqual(pin, actual)) : !observed || timingSafeEqual(observed, actual)
-        if (verified) observed = actual
-        return verified
-      }
-    }
     let loginPassword
-    if (enrollment) loginPassword = enrollment.password
+    if (enrollmentPassword !== undefined) loginPassword = enrollmentPassword
     else if (target.readPassword) loginPassword = target.readPassword()
-    else loginPassword = getTargetPassword(target) || (pins && (password === undefined ? readSshPassword(passwordFile())?.trim() : password))
+    else loginPassword = getTargetPassword(target) || (target.useSharedPassword && (password === undefined ? readSshPassword(passwordFile())?.trim() : password))
     if (loginPassword) options.password = loginPassword
     else if (target.readPassword) throw new Error('找不到该机器保存的 SSH 密码，请检查本机 SSH 凭据配置。')
     else if (process.env.SSH_AUTH_SOCK) {
       options.agent = process.env.SSH_AUTH_SOCK
-      if (pins) options.authHandler = agentAuthWithDefaultKey(user, getDefaultPrivateKey)
+      options.authHandler = agentAuthWithDefaultKey(user, getDefaultPrivateKey)
     } else {
       const key = getDefaultPrivateKey()
       if (!key) throw new Error('没有可用凭据：请配置 SSH agent、私钥或本机 SSH 口令。')
@@ -76,10 +65,7 @@ export function createSsh2ConnectionConfig({
     }
     return {
       options,
-      observed: () => observed,
-      verified: () => (!pins && !enrollment) || verified === true,
       failure(error) {
-        if (verified === false) return new Error(`SSH 主机密钥校验失败：${host}:${port}。`)
         if (error?.code === 'ECONNREFUSED') return new Error(`端口不通：${host}:${port}。`)
         if (error?.code === 'ETIMEDOUT' || error?.level === 'client-timeout') return new Error(`SSH 连接超时：${host}:${port}。`)
         if (error?.level === 'client-authentication') return new Error(`SSH 认证失败：${host}:${port}。`)

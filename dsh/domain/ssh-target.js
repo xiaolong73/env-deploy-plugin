@@ -1,4 +1,7 @@
 const targetPattern = /^(?:[a-zA-Z0-9_][\w.-]*@)?[a-zA-Z0-9][\w.-]*$/
+const workbenchTargetPattern = /^ssh-[a-f0-9]{32}$/
+
+export const isWorkbenchTarget = (target) => workbenchTargetPattern.test(target)
 
 export function validateTarget(target) {
   if (typeof target !== 'string' || target.length > 253 || !targetPattern.test(target)) {
