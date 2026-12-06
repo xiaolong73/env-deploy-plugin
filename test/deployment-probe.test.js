@@ -16,6 +16,27 @@ test('single-target scope validation runs before resolving or probing any host',
   assert.equal(calls, 0)
 })
 
+test('a task-bound artifact check uses the approved prepare stage and SSH endpoint', async () => {
+  const touched = []
+  let delivered = false
+  const tool = register({
+    deploymentTasks: { async assertApproved(owner, taskId, version, _signal, stage) {
+      assert.deepEqual([owner, taskId, version, stage], ['owner', 'pd-task', 2, 'prepare'])
+      if (!delivered) throw Error('请先完成当前方案的全部脚本分发')
+      return { plan: { nodes: [{ target: 'node', port: 2222 }, { target: 'decode' }] } }
+    } },
+    probe: async (machine) => { touched.push(machine); return { ...machine, reachable: true } },
+  })
+  const context = { agent: { session: { id: 'owner' } } }
+  const request = { taskId: 'pd-task', planVersion: 2, deployment: { image: 'local/vllm:1' }, machines: [{ target: 'node' }] }
+  await assert.rejects(tool.execute(request, context), /全部脚本分发/)
+  delivered = true
+  await assert.rejects(tool.execute({ ...request, machines: [{ target: 'other' }] }, context), /已确认方案/)
+  assert.deepEqual(touched, [])
+  await tool.execute(request, context)
+  assert.deepEqual(touched, [{ target: 'node', port: 2222 }])
+})
+
 test('one selected target, exact metadata, socket filter and recycled NPU sample', async () => {
   const seen = []
   const id = `sha256:${'a'.repeat(64)}`

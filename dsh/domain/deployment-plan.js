@@ -1,5 +1,6 @@
 import { validateSshPort, validateTarget } from './ssh-target.js'
 import { uploadDirectory, uploadFileName } from './upload-path.js'
+import { literalIp } from '../shared/machine-addresses.js'
 
 const host = '[A-Za-z0-9][A-Za-z0-9_.:%-]{0,252}'
 const hostPattern = new RegExp(`^${host}$`)
@@ -17,6 +18,8 @@ const array = (items, maxItems, minItems = 0) => ({ type: 'array', items, maxIte
 const count = { type: 'integer', minimum: 0, maximum: 512 }
 const portField = { type: 'integer', minimum: 1, maximum: 65535 }
 const nodes = object(['target', 'role'], { target: schemaText(253), hostname: schemaText(253), address: schemaText(253), port: portField,
+  publicIp: { ...schemaText(45), description: '已确认的节点公网 IP。' },
+  privateIp: { ...schemaText(45), description: '已确认的业务内网 IP，用于 P/D 节点互联。' },
   role: { type: 'string', enum: roles }, devices: array(count, 512), npuCount: count, npuModel: schemaText(64), networkInterface: schemaText(64) })
 const summaryFields = { image: schemaText(), weights: schemaText(), startup: schemaText(500), acceptance: schemaText(500) }
 const planFields = {
@@ -34,15 +37,19 @@ export const deploymentPlanSchema = object(['nodes', 'image', 'weights', 'startu
 
 function validateTopology(inputNodes, inputLinks = []) {
   if (!Array.isArray(inputNodes) || inputNodes.length > 32) throw new Error('方案最多包含 32 个目标节点。')
-  const nodes = inputNodes.map(({ target, hostname, address, port, role, devices, npuCount, npuModel, networkInterface }) => {
+  const nodes = inputNodes.map(({ target, hostname, address, publicIp, privateIp, port, role, devices, npuCount, npuModel, networkInterface }) => {
     validateTarget(target)
     if (port !== undefined) validateSshPort(port)
     if (!roles.includes(role) || (hostname !== undefined && !hostPattern.test(hostname))
       || (address !== undefined && !hostPattern.test(address))) throw new Error('节点需要有效的 SSH 目标和已确认角色。')
+    const publicAddress = literalIp(publicIp), privateAddress = literalIp(privateIp)
+    if ((publicIp !== undefined && !publicAddress) || (privateIp !== undefined && !privateAddress)
+      || (publicAddress && publicAddress === privateAddress)) throw new Error('节点公网 IP 和内网 IP 须分别使用有效且不同的 IPv4 或 IPv6 地址。')
     if (npuCount !== undefined && (!Number.isInteger(npuCount) || npuCount < 0 || npuCount > 512)) throw new Error('节点 NPU 数量无效。')
     if (devices !== undefined && (!Array.isArray(devices) || devices.length > 512 || new Set(devices).size !== devices.length
       || devices.some((n) => !Number.isInteger(n) || n < 0 || n >= (npuCount ?? 512)))) throw new Error('已分配 NPU 编号无效或超出节点范围。')
     return { target, ...(hostname && { hostname }), ...(address && { address }), ...(port !== undefined && { port }), role, ...(devices && { devices: [...devices] }),
+      ...(publicAddress && { publicIp: publicAddress }), ...(privateAddress && { privateIp: privateAddress }),
       ...(npuCount !== undefined && { npuCount }), ...(npuModel !== undefined && { npuModel: text(npuModel, 'NPU 型号', 64) }),
       ...(networkInterface !== undefined && { networkInterface: text(networkInterface, '网卡', 64) }) }
   })
@@ -96,7 +103,8 @@ export function summarizeApproval(task) {
   const { plan } = task
   return [`审阅真实部署任务 ${task.id} · ${task.model} · 方案 v${task.planVersion}`,
     `官方方案：${plan.docsVersion} / ${plan.section}（${plan.deploymentMode || '以节点角色为准'}）`,
-    `节点：${plan.nodes.map((node) => `${endpoint(node)} · ${node.role} · ${node.devices ? `设备 [${node.devices.join(',')}]` : '设备待核实'}`).join('；')}`,
+    `节点：${plan.nodes.map((node) => [endpoint(node), node.role, node.devices ? `设备 [${node.devices.join(',')}]` : '设备待核实',
+      node.publicIp && `公网 ${node.publicIp}`, node.privateIp && `内网 ${node.privateIp}`].filter(Boolean).join(' · ')).join('；')}`,
     plan.links.length ? `链路：${plan.links.map(({ source, target, type, protocol }) => `${source} → ${target} (${type}/${protocol})`).join('；')}` : '未登记节点间链路',
     `镜像：${plan.image}`, `权重：${plan.weights}`, `启动：${plan.startup}`, `验收：${plan.acceptance}`,
     ...plan.distribution.map((row) => `分发 ${endpoint(plan.nodes.find((node) => node.target === row.target) ?? row)}:${row.destination} → ${row.files.map(({ name, sha256 }) => `${name} (${sha256.slice(0, 12)}…)`).join('、')}`),

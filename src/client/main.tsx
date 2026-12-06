@@ -43,11 +43,12 @@ function App({ embedded }: { embedded: boolean }) {
   const officialSource = official?.source ?? matchingOfficial?.source
   const pending = pendingModel ? pendingModelSnapshot(pendingModel) : undefined
   const currentReal = realTask?.model === pendingModel ? realTask : undefined
+  const single = operations?.singleDeployment
   const documentPreview = formPreview?.key === officialKey ? formPreview : undefined
-  const previewPlan = !currentReal?.plan
-    ? (documentPreview && documentPreview.sessionSeq === sessionPreview?.seq ? documentPreview.plan : sessionPreview?.plan)
+  const previewPlan = !currentReal?.plan && !single?.run
+    ? single?.topology ?? (documentPreview && documentPreview.sessionSeq === sessionPreview?.seq ? documentPreview.plan : sessionPreview?.plan)
     : undefined
-  const taskPlan = useMemo(() => realDeploymentPlan(currentReal, previewPlan), [currentReal, previewPlan])
+  const taskPlan = useMemo(() => realDeploymentPlan(currentReal, single?.topology ?? previewPlan, single?.run?.id), [currentReal, previewPlan, single])
   const [realStatus, realLabel] = currentReal?.status === 'awaiting-approval' && currentReal.approvalState === 'approved'
     ? ['success', '方案已批准 · 待开始'] as const
     : currentReal?.status === 'awaiting-approval' && currentReal.approvalState === 'denied' && !operations?.planApprovalActive
@@ -74,14 +75,14 @@ function App({ embedded }: { embedded: boolean }) {
       if (event.data?.type !== 'model-deployment:session') return
       const { realTask, planPreview, official, model, tutorial, machines, probe, probeActivity,
         delivery, batchDelivery, latestDeliveryStatus, scripts, olderScripts, progress, logView, runView,
-        sshConnectionRevision, planApprovalActive, planDeliveryProgress } = event.data
+        sshConnectionRevision, planApprovalActive, planDeliveryProgress, singleDeployment, machineProbes } = event.data
       setSessionConnected(event.data.sessionConnected !== false)
       setRealTask(realTask)
       setSessionPreview(planPreview)
       setNow(Date.now())
       setOfficial(official)
       setRegisteredModel(model)
-      setOperations({ tutorial, machines, probe, probeActivity, delivery, batchDelivery, latestDeliveryStatus, scripts, olderScripts,
+      setOperations({ tutorial, machines, probe, machineProbes, probeActivity, delivery, batchDelivery, latestDeliveryStatus, scripts, olderScripts, singleDeployment,
         progress, logView, sshConnectionRevision, planDeliveryProgress, planApprovalActive: planApprovalActive === true,
         runView: typeof runView === 'string' ? runView : undefined })
     }

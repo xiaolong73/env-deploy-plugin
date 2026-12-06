@@ -4,8 +4,14 @@ export interface Machine {
   id: string
   hostname: string
   ip: string
+  publicIp?: string
+  privateIp?: string
   npuType: string
   npuCount: number
+  npuCountKnown?: boolean
+  networkInterface?: string
+  port?: number
+  role?: 'prefill' | 'decode' | 'colocated' | 'support'
   online: boolean
   /** 已登记的 SSH 采样目标。 */
   target?: string
@@ -16,6 +22,7 @@ export interface Component {
   name: string
   role: string
   endpoint?: string
+  privateIp?: string
   placements: { machineId: string; devices: number[] }[]
 }
 

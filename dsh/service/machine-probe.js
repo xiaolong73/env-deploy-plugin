@@ -2,12 +2,14 @@ import { probeDeployment, validateDeployment } from './deployment-probe.js'
 import { parseNpuSmi } from './metrics-sampler.js'
 import { validateTarget } from '../domain/ssh-target.js'
 import { redact } from './log-watch.js'
+import { inferredMachineIps } from '../shared/machine-addresses.js'
 
 const commands = [
   ['hostname'],
   ['hostname', '-I'],
   ['npu-smi', 'info'],
   ['docker', 'version', '--format', '{{.Server.Version}}'],
+  ['ip', '-o', 'addr', 'show', 'scope', 'global'],
   ['ip', '-o', '-4', 'route', 'get', '1.1.1.1'],
   ['uname', '-sm'],
   ['df', '-hP', '/'],
@@ -27,7 +29,7 @@ async function inspectCommand(execute, command) {
     const result = await execute(command)
     const stdout = probeText(result.stdout)
     const stderr = probeText(result.stderr)
-    const limit = command[0] === 'npu-smi' ? 4096 : 1024
+    const limit = command[0].endsWith('npu-smi') ? 4096 : 1024
     return {
       stdout,
       evidence: {
@@ -45,6 +47,13 @@ export function parseRouteDev(text) {
   return /(?:^|\s)dev\s+(\S+)/.exec(String(text))?.[1] ?? null
 }
 
+function interfaceNames(text) {
+  return [...new Set(String(text ?? '').split('\n').flatMap((line) => {
+    const name = /^\s*\d+:\s+([\w.:-]{1,64})(?:@\S+)?\s+inet6?\s/.exec(line)?.[1]
+    return name && name !== 'lo' ? [name] : []
+  }))].slice(0, 32)
+}
+
 /**
  * 真机只读探测：SSH2 后端为同一目标复用连接。
  */
@@ -60,7 +69,7 @@ export async function probeMachine({ target, username, role, port: requestedPort
   if (deployment !== undefined) validateDeployment(deployment)
   signal?.throwIfAborted()
   const requested = sshTargetFor({ target, username })
-  const { transport, port, user } = await resolveTarget(requested, { port: requestedPort })
+  const { transport, port, user, hostname: connectionAddress } = await resolveTarget(requested, { port: requestedPort })
   const ssh = sshTargetFor({ target, username: user ?? username })
   const login = ssh.includes('@') ? ssh.split('@')[0] : user ?? username
   const options = { timeout, port: port ?? undefined, ...(signal && { signal }) }
@@ -68,14 +77,19 @@ export async function probeMachine({ target, username, role, port: requestedPort
     : async (command) => ({ stdout: await run(ssh, command, options), exitCode: 0 })
   const results = await Promise.all(commands.map((command) => inspectCommand(execute, command)))
   signal?.throwIfAborted()
+  if (results[2].evidence.exitCode === 127) {
+    results[2] = await inspectCommand(execute, ['/usr/local/bin/npu-smi', 'info'])
+    signal?.throwIfAborted()
+  }
   const checks = results.map(({ evidence }) => evidence)
-  const [host, addresses, npu, docker, route] = results.map(({ stdout, evidence }) => evidence.exitCode === 0 ? stdout : undefined)
+  const [host, addresses, npu, docker, interfaces, route] = results.map(({ stdout, evidence }) => evidence.exitCode === 0 ? stdout : undefined)
 
   const record = {
     target,
     username: login,
     role,
     ssh,
+    ...(connectionAddress && { connectionAddress }),
     transport,
     reachable: checks.some(({ exitCode }) => exitCode !== null),
     checks,
@@ -90,8 +104,14 @@ export async function probeMachine({ target, username, role, port: requestedPort
     const first = addresses.trim().split(/\s+/).find((value) => /^\d+\.\d+\.\d+\.\d+$/.test(value))
     if (first) record.address = first
   }
+  const localIps = [...(addresses?.trim().split(/\s+/) ?? []),
+    ...Array.from((interfaces ?? '').matchAll(/\sinet6?\s+(\S+)\//g), ([, ip]) => ip)]
+  const { publicIp, privateIp, privateIps } = inferredMachineIps(connectionAddress, ssh, ...localIps)
+  if (publicIp) record.publicIp = publicIp
+  if (privateIp) record.privateIp = privateIp
+  if (privateIps.length) record.privateIps = privateIps.slice(0, 32)
   const parsed = npu === undefined ? null : parseNpuSmi(npu)
-  if (parsed) {
+  if (parsed?.devices.length) {
     const { devices, npuCount, names } = parsed
     rememberProbe?.(ssh, parsed, options.port)
     if (requestedPort === undefined && options.port !== undefined) rememberProbe?.(ssh, parsed)
@@ -100,10 +120,10 @@ export async function probeMachine({ target, username, role, port: requestedPort
     if (names.length) record.npuModel = names[0].slice(0, 64)
   }
   record.docker = docker === undefined ? 'unavailable' : docker.trim().split('\n')[0].slice(0, 64) || 'unknown'
-  if (route) {
-    const device = parseRouteDev(route)
-    if (device) record.networkInterface = device.slice(0, 64)
-  }
+  const nicNames = interfaceNames(interfaces)
+  const defaultInterface = parseRouteDev(route)
+  if (nicNames.length) record.networkInterfaces = nicNames
+  if (defaultInterface || nicNames.length === 1) record.networkInterface = defaultInterface?.slice(0, 64) ?? nicNames[0]
   if (deployment !== undefined) {
     record.deployment = await probeDeployment(deployment, command => {
       signal?.throwIfAborted()

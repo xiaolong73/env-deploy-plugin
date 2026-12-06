@@ -23,7 +23,7 @@ function probeStatus(operations?: SessionOperationsData) {
   return ['success', `最近一批 · 已采集 ${machines.length} 台`] as const
 }
 
-export function Overview({ snapshot, hasOfficialSelection, navigate, operations, realTask, hasPlanPreview, runMonitor, labelMachine }: {
+export function Overview({ snapshot, hasOfficialSelection, navigate, operations, realTask, hasPlanPreview, runMonitor, labelMachine, active }: {
   snapshot: Snapshot
   hasOfficialSelection: boolean
   navigate: (destination: Destination) => void
@@ -32,12 +32,16 @@ export function Overview({ snapshot, hasOfficialSelection, navigate, operations,
   hasPlanPreview: boolean
   runMonitor: DeploymentRuns
   labelMachine: MachineLabel
+  active: boolean
 }) {
   const { plan, runtime } = snapshot
   const recentRun = orderedRuns(runMonitor.runs)[0]
-  const single = recentRun?.kind === 'deployment' ? recentRun : undefined
+  const singleDeployment = operations?.singleDeployment
+  const recordedRun = singleDeployment?.run
+  const liveRun = recordedRun && runMonitor.runs.find(({ id }) => id === recordedRun.id)
+  const single = recordedRun?.finishedAt && !liveRun?.finishedAt ? recordedRun : liveRun ?? recordedRun
   const scripts = operations?.scripts ?? []
-  const singlePreview = scripts.find(({ singleNode }) => singleNode && (!single || singleNode.previewId === single.id))?.singleNode
+  const singlePreview = scripts.find(({ singleNode }) => singleNode?.previewId === singleDeployment?.id)?.singleNode
   const scriptId = singlePreview && `single:${singlePreview.previewId}`
   const scriptCount = scripts.length + plan.scripts.length
   const targets = single ? [single.target] : plan.machines.length
@@ -45,10 +49,10 @@ export function Overview({ snapshot, hasOfficialSelection, navigate, operations,
   const targetLabel = targets.length > 1 ? `${targets.length} 台` : targets[0] && labelMachine(targets[0])
   const model = single?.model || plan.model || single?.path || '暂无部署任务'
   const stats = [
-    { label: '部署方式', value: single || singlePreview ? '单机部署' : [plan.mode, plan.connector].filter(Boolean).join(' + ') },
+    { label: '部署方式', value: singleDeployment ? '单机部署' : [plan.mode, plan.connector].filter(Boolean).join(' + ') },
     { label: '目标机器', value: targetLabel },
-    { label: '部署耗时', value: single ? runDuration(single, runMonitor.sampledAt) : runtime.elapsed, mono: true },
-    { label: '任务 ID', value: single?.id ?? plan.id, mono: true },
+    { label: '部署耗时', value: single ? runDuration(single, runMonitor.sampledAt ?? Date.parse(singleDeployment?.sampledAt ?? String(single.startedAt))) : runtime.elapsed || '未开始', mono: true },
+    { label: '任务 ID', value: (single?.id ?? plan.id) || '待创建', mono: true },
   ]
   const [inspectionStatus, inspectionLabel] = probeStatus(operations)
   const tutorial = operations?.tutorial
@@ -101,7 +105,7 @@ export function Overview({ snapshot, hasOfficialSelection, navigate, operations,
       </div>
     </section>
 
-    {plan.components.length > 0 && <Topology key={`${plan.id}:${plan.version}`} plan={plan} navigate={navigate}
+    {active && <Topology key={JSON.stringify([plan.id, plan.version, plan.components.map(({ id, role }) => [id, role]), plan.connections.map(({ source, target }) => [source, target])])} plan={plan} navigate={navigate}
       preview={hasPlanPreview} labelMachine={labelMachine} />}
   </div>
 }

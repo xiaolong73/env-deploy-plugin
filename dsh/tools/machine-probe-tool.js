@@ -1,15 +1,18 @@
 import { validateDeployment } from '../service/deployment-probe.js'
 import { probeMachine, probeText } from '../service/machine-probe.js'
+import { approvedPort } from '../domain/deployment-plan.js'
 
 const field = { type: 'string', minLength: 1, maxLength: 253 }
 
-export function registerMachineProbeTool(ctx, { run, runDetailed, resolveTarget, rememberProbe, probe = probeMachine }) {
+export function registerMachineProbeTool(ctx, { run, runDetailed, resolveTarget, rememberProbe, deploymentTasks, probe = probeMachine }) {
   return ctx.tools.register({
     name: 'probe_ascend_machines',
-    description: '直接通过 SSH 执行固定的只读命令，获取主机名、IP、NPU、Docker、系统架构和根分区空间。工具返回命令输出与退出码，并更新工作台总览的探测状态。',
+    description: '直接通过 SSH 执行固定的只读命令，获取主机名、IP、网卡、NPU、Docker、系统架构和根分区空间。工具更新工作台总览与机器页。',
     parameters: {
       type: 'object', required: ['machines'], additionalProperties: false,
       properties: {
+        taskId: { ...field, description: '第 3 阶段正式检查本地镜像和权重时，填写当前真实部署任务 ID。' },
+        planVersion: { type: 'integer', minimum: 1, description: '与 taskId 一起填写本次资源准备对应的方案版本。' },
         deployment: {
           type: 'object', minProperties: 1, additionalProperties: false, description: '只用于单机，按已选范围探测本地制品与启动条件；不拉取、启动或读取文件正文。',
           properties: {
@@ -42,16 +45,28 @@ export function registerMachineProbeTool(ctx, { run, runDetailed, resolveTarget,
         // Keep the large NPU table in the workbench. The result for the Agent already includes parsed NPU data.
         machines: machines.map(({ checks, ...machine }) => ({
           ...machine, ...(checks && { checks: checks.map(({ stdout, ...check }) =>
-            check.command === 'npu-smi info' && check.exitCode === 0 ? check : { ...check, stdout }) }),
+            check.command.endsWith('npu-smi info') && check.exitCode === 0 ? check : { ...check, stdout }) }),
         })),
       }) }],
       presentationMeta: (_args, result) => ({ modelDeploymentProbe: result }),
     },
-    async execute({ machines, deployment }, { signal } = {}) {
+    async execute({ machines, deployment, taskId, planVersion }, { agent, signal } = {}) {
       signal?.throwIfAborted()
       if (deployment !== undefined) {
         if (machines.length !== 1) throw new Error('部署制品探测只支持单台已选机器。')
         validateDeployment(deployment)
+      }
+      if (taskId !== undefined || planVersion !== undefined) {
+        if (!agent?.session?.id || !deployment || taskId === undefined || planVersion === undefined || !deploymentTasks) {
+          throw new Error('绑定资源准备检查需要当前会话、任务 ID、方案版本和制品范围。')
+        }
+        const task = await deploymentTasks.assertApproved(agent.session.id, taskId, planVersion, signal, 'prepare')
+        const [machine] = machines
+        const node = task.plan.nodes.find(({ target }) => target === machine.target)
+        if (!node || (machine.username && !machine.target.startsWith(`${machine.username}@`))) {
+          throw new Error('请使用已确认方案中的 SSH 目标和账号执行资源检查。')
+        }
+        machines = [{ ...machine, port: approvedPort(node, machine.port) }]
       }
       const records = []
       let backend = null

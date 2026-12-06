@@ -9,7 +9,8 @@ export interface DeploymentRun {
   stage?: 'prepare' | 'start' | 'verify'
   taskId?: string
   planVersion?: number
-  deploymentStage?: 'approved' | 'upload' | 'launch' | 'readiness' | 'verify'
+  deploymentStage?: 'approved' | 'upload' | 'prepare' | 'launch' | 'readiness' | 'verify'
+  resourcesPrepared?: boolean
   stageEvidence?: string
   model?: string
   status: 'connecting' | 'running' | 'succeeded' | 'failed' | 'disconnected' | 'timed-out' | 'cancelled'

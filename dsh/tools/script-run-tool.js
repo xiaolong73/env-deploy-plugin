@@ -33,9 +33,13 @@ export function registerScriptRunTool(ctx, tracker, deploymentTasks) {
       if (!Object.hasOwn(sources, kind)) throw new Error('请选择脚本用途。')
       if (stage !== undefined && !['prepare', 'start', 'verify'].includes(stage)) throw new Error('无效的脚本部署阶段。')
       if ((taskId === undefined) !== (planVersion === undefined)) throw new Error('部署任务 ID 和方案版本须一起填写。')
+      const resourceScript = kind === 'weights' || kind === 'image'
+      if (resourceScript && stage !== undefined && stage !== 'prepare') throw new Error('权重下载和镜像拉取属于资源准备阶段。')
+      const step = resourceScript ? 'prepare' : stage
+      if (taskId !== undefined && !step) throw new Error('绑定部署任务的脚本需要填写执行阶段。')
       async function resolvePort() {
         if (taskId === undefined) return port
-        const task = await deploymentTasks.assertApproved(agent.session.id, taskId, planVersion, signal)
+        const task = await deploymentTasks.assertApproved(agent.session.id, taskId, planVersion, signal, step)
         const node = task.plan.nodes.find((node) => node.target === target)
         if (!node) throw new Error('脚本目标不在已确认部署节点中。')
         return approvedPort(node, port)
@@ -50,7 +54,7 @@ export function registerScriptRunTool(ctx, tracker, deploymentTasks) {
       effectivePort = await resolvePort()
       signal?.throwIfAborted()
       return tracker.start(agent.session.id, target, path, kind, {
-        port: effectivePort, ...(stage !== undefined && { stage }), ...(taskId !== undefined && { taskId, planVersion }),
+        port: effectivePort, ...(step !== undefined && { stage: step }), ...(taskId !== undefined && { taskId, planVersion }),
       })
     },
   })

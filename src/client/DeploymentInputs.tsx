@@ -4,8 +4,9 @@ import {
   type DeploymentMachine, type DeploymentResources, type ResourceCandidates, type MachineRole,
 } from './deployment-preparation'
 
-export function MachineForm({ machines, onChange, onAdd, onRemove, ready, onContinue }: {
+export function MachineForm({ machines, disaggregated, onChange, onAdd, onRemove, ready, onContinue }: {
   machines: DeploymentMachine[]
+  disaggregated: boolean
   onChange: (id: number, update: Partial<DeploymentMachine>) => void
   onAdd: () => void
   onRemove: (id: number) => void
@@ -13,9 +14,10 @@ export function MachineForm({ machines, onChange, onAdd, onRemove, ready, onCont
   onContinue: () => void
 }) {
   return <form onSubmit={(event) => { event.preventDefault(); if (ready) onContinue() }}>
-    {machines.map(({ id, address, npu, count, nic, role }, index) => <fieldset className="preparation-fields preparation-machine" key={id}>
+    {machines.map(({ id, address, publicIp, npu, count, nic, role }, index) => <fieldset className="preparation-fields preparation-machine" key={id}>
       <legend>{address.trim() || `机器 ${index + 1}`}</legend>
-      <label>机器 IPv4<input value={address} required placeholder="10.0.0.11" onChange={(event) => onChange(id, { address: event.target.value })} /></label>
+      <label>{disaggregated ? '业务内网 IPv4' : '机器 IPv4'}<input value={address} required placeholder="10.0.0.11" onChange={(event) => onChange(id, { address: event.target.value })} /></label>
+      {disaggregated && <label>公网 IPv4（可选）<input value={publicIp ?? ''} onChange={(event) => onChange(id, { publicIp: event.target.value })} /></label>}
       <label>部署角色<select value={role} onChange={(event) => onChange(id, { role: event.target.value as MachineRole })}>
         {Object.entries(machineRoleLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
       </select></label>

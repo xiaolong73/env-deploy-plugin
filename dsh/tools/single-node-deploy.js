@@ -1,4 +1,4 @@
-import { createSingleNodeDeploymentService } from '../service/single-node-deployment.js'
+import { createSingleNodeDeploymentService, singleNodeRun, singleNodeTopology } from '../service/single-node-deployment.js'
 
 const toolName='deploy_ascend_single_node'
 export function registerSingleNodeDeployTool(ctx, deps) {
@@ -24,8 +24,10 @@ export function registerSingleNodeDeployTool(ctx, deps) {
     output:{
       schema:{type:'object',additionalProperties:true},
       render:(_,{viewId,scriptPreview,...result})=>[{type:'text',text:JSON.stringify(result)}],
-      presentationMeta:(_,{viewId,scriptPreview})=>scriptPreview?{modelDeploymentSingleNodeScript:scriptPreview}
-        :viewId?{modelDeploymentRunView:{viewId:`single:${viewId}`}}:{},
+      presentationMeta:(_,{viewId,scriptPreview,...job})=>scriptPreview?{modelDeploymentSingleNodeScript:scriptPreview,
+        modelDeploymentSingleNode:{id:job.previewId,model:job.model,topology:job.topology}}
+        :job.createdAt?{modelDeploymentSingleNode:{id:job.jobId,model:job.model,topology:job.topology,run:singleNodeRun(job),
+          sampledAt:job.events.at(-1)?.at},...(viewId&&{modelDeploymentRunView:{viewId:`single:${viewId}`}})}:{},
     },
     async execute({action,...args},{agent,callId,signal}) {
       const owner=agent?.session?.id
@@ -41,6 +43,7 @@ export function registerSingleNodeDeployTool(ctx, deps) {
         if (previews.size>=128) previews.delete(previews.keys().next().value)
         previews.set(previewId,{owner,prepared})
         return {previewId,target,model,endpoint,scriptPath,sha256,status:'preview',location:'模型部署 → 脚本',
+          topology:singleNodeTopology(prepared.plan,prepared.endpoint),
           scriptPreview:{previewId,endpoint,scriptPath,sha256,body}}
       }
       if (action==='start') {

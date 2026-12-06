@@ -3,6 +3,7 @@ import type { RealDeploymentStep, RealDeploymentTask } from './real-deployment-s
 import type { SessionOperationsData } from './SessionOperations'
 import type { DeploymentRun } from './use-deployment-runs'
 import type { MachineLabel } from './machine-name.js'
+import { matchingMachine } from './machine-inventory.js'
 
 const deliveryStages = {
   approving: { status: 'approval', detail: '脚本分发待审批，请在当前 DSH 对话的审批卡片确认。' },
@@ -12,8 +13,8 @@ const deliveryStages = {
 export type PlanDeliveryProgress = keyof typeof deliveryStages
 
 const realStages = [
-  ['inspect', '目标机器与环境'], ['plan', '部署方案'], ['prepare', '资源准备'],
-  ['distribute', '脚本分发'], ['start', '服务启动'], ['verify', '推理验证'],
+  ['inspect', '目标机器与环境'], ['plan', '部署方案'], ['distribute', '脚本分发'],
+  ['prepare', '资源准备'], ['start', '服务启动'], ['verify', '推理验证'],
 ] as const satisfies ReadonlyArray<readonly [RealDeploymentStep, string]>
 
 type StageState = Pick<Phase, 'status' | 'detail'>
@@ -22,12 +23,9 @@ function inspection(task: RealDeploymentTask | undefined, operations?: SessionOp
   if (!task && operations?.probeActivity === 'running') return { status: 'running', detail: '正在通过 SSH 检查目标环境。' }
   if (!task && operations?.probeActivity) return { status: 'warning', detail: '本次探测未完成，请在对话中查看工具结果。' }
   const targets = task ? task.plan?.nodes : operations?.machines
-  const probe = operations?.probe
+  const probe = operations?.machineProbes ?? operations?.probe
   if (!probe?.length || (task && !targets?.length)) return
-  const matched = targets?.length ? targets.map((target) => probe.find((machine) =>
-    (machine.target === target.target || machine.ssh === target.target)
-      && (!('username' in target) || target.username === undefined || machine.username === target.username)
-      && (target.port === undefined || machine.port === target.port))) : probe
+  const matched = targets?.length ? targets.map((target) => matchingMachine(target, probe)) : probe
   const reachable = matched.filter((machine) => machine?.reachable)
   if (!matched.some(Boolean)) return
   const partial = reachable.length < matched.length || reachable.some((machine) =>
@@ -48,7 +46,7 @@ function sessionDistribution(operations?: SessionOperationsData): StageState | u
 }
 
 function scriptStage(run: DeploymentRun): RealDeploymentStep | undefined {
-  return run.stage ?? (run.kind === 'weights' || run.kind === 'image' ? 'prepare' : undefined)
+  return run.kind === 'weights' || run.kind === 'image' ? 'prepare' : run.stage
 }
 
 function scriptProgress(run: DeploymentRun, labelMachine?: MachineLabel): StageState {
@@ -65,7 +63,7 @@ function singleNodeStages(run: DeploymentRun) {
   const finished = !['connecting', 'running'].includes(run.status)
   const success = run.status === 'succeeded'
   const currentId = stage === 'approved' ? 'inspect' : stage === 'upload' ? 'distribute'
-    : stage === 'verify' ? 'verify' : 'start'
+    : stage === 'prepare' ? 'prepare' : stage === 'verify' ? 'verify' : 'start'
   const currentStatus = success ? 'success' : run.status === 'failed' ? 'failed'
     : run.status === 'cancelled' ? 'cancelled' : finished ? 'warning' : 'running'
   const steps = realStages.map(([id, name]): Phase => {
@@ -75,8 +73,7 @@ function singleNodeStages(run: DeploymentRun) {
     if (id === 'inspect') return { ...step, status: 'success', detail: 'SSH 目标与审批一致。' }
     if (id === 'distribute' && stage !== 'approved') return { ...step, status: 'success', detail: '脚本已上传并通过回读校验。' }
     if (id === 'prepare') {
-      if (stage === 'readiness' || stage === 'verify') return { ...step, status: 'success', detail: '已核对并复用本地镜像和权重。' }
-      if (stage === 'launch') return { ...step, detail: '本地镜像、权重和设备随容器启动核验。' }
+      if (run.resourcesPrepared || stage === 'readiness' || stage === 'verify') return { ...step, status: 'success', detail: '已核对并复用本地镜像和权重。' }
     }
     if (id === 'start' && stage === 'verify') return { ...step, status: 'success', detail: '容器已启动，就绪接口已返回预期模型。' }
     return step
@@ -100,11 +97,14 @@ export function deploymentStages({ phases = [], task, single, runs = [], operati
     const reported = task ? task.steps?.[id] : phases.find((phase) => phase.id === id)
     const passing = reported?.status === 'success' || reported?.status === 'skipped'
     const matchingRuns = eligibleRuns.filter((run) => scriptStage(run) === id)
-    const run = matchingRuns.find(({ status }) => status === 'connecting' || status === 'running') ?? matchingRuns[0]
+    const latest = matchingRuns.filter((run, index) => matchingRuns.findIndex((entry) => entry.target === run.target && entry.path === run.path) === index)
+    const run = latest.find(({ status }) => status === 'connecting' || status === 'running')
+      ?? latest.find(({ status }) => status !== 'succeeded') ?? latest[0]
     const live = run && (!reported || reported.status === 'running' || reported.status === 'pending') ? scriptProgress(run, labelMachine) : undefined
     if (live) observedScripts.add(id)
     const detail = !task && id === 'inspect' && registeredCount ? `已登记 ${registeredCount} 台，环境待核对`
-      : id === 'plan' && preview ? '方案预览已同步，待保存任务方案'
+      : id === 'plan' && preview ? '已同步方案预览，待确认镜像、权重、节点及执行顺序'
+        : id === 'prepare' ? '检查或获取各节点所需的镜像和权重'
         : !task && id === 'plan' && operations?.scripts?.length ? '部署脚本已同步，待审阅'
         : !task && id === 'plan' && selected ? '已选官方章节，尚未生成任务方案' : undefined
     const delivery = !ended && id === 'distribute' && !passing

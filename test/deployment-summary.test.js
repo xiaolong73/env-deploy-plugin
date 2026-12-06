@@ -9,7 +9,7 @@ import { registerDeploymentTaskTool } from '../dsh/tools/deployment-task-tool.js
 import { openTaskStore } from '../dsh/infrastructure/storage/task-store.js'
 import { realDeploymentElapsed, realDeploymentHistory, realDeploymentPlan, realDeploymentReview } from '../src/client/real-deployment-summary.ts'
 import { deploymentStages } from '../src/client/deployment-stages.ts'
-import { machinesComplete, preparedDeploymentPreview, preparedDocumentScripts, prepareSnippet } from '../src/client/deployment-preparation.ts'
+import { machinesComplete, preparedDeploymentPreview, preparedDocumentScripts, prepareSnippet, resolveEnvironment } from '../src/client/deployment-preparation.ts'
 import { machineLabels, machineName } from '../src/client/machine-name.js'
 import { validateDeploymentPlan, validateDeploymentPreview } from '../dsh/domain/deployment-plan.js'
 
@@ -22,8 +22,8 @@ test('官方部署方式只显示可从章节确认的数据', () => {
 
 test('已确认的表单配置可投影成总览预览，不设置任务 ID、审批或采样目标', () => {
   const machines = [
-    { address: '192.0.2.2', role: 'prefill', nic: 'eth0', npu: 'Ascend910', count: '8' },
-    { address: '192.0.2.3', role: 'decode', nic: 'eth1', npu: 'Ascend910', count: '8' },
+    { address: '10.0.0.2', publicIp: '192.0.2.2', role: 'prefill', nic: 'eth0', npu: 'Ascend910', count: '8' },
+    { address: '10.0.0.3', publicIp: '192.0.2.3', role: 'decode', nic: 'eth1', npu: 'Ascend910', count: '8' },
   ]
   assert.equal(machinesComplete(machines, true), true)
   const preview = preparedDeploymentPreview(machines, {
@@ -35,10 +35,15 @@ test('已确认的表单配置可投影成总览预览，不设置任务 ID、�
   assert.equal(plan.id, '')
   assert.equal(plan.version, '')
   assert.equal(plan.machines[0].target, undefined)
-  assert.equal(plan.components[0].name, '192.0.2.2')
+  assert.equal(plan.machines[0].publicIp, '192.0.2.2')
+  assert.equal(plan.components[0].privateIp, '10.0.0.2')
+  const values = resolveEnvironment([{ key: 'p', token: '<PREFILL_NODE_IP>', type: 'ipv4' },
+    { key: 'd', token: '<DECODE_NODE_IP>', type: 'ipv4' }], machines, { weightPath: '/models/flash' }, {})
+  assert.deepEqual(values, { p: '10.0.0.2', d: '10.0.0.3' })
   assert.equal(plan.parameters['容器镜像'], '拉取 registry.test/vllm:1')
   assert.match(plan.parameters['模型权重'], /models\/flash/)
-  assert.deepEqual(realDeploymentReview(preview).find(({ id }) => id === 'network').details, ['192.0.2.2 · eth0', '192.0.2.3 · eth1'])
+  assert.deepEqual(realDeploymentReview(preview).find(({ id }) => id === 'network').details,
+    ['192.0.2.2 · eth0 · 内网 10.0.0.2', '192.0.2.3 · eth1 · 内网 10.0.0.3'])
   assert.equal(deploymentStages({ preview: true }).steps.find(({ id }) => id === 'plan').status, 'pending')
   assert.throws(() => validateDeploymentPlan(preview), /分发清单/)
   assert.throws(() => validateDeploymentPreview({ nodes: [], links: [{ source: 'p', target: 'd', type: 'kv', protocol: 'HCCL' }] }), /链路两端/)
@@ -97,7 +102,8 @@ test('真实部署保存同一 ID 和起止时间，并与其他会话及日志�
     await assert.rejects(tasks.record('owner', { action: 'status', taskId: log.id }), /不是当前会话/)
     await assert.rejects(tasks.record('other', { action: 'start', taskId }), /不是当前会话/)
     const plan = {
-      nodes: [{ target: 'user@host1', role: 'prefill', devices: [0], npuCount: 1 }, { target: 'user@host2', role: 'decode' }],
+      nodes: [{ target: 'user@host1', role: 'prefill', devices: [0], npuCount: 1, publicIp: '192.0.2.2', privateIp: '10.0.0.2' },
+        { target: 'user@host2', role: 'decode', publicIp: '192.0.2.3', privateIp: '10.0.0.3' }],
       links: [{ source: 'user@host1', target: 'user@host2', type: 'kv', protocol: 'Mooncake' }],
       image: '复用镜像', weights: '复用权重', startup: '先后端再入口', acceptance: '实际推理',
       distribution: ['user@host1', 'user@host2'].map((target) => ({ target, destination: '/opt/deploy',
@@ -112,7 +118,7 @@ test('真实部署保存同一 ID 和起止时间，并与其他会话及日志�
     let decision = 'denied'
     let approvals = 0
     const tool = registerDeploymentTaskTool({ tools: { register: (value) => value }, approval: {
-      request: async ({ reason }) => { approvals++; assert.match(reason, /user@host1.*user@host2/); return decision },
+      request: async ({ reason }) => { approvals++; assert.match(reason, /user@host1.*内网 10\.0\.0\.2.*user@host2.*内网 10\.0\.0\.3/); return decision },
     } }, tasks)
     const caller = { agent: { session: { id: 'owner' } } }
     const originalBinding = { taskId, planVersion: revised.planVersion }
@@ -130,10 +136,13 @@ test('真实部署保存同一 ID 和起止时间，并与其他会话及日志�
     await assert.rejects(tasks.assertApproved('owner', taskId, binding.planVersion), /开始任务/)
     now = '2026-12-05T01:00:00.000Z'
     const started = await tasks.record('owner', { action: 'start', ...binding })
+    const pass = (step, evidence) => tasks.record('owner', { action: 'step', ...binding, step, stepStatus: 'success', evidence })
     now = '2026-12-05T01:00:30.000Z'
     const deliveryResult = (row) => ({ ...binding, status: 'uploaded', targets: [{ ...row, status: 'uploaded' }] })
     const partial = await tasks.recordDelivery('owner', deliveryResult(plan.distribution[0]))
     assert.equal(partial.steps.distribute.status, 'warning')
+    await assert.rejects(pass('prepare', '仅 Prefill 就绪'), /全部脚本分发/)
+    await assert.rejects(tasks.assertApproved('owner', taskId, binding.planVersion, undefined, 'prepare'), /全部脚本分发/)
     const completed = await tasks.recordDelivery('owner', deliveryResult(plan.distribution[1]))
     assert.equal(completed.steps.distribute.status, 'success')
     await assert.rejects(tasks.record('owner', { action: 'save_plan', taskId, plan }), /执行已开始/)
@@ -141,10 +150,17 @@ test('真实部署保存同一 ID 和起止时间，并与其他会话及日志�
     now = '2026-12-05T01:01:17.000Z'
     assert.equal(realDeploymentElapsed(started, Date.parse(now)), '1 分 17 秒')
     assert.deepEqual(await tasks.record('owner', { action: 'start', ...binding }), completed)
+    await assert.rejects(pass('start', '直接启动'), /镜像和权重准备/)
+    now = '2026-12-05T01:01:00.000Z'
+    await pass('prepare', 'Prefill 和 Decode 均已检查本地镜像及权重分片')
+    await assert.rejects(tasks.assertApproved('owner', taskId, binding.planVersion, undefined, 'verify'), /服务的就绪/)
+    now = '2026-12-05T01:01:10.000Z'
+    await pass('start', 'Prefill、Decode 和入口均就绪')
+    now = '2026-12-05T01:01:17.000Z'
     const ended = await tasks.record('owner', { action: 'finish', ...binding, outcome: 'succeeded', evidence: '实际推理返回预期结果' })
     assert.equal(ended.finishedAt, now)
     assert.equal(ended.id, taskId)
-    assert.deepEqual(realDeploymentHistory(ended).map(({ id }) => id), ['finished', 'distribute', 'started', 'created'])
+    assert.deepEqual(realDeploymentHistory(ended).map(({ id }) => id), ['finished', 'start', 'prepare', 'distribute', 'started', 'created'])
     assert.equal(realDeploymentElapsed(ended, Date.parse(now) + 60_000), '1 分 17 秒')
     assert.deepEqual(await tasks.record('owner', { action: 'status', taskId }), ended)
     await assert.rejects(tasks.record('owner', { action: 'start', ...binding }), /已结束/)

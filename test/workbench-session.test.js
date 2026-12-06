@@ -4,6 +4,7 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { registerDeploymentPreviewTool } from '../dsh/tools/deployment-preview.js'
 import { registerMachineInfoTool } from '../dsh/tools/machine-info.js'
+import { sessionMachines, workbenchMachineIps } from '../src/client/machine-inventory.js'
 
 const client = readFileSync(new URL('../dsh/client.js', import.meta.url), 'utf8')
 
@@ -256,4 +257,83 @@ test('演练工具事件不会填充工作台或覆盖真实部署记录', () =>
   assert.equal(panelState.realTask.id, task.id)
   assert.equal(panelState.machines[0].target, 'real-node')
   assert.equal(panelState.task, undefined)
+})
+
+test('单机拓扑和任务摘要按会话恢复，后续独立脚本保留各自的监控视图', () => {
+  const model = 'Qwen', id = 'single-id'
+  const topology = { nodes: [{ target: 'host', role: 'colocated', devices: [2, 3] }], image: 'local:v1', weights: '/data/qwen' }
+  const createdAt = '2026-12-05T01:00:00Z'
+  const preview = result(1, { modelDeploymentSingleNode: { model, id, topology } })
+  const entries = [preview]
+  const panel = mount(new Map([['session', { entries }], ['other', { entries: [] }]]))
+  assert.equal(panel.render().model, model)
+  assert.equal(panel.render().singleDeployment.topology.nodes[0].target, 'host')
+  assert.equal(panel.render().singleDeployment.run, undefined)
+  const run = { kind: 'deployment', id, target: 'host', model, startedAt: createdAt, status: 'running' }
+  const job = result(2, { modelDeploymentSingleNode: { model, id, topology, run, sampledAt: createdAt }, modelDeploymentRunView: { viewId: 'single:grant' } })
+  const laterScript = result(3, { modelDeploymentRunView: { viewId: 'script-grant' } })
+  entries.push(job, laterScript)
+  panel.change({ entries, change: { kind: 'append', entries: [job, laterScript] } })
+  assert.equal(panel.render().runView, 'script-grant')
+  assert.equal(panel.render().singleDeployment.viewId, 'single:grant')
+  assert.equal(panel.render().singleDeployment.run.startedAt, createdAt)
+  panel.select('other')
+  assert.equal(panel.render().singleDeployment, undefined)
+  panel.select('session')
+  assert.equal(panel.render().singleDeployment.run.id, id)
+})
+
+test('P/D 分批探测保留每台机器，按 SSH 身份合并网卡和 NPU 数据', () => {
+  const p = { target: '192.0.2.1', publicIp: '192.0.2.1', username: 'ops', port: 2222 }
+  const d = { target: '192.0.2.2', port: 22 }
+  const machineEvent = result(1, { modelDeploymentMachines: { source: 'user', machines: [p, d] } })
+  const probe = (seq, machine) => result(seq, { modelDeploymentProbe: { mode: 'probe', machines: [machine] } })
+  const entries = [machineEvent,
+    probe(2, { target: 'prefill', connectionAddress: p.target, port: p.port, username: 'ops', reachable: true, networkInterface: 'bond0', npuModel: 'Ascend910', npuCount: 16, npuCards: 8, privateIp: '10.0.0.1' }),
+    probe(3, { target: d.target, port: 22, reachable: true, networkInterfaces: ['eno1', 'eno2'], npuCount: 8 }),
+    probe(4, { target: p.target, port: 22, username: 'admin', reachable: true, networkInterface: 'wrong-port' }),
+  ]
+  const panel = mount(new Map([['session', { entries }]]))
+  assert.equal(panel.render().probe.length, 1)
+  const merged = sessionMachines(panel.render().machines, panel.render().machineProbes)
+  assert.equal(merged[0].networkInterface, 'bond0')
+  assert.equal(merged[0].npuCount, 16)
+  assert.equal(merged[0].npuCards, 8)
+  assert.equal(workbenchMachineIps(merged[0]).publicIp, '192.0.2.1')
+  assert.equal(workbenchMachineIps(merged[0]).privateIp, '10.0.0.1')
+  assert.deepEqual(Array.from(merged[1].networkInterfaces), ['eno1', 'eno2'])
+  assert.equal(merged[1].npuCount, 8)
+})
+
+test('登记保留双 IP，只有一个候选时才推断内网地址', () => {
+  const tool = registerMachineInfoTool({ tools: { register: (value) => value } })
+  const caller = { agent: { session: { id: 'session' } } }
+  const machine = { target: 'node', publicIp: '192.0.2.1', privateIp: 'fd00::10' }
+  assert.deepEqual(tool.execute({ machines: [machine] }, caller).machines[0], { ...machine, id: 'm-node' })
+  assert.throws(() => tool.execute({ machines: [{ ...machine, publicIp: 'invalid' }] }, caller), /公网 IP/)
+  const candidates = workbenchMachineIps({ target: 'node', address: '10.0.0.1', privateIps: ['10.0.0.1', '10.1.0.1'] })
+  assert.equal(candidates.privateIp, undefined)
+  assert.deepEqual(candidates.privateIps, ['10.0.0.1', '10.1.0.1'])
+})
+
+test('补充 P/D 资源参数和截断历史时保留同一方案的节点与链路', () => {
+  const preview = registerDeploymentPreviewTool({ tools: { register: (tool) => tool } })
+  const caller = { agent: { session: { id: 'session' } } }
+  const selection = { model: 'DeepSeek-Flash', version: 'v0.30.0', section: 'a3' }
+  const event = (seq, plan, section = selection.section) => result(seq, preview.output.presentationMeta({},
+    preview.execute({ ...selection, section, plan }, caller)))
+  const topology = { nodes: [{ target: 'p', role: 'prefill' }, { target: 'd', role: 'decode' }],
+    links: [{ source: 'p', target: 'd', type: 'kv', protocol: 'HCCL' }] }
+  const nodes = event(1, topology)
+  const entries = [nodes]
+  const panel = mount(new Map([['session', { entries }]]))
+  const artifacts = event(2, { image: 'local:v1', weights: '/data/flash' })
+  panel.change({ entries: [nodes, artifacts], change: { kind: 'append', entries: [artifacts] } })
+  panel.change({ entries: [artifacts], hasMore: true, change: { kind: 'replace' } })
+  assert.equal(panel.render().planPreview.plan.nodes.length, 2)
+  assert.equal(panel.render().planPreview.plan.links[0].target, 'd')
+  assert.equal(panel.render().planPreview.plan.weights, '/data/flash')
+  const other = event(3, { image: 'other:v1' }, 'other-section')
+  panel.change({ entries: [artifacts, other], hasMore: true, change: { kind: 'append', entries: [other] } })
+  assert.equal(panel.render().planPreview.plan.nodes.length, 0)
 })

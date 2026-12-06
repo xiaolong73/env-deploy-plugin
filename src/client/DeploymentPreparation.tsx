@@ -89,7 +89,7 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
       </div>
       <span className="preparation-step" aria-label="配置进度">{steps[step].number} / 4</span>
     </header>
-    {step === 'machines' && <>{prerequisites}<MachineForm machines={machines} ready={readyMachines} onContinue={() => changeStep('resources')}
+    {step === 'machines' && <>{prerequisites}<MachineForm machines={machines} disaggregated={disaggregated} ready={readyMachines} onContinue={() => changeStep('resources')}
       onAdd={() => {
         const id = nextMachine.current++
         setMachines((current) => [...current, newMachine(id, disaggregated ? 'prefill' : 'colocated')])

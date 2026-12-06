@@ -1,4 +1,6 @@
-const machineFields = ['target', 'address', 'username', 'port', 'hostname', 'networkInterface', 'role', 'npuModel', 'npuCount']
+import { literalIp } from '../shared/machine-addresses.js'
+
+const machineFields = ['target', 'address', 'publicIp', 'privateIp', 'username', 'port', 'hostname', 'networkInterface', 'role', 'npuModel', 'npuCount']
 
 /**
  * 稳定且可读的机器 id。
@@ -53,6 +55,8 @@ export function registerMachineInfoTool(ctx) {
             properties: {
               target: { ...address, description: '用户提供的 SSH 别名、主机名或 IP。' },
               address: { ...address, description: '已知的实际主机名或 IP。target 本身是实际地址时，也可填入此处。' },
+              publicIp: { type: 'string', maxLength: 45, description: '已确认的公网 IPv4 或 IPv6。未知时省略。' },
+              privateIp: { type: 'string', maxLength: 45, description: '已确认的内网 IPv4 或 IPv6。P/D 分离时填写业务互联地址。' },
               username: { type: 'string', pattern: '^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$', maxLength: 64 },
               port: { type: 'integer', minimum: 1, maximum: 65535 },
               hostname: { ...hostname, description: '可选的探测主机名。已知 IP 时，工作台使用 IP 作为机器名称。' },
@@ -74,6 +78,10 @@ export function registerMachineInfoTool(ctx) {
       if (!agent?.session.id) throw new Error('请在 DSH 会话中登记目标机器。')
       if (new Set(machines.map(({ target }) => target.toLowerCase())).size !== machines.length) {
         throw new Error('请为每台机器提供唯一的 SSH 别名、主机名或 IP。')
+      }
+      if (machines.some(({ publicIp, privateIp }) => (publicIp !== undefined && !literalIp(publicIp))
+        || (privateIp !== undefined && !literalIp(privateIp)) || (publicIp !== undefined && literalIp(publicIp) === literalIp(privateIp)))) {
+        throw new Error('公网 IP 和内网 IP 须分别使用有效且不同的 IPv4 或 IPv6 地址。')
       }
       const records = machines.map((machine) => ({
         id: machineId(machine),

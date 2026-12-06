@@ -121,20 +121,73 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function latestPreview(entries, calls) {
-      for (let index = entries.length - 1; index >= 0; index--) {
-        const event = entries[index].event
+    function latestPreview(entries, calls, previous, replaying, hasMore, firstSeq) {
+      let latest = previous
+      if (replaying) {
+        if (!hasMore) latest = undefined
+        else if (previous?.seq >= firstSeq) latest = previous.topologySeq < firstSeq ? { ...previous, seq: previous.topologySeq } : undefined
+      }
+      for (const { event } of entries) {
         if (event?.type !== 'tool/result' || event.data.message.isError) continue
         const preview = toolPayload(event.data, calls, 'record_ascend_deployment_plan', 'modelDeploymentPreview')
-        if (preview?.model && preview.version && preview.section && Array.isArray(preview.plan?.nodes)) {
-          const { plan, ...selection } = preview
-          return { seq: event.seq, ...selection, plan }
+        if (event.seq > (latest?.seq ?? -1) && preview?.model && preview.version && preview.section && Array.isArray(preview.plan?.nodes)) {
+          const { plan, retainTopology, ...selection } = preview
+          const keep = retainTopology && latest && sameSelection(latest, selection)
+          latest = { seq: event.seq, ...selection, topologySeq: keep ? latest.topologySeq : event.seq,
+            plan: keep ? { ...plan, nodes: latest.plan.nodes, links: latest.plan.links } : plan }
         }
       }
+      return latest
     }
 
     function sameSelection(left, right) {
       return left.model === right.model && left.version === right.version && left.section === right.section
+    }
+
+    function latestSingleDeployment(entries, calls, previous) {
+      let latest = previous
+      for (const { event } of entries) {
+        if (event?.type !== 'tool/result' || event.data.message.isError) continue
+        const { data, seq } = event
+        let record = toolPayload(data, calls, 'deploy_ascend_single_node', 'modelDeploymentSingleNode')
+        if (!record?.id && typeof record?.target === 'string' && typeof record?.model === 'string') {
+          const { previewId, jobId, target, model, createdAt, finishedAt, stage, status, evidence, events } = record
+          if (previewId || (jobId && createdAt && stage)) record = { id: previewId ?? jobId, model,
+            topology: { nodes: [{ target, role: 'colocated' }] },
+            ...(jobId && { sampledAt: events?.at(-1)?.at ?? createdAt, run: { id: jobId, target, model, kind: 'deployment',
+              path: `部署 ${model} · ${stage}`, deploymentStage: stage, stageEvidence: evidence, startedAt: createdAt,
+              finishedAt: finishedAt ?? undefined, status } }),
+          }
+        }
+        if (typeof record?.id !== 'string' || typeof record?.model !== 'string' || !record.topology?.nodes?.length) continue
+        const same = latest?.id === record.id
+        if ((same && latest.run && !record.run) || (same && latest.sampledAt > record.sampledAt)) continue
+        if (!same && (seq < (latest?.seq ?? -1) || (latest?.run && record.run && latest.run.startedAt > record.run.startedAt))) continue
+        const viewId = data.meta?.modelDeploymentRunView?.viewId ?? (same ? latest.viewId : undefined)
+        latest = { ...record, seq: same && latest.run ? latest.seq : seq, viewId }
+      }
+      return latest
+    }
+
+    function probeInventory(entries, calls, previous, replacing, oldestSeq) {
+      const inventory = new Map(previous)
+      if (replacing) {
+        for (const [key, { seq }] of inventory) if (seq >= oldestSeq) inventory.delete(key)
+      }
+      let changed = inventory.size !== previous?.size && Boolean(previous)
+      for (const { event } of entries) {
+        if (event?.type !== 'tool/result' || event.data.message.isError) continue
+        const probe = toolPayload(event.data, calls, 'probe_ascend_machines', 'modelDeploymentProbe')
+        if (probe?.mode !== 'probe' || !Array.isArray(probe.machines)) continue
+        for (const machine of probe.machines) {
+          if (typeof machine?.target !== 'string') continue
+          const key = JSON.stringify([machine.target, machine.username, machine.port])
+          if ((inventory.get(key)?.seq ?? -1) >= event.seq) continue
+          inventory.set(key, { seq: event.seq, machine })
+          changed = true
+        }
+      }
+      return changed ? inventory : previous
     }
 
     function latestOperations(entries, calls) {
@@ -150,7 +203,7 @@ window.__ModuleLoader__.load({
         if (event?.type !== 'tool/result' || event.data.message.isError) continue
         const run = event.data.meta?.modelDeploymentRunView
         const login = event.data.meta?.modelDeploymentSshLogin
-        if (!sshLogin && login?.machines?.length) sshLogin = { seq: event.seq }
+        if (!sshLogin && login?.machines?.length) sshLogin = { seq: event.seq, items: login.machines }
         if (!runView && typeof run?.viewId === 'string') runView = { seq: event.seq, viewId: run.viewId }
         const view = !logView && toolPayload(event.data, calls, 'watch_deployment_logs', 'modelDeploymentLogView')
         if (view?.taskId && view.viewKey && Array.isArray(view.sources)) logView = { seq: event.seq, view }
@@ -256,13 +309,15 @@ window.__ModuleLoader__.load({
           // The sidebar body slot injects tabInfo, not a top-level sessionId.
           const sessionId = useSyncExternalStore(subscribeCurrent, currentSessionId)
           const state = useSyncExternalStore(subscribe, () => sessions.get(sessionId))
-          const { official: latestOfficial, real: latestReal, preview, registration, machines, probe, probeActivity, delivery, batchDelivery, scripts, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore } = state ?? {}
+          const { official: latestOfficial, real: latestReal, single, preview, registration, machines, probe, inventory, probeActivity, delivery, batchDelivery, scripts, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore } = state ?? {}
           const realContext = latestReal && { seq: latestReal.seq, model: latestReal.task.model }
-          const context = [realContext, preview, latestOfficial, registration]
+          const context = [realContext, preview, latestOfficial, registration, single]
             .filter((item) => item?.model).sort((left, right) => right.seq - left.seq)[0]
           const model = latestReal?.task.status === 'running' ? latestReal.task.model : context?.model
           const selected = latestOfficial?.model === model ? latestOfficial : undefined
-          const real = latestReal && latestReal.task.model === model && (latestReal.task.status === 'running' || !selected ||
+          const activeSingle = single && single.model === model && latestReal?.task.status !== 'running'
+            && single.seq > Math.max(realContext?.seq ?? -1, preview?.model === model ? preview.seq : -1) ? single : undefined
+          const real = !activeSingle && latestReal && latestReal.task.model === model && (latestReal.task.status === 'running' || !selected ||
             selected.seq < latestReal.seq || sameSelection(selected, latestReal.task)) ? latestReal : undefined
           const draft = preview && preview.model === model && (!selected || sameSelection(preview, selected) || preview.seq > selected.seq)
             && (!real || sameSelection(preview, real.task)) ? preview : undefined
@@ -298,10 +353,12 @@ window.__ModuleLoader__.load({
                 batchDelivery: batchDelivery?.record,
                 logView: logView?.view,
                 runView: runView?.viewId,
+                singleDeployment: activeSingle,
                 official, model, tutorial: registration?.model === model ? registration?.tutorial : undefined,
-                machines: machines?.items,
+                machines: machines?.items ?? sshLogin?.items,
                 sshConnectionRevision: sshLogin?.seq,
                 probe: probe?.items,
+                machineProbes: inventory && [...inventory.values()].sort((left, right) => right.seq - left.seq).map(({ machine }) => machine),
                 probeActivity,
                 delivery: delivery?.record,
                 latestDeliveryStatus: (batchDelivery && (!delivery || batchDelivery.seq > delivery.seq)
@@ -401,7 +458,9 @@ window.__ModuleLoader__.load({
               }
               const operations = latestOperations(candidates, calls)
               const real = latestRealTask(candidates, calls, replacing ? merge(undefined, previous.real) : previous.real)
-              const preview = merge(latestPreview(candidates, calls), previous.preview)
+              const single = latestSingleDeployment(candidates, calls, replacing ? merge(undefined, previous.single) : previous.single)
+              const firstSeq = candidates.find(({ event }) => event)?.event.seq ?? Infinity
+              const preview = latestPreview(candidates, calls, previous.preview, replacing || change?.kind === 'prepend', hasMore, firstSeq)
               const official = merge(latestOfficialSelection(candidates, calls), previous.official)
               const registration = merge(latestModelRegistration(candidates, calls), previous.registration)
               const machines = merge(operations.machines, previous.machines)
@@ -411,6 +470,7 @@ window.__ModuleLoader__.load({
               const batchDelivery = merge(operations.batchDelivery, previous.batchDelivery)
               const planApproval = pendingPlanApproval(entries, calls)
               const oldestSeq = entries.find(({ event }) => event)?.event.seq
+              const inventory = probeInventory(candidates, calls, previous.inventory, replacing, hasMore ? oldestSeq ?? Infinity : -Infinity)
               const batches = scriptPreviews(candidates, calls, previous.batches, replacing, hasMore ? oldestSeq ?? Infinity : -Infinity)
               const scripts = batches === previous.batches ? previous.scripts : scriptFiles(batches)
               const logView = merge(operations.logView, previous.logView)
@@ -418,9 +478,9 @@ window.__ModuleLoader__.load({
               const sshLogin = merge(operations.sshLogin, previous.sshLogin)
               const progress = deliveryProgress(entries, delivery)
               const taskDelivery = deliveryProgress(entries, undefined, true)
-              if (hasMore === previous.hasMore && oldestSeq === previous.oldestSeq && probe === previous.probe && probeActivity === previous.probeActivity && taskDelivery === previous.taskDelivery && planApproval === previous.planApproval && batchDelivery === previous.batchDelivery && real === previous.real && runView === previous.runView && sshLogin === previous.sshLogin && logView === previous.logView && official === previous.official && machines === previous.machines
+              if (hasMore === previous.hasMore && oldestSeq === previous.oldestSeq && probe === previous.probe && inventory === previous.inventory && probeActivity === previous.probeActivity && taskDelivery === previous.taskDelivery && planApproval === previous.planApproval && batchDelivery === previous.batchDelivery && real === previous.real && single === previous.single && runView === previous.runView && sshLogin === previous.sshLogin && logView === previous.logView && official === previous.official && machines === previous.machines
                 && preview === previous.preview && registration === previous.registration && delivery === previous.delivery && scripts === previous.scripts && progress === previous.progress) return
-              if (hasMore || official || real || preview || registration || machines || probe || probeActivity || delivery || batchDelivery || scripts || logView || runView || sshLogin || progress || planApproval || taskDelivery) sessions.set(sessionId, { official, real, preview, registration, machines, probe, probeActivity, delivery, batchDelivery, scripts, batches, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore, oldestSeq })
+              if (hasMore || official || real || single || preview || registration || machines || probe || inventory || probeActivity || delivery || batchDelivery || scripts || logView || runView || sshLogin || progress || planApproval || taskDelivery) sessions.set(sessionId, { official, real, single, preview, registration, machines, probe, inventory, probeActivity, delivery, batchDelivery, scripts, batches, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore, oldestSeq })
               else sessions.delete(sessionId)
               for (const listener of listeners) listener()
             }

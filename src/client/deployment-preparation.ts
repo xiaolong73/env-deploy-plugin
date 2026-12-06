@@ -25,6 +25,7 @@ export type MachineRole = keyof typeof machineRoleLabels
 export interface DeploymentMachine {
   id: number
   address: string
+  publicIp?: string
   role: MachineRole
   nic: string
   npu: string
@@ -53,9 +54,12 @@ export function newMachine(id: number, role: MachineRole): DeploymentMachine {
 }
 
 export function preparedDeploymentPreview(machines: DeploymentMachine[], resources: DeploymentResources): DeploymentPlanPreview {
+  const disaggregated = machines.some(({ role }) => role === 'prefill' || role === 'decode')
   return {
-    nodes: machines.map(({ address, role, nic, npu, count }) => ({
+    nodes: machines.map(({ address, publicIp, role, nic, npu, count }) => ({
       target: address.trim(), address: address.trim(), role, networkInterface: nic.trim(),
+      ...(disaggregated && { privateIp: address.trim() }),
+      ...(publicIp?.trim() && { publicIp: publicIp.trim() }),
       ...(npu.trim() && { npuModel: npu.trim() }),
       ...(count.trim() && { npuCount: Number(count) }),
     })),
@@ -69,7 +73,8 @@ export function machinesComplete(machines: DeploymentMachine[], disaggregated: b
   const roles = new Set(machines.map(({ role }) => role))
   return (disaggregated ? roles.has('prefill') && roles.has('decode') : roles.has('colocated'))
     && new Set(machines.map(({ address }) => address.trim())).size === machines.length
-    && machines.every(({ address, nic, role, npu, count }) => validIPv4(address.trim()) && validNic(nic.trim())
+    && machines.every(({ address, publicIp, nic, role, npu, count }) => validIPv4(address.trim()) && validNic(nic.trim())
+      && (!publicIp?.trim() || (validIPv4(publicIp.trim()) && publicIp.trim() !== address.trim()))
       && (role === 'support' || (/^[\w .+/-]{1,80}$/.test(npu.trim()) && /^\d{1,3}$/.test(count) && Number(count) >= 1 && Number(count) <= 512)))
 }
 
@@ -203,8 +208,8 @@ export function deploymentChecklist(model: string, version: string, source: stri
     `官方参考：vLLM Ascend ${version} · ${source}`,
     '下列片段应按原文章节部署到对应节点。执行前请核验机器环境、镜像、硬件及示例固定值。',
     '## 已确认的机器',
-    ...machines.map(({ address, role, nic, count, npu }) =>
-      `- ${address.trim()} · ${machineRoleLabels[role]} · 网卡 \`${nic.trim()}\`${role === 'support' ? '' : ` · ${npu.trim()} × ${count}`}`),
+    ...machines.map(({ address, publicIp, role, nic, count, npu }) =>
+      `- ${address.trim()}${publicIp?.trim() ? `（内网） · ${publicIp.trim()}（公网）` : ''} · ${machineRoleLabels[role]} · 网卡 \`${nic.trim()}\`${role === 'support' ? '' : ` · ${npu.trim()} × ${count}`}`),
     '## 已确认的镜像与权重',
     `- 镜像：${resources.imageAction === 'pull' ? '拉取' : '复用'} \`${resources.image.trim()}\``,
     ...(imageSource ? [`  [镜像官方出处](${imageSource.url})`] : []),

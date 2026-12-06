@@ -48,6 +48,17 @@ export function createDeploymentTaskService({ request, lookup, now = () => new D
   function requireVersion(task, planVersion) {
     if (task.planVersion !== planVersion || !task.plan.nodes || !active(task)) throw new Error('方案版本已变更、任务已结束或尚无完整方案。')
   }
+  function requirePrerequisites(task, step) {
+    const evidence = task.runtime.stepEvidence ?? {}
+    const completed = (id, statuses) => evidence[id]?.planVersion === task.planVersion && statuses.includes(evidence[id].status)
+    if (['prepare', 'start', 'verify'].includes(step) && task.plan.distribution.length && !completed('distribute', ['success'])) {
+      throw new Error('请先完成当前方案的全部脚本分发，再进入资源准备。')
+    }
+    if (['start', 'verify'].includes(step) && !completed('prepare', ['success', 'skipped'])) {
+      throw new Error('请先根据各节点的实际检查或获取结果，完成镜像和权重准备。')
+    }
+    if (step === 'verify' && !completed('start', ['success'])) throw new Error('请先记录方案所需服务的就绪结果，再验证推理。')
+  }
   async function approvedTask(owner, taskId, planVersion, signal) {
     const task = await ownedTask(owner, taskId, signal)
     requireVersion(task, planVersion)
@@ -82,8 +93,10 @@ export function createDeploymentTaskService({ request, lookup, now = () => new D
       if (approvalState(task) === 'approved') return summary(task)
       return update(task, task.status, { ...task.runtime, planApproval: { planVersion, state } }, signal)
     },
-    async assertApproved(owner, taskId, planVersion, signal) {
-      return summary(await approvedTask(owner, taskId, planVersion, signal))
+    async assertApproved(owner, taskId, planVersion, signal, step) {
+      const task = await approvedTask(owner, taskId, planVersion, signal)
+      if (step) requirePrerequisites(task, step)
+      return summary(task)
     },
     async recordDelivery(owner, record, signal) {
       if (record.status === 'cancelled') return
@@ -138,6 +151,7 @@ export function createDeploymentTaskService({ request, lookup, now = () => new D
         if (!evidenceSteps.has(step) || !evidenceStatuses.has(stepStatus) || !evidenceText(evidence)) throw new Error('需提供可记录的阶段、状态和简短证据。')
         if (step !== 'inspect' && (task.status !== 'running' || approvalState(task) !== 'approved')) throw new Error('请先人工确认当前方案，并在实际部署开始后计时。')
         if (step === 'verify' && stepStatus === 'success') throw new Error('验证通过请使用 finish，并填写实际推理依据。')
+        requirePrerequisites(task, step)
         return update(task, task.status, withStep(task, step, stepStatus, evidence.trim()), signal)
       }
       if (action === 'finish') {
@@ -147,6 +161,7 @@ export function createDeploymentTaskService({ request, lookup, now = () => new D
         if (!active(task) || (outcome === 'succeeded' && (task.status !== 'running' || approvalState(task) !== 'approved'))) {
           throw new Error('任务未运行、未确认方案或已结束，不能写入该结果。')
         }
+        if (outcome === 'succeeded') requirePrerequisites(task, 'verify')
         const finishedAt = now()
         const runtime = outcome === 'succeeded' ? withStep(task, 'verify', 'success', evidence.trim(), finishedAt) : task.runtime
         return update(task, outcome, { ...runtime, finishedAt, outcomeEvidence: evidence.trim() }, signal)

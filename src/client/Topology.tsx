@@ -19,7 +19,7 @@ function ComponentNode({ data }: NodeProps<TopologyNode>) {
   const { component, labelMachine, onSelect } = data
   const npuCount = component.placements.reduce((count, placement) => count + placement.devices.length, 0)
   const hosts = component.placements.map(({ machineId }) => labelMachine(machineId))
-  const title = hosts.length === 1 ? hosts[0] : component.name
+  const title = component.privateIp ?? (hosts.length === 1 ? hosts[0] : component.name)
   return (
     <div className="topology-node node-pending">
       <Handle type="target" position={Position.Top} id="top" />
@@ -139,8 +139,7 @@ export function Topology({ plan, navigate, preview, labelMachine }: {
       {preview ? <span className="version-chip">方案预览</span>
         : plan.version && <span className="version-chip">方案 {plan.version} · 分配图</span>}
     </header>
-    <div className="topology-canvas">
-      {nodes.length > 0 ? <ReactFlow<TopologyNode, Edge>
+    {nodes.length > 0 ? <div className="topology-canvas"><ReactFlow<TopologyNode, Edge>
         key={`${plan.id}-${plan.version}`}
         aria-label="部署组件拓扑"
         colorMode="light"
@@ -160,12 +159,13 @@ export function Topology({ plan, navigate, preview, labelMachine }: {
       >
         <Background gap={17} size={1.1} color="#cfd3d6" />
         <Controls position="top-right" showInteractive={false} aria-label="拓扑缩放" />
-      </ReactFlow> : <div className="empty">部署方案中暂无组件</div>}
+      </ReactFlow>
       {selected && <div className="topology-detail">
         <div className="topology-detail-title">
           <strong>{selected.placements.length === 1 ? labelMachine(selected.placements[0].machineId) : selected.name}</strong><small>{selected.endpoint}</small>
           <button className="icon-button" aria-label="关闭组件详情" onClick={() => setSelectedId(undefined)}><X size={15} /></button>
         </div>
+        {selected.privateIp && <small className="mono">内网 IP {selected.privateIp}</small>}
         {selected.placements.map((placement) => <div key={placement.machineId}>
           <small className="mono">{placement.devices.length ? `分配 NPU：${placement.devices.join('、')}` : '未指定 NPU 设备'}</small>
           {!preview && <button className="text-button" onClick={() => navigate({ tab: 'monitoring', machineId: placement.machineId })}>
@@ -173,12 +173,12 @@ export function Topology({ plan, navigate, preview, labelMachine }: {
         </div>)}
         {!preview && <button className="text-button" onClick={() => navigate({ tab: 'logs', logMode: 'service' })}><Terminal size={14} />打开服务日志</button>}
       </div>}
-    </div>
-    <div className="topology-footer">
+    </div> : <p className="slot-empty">部署方案同步节点后可查看拓扑。</p>}
+    {nodes.length > 0 && <div className="topology-footer">
       <div className="connection-legend">
         {types.map((type) => <span key={type}><i className={`legend-line line-${type}`} />{connectionName[type]}</span>)}
       </div>
-      {nodes.length > 0 && <span className="small quiet">{preview ? '显示方案中已填写的节点与链路' : '拓扑显示任务方案的节点和连接分配'}</span>}
-    </div>
+      <span className="small quiet">{preview ? '显示方案中已填写的节点与链路' : '拓扑显示任务方案的节点和连接分配'}</span>
+    </div>}
   </section>
 }

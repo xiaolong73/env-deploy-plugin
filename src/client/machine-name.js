@@ -1,23 +1,12 @@
-/** @typedef {{ id?: string, target?: string, ssh?: string, address?: string, ip?: string, hostname?: string }} MachineAddress */
+import { machineIp } from '../../dsh/shared/machine-addresses.js'
+export { machineIp, validIPv4 } from '../../dsh/shared/machine-addresses.js'
+
+/** @typedef {{ id?: string, target?: string, ssh?: string, address?: string, ip?: string, hostname?: string, publicIp?: string, privateIp?: string }} MachineAddress */
 /** @typedef {(id: string) => string} MachineLabel */
-
-/** @param {string} value */
-export function validIPv4(value) {
-  return /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(value) && value.split('.').every((part) => Number(part) <= 255)
-}
-
-/** @param {string} [value] */
-export function machineIp(value) {
-  const host = value?.trim().split('@').at(-1)?.replace(/^\[([^\]]+)\]$/, '$1')
-  if (!host) return undefined
-  if (validIPv4(host)) return host
-  if (/^[\da-f:.]*:[\da-f:.]+(?:%[\w.-]+)?$/i.test(host) && URL.canParse(`http://[${host.split('%')[0]}]`)) return host
-  return undefined
-}
 
 /** @param {MachineAddress} machine */
 function displayIp(machine) {
-  return machineIp(machine.address) ?? machineIp(machine.ip) ?? machineIp(machine.target) ?? machineIp(machine.hostname)
+  return machine.publicIp ?? machine.privateIp ?? machineIp(machine.address) ?? machineIp(machine.ip) ?? machineIp(machine.target) ?? machineIp(machine.hostname)
 }
 
 /** @param {MachineAddress} machine */

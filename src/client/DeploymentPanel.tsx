@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Activity, Braces, LayoutGrid, ScrollText, Server } from 'lucide-react'
-import { isWorkbenchTarget, matchingSshConnections } from '../../dsh/domain/ssh-target.js'
+import { isWorkbenchTarget } from '../../dsh/domain/ssh-target.js'
 import type { AgentRequest, Destination, Snapshot, Tab } from './model'
 import { Logs } from './Logs'
 import { Monitoring } from './Monitoring'
@@ -9,7 +9,8 @@ import { Scripts } from './Scripts'
 import { emptySnapshot } from './model'
 import { WorkbenchTabs } from './WorkbenchTabs'
 import { Badge } from './ui'
-import { BatchDistribution, DistributionFiles, Machines, PlanDistribution, sessionMachines, type SessionOperationsData, type SshConnection } from './SessionOperations'
+import { BatchDistribution, DistributionFiles, Machines, PlanDistribution, type SessionOperationsData, type SshConnection } from './SessionOperations'
+import { sessionMachines } from './machine-inventory.js'
 import { useDeploymentRuns } from './use-deployment-runs'
 import type { DeploymentPlanPreview, RealDeploymentTask } from './real-deployment-summary'
 import { machineIp, machineLabels } from './machine-name.js'
@@ -38,7 +39,15 @@ export function DeploymentPanel({ snapshot, scriptPreparation, destination, navi
 }) {
   const scroll = useRef<HTMLDivElement>(null)
   const view = snapshot ?? emptySnapshot
-  const runMonitor = useDeploymentRuns(operations?.runView)
+  const singleDeployment = operations?.singleDeployment
+  const singleView = singleDeployment?.viewId
+  const scriptMonitor = useDeploymentRuns(singleView === operations?.runView ? undefined : operations?.runView)
+  const singleMonitor = useDeploymentRuns(singleView)
+  const runMonitor = singleDeployment?.run ? singleMonitor : scriptMonitor
+  const executionMonitor = singleView && scriptMonitor.state !== 'untracked'
+    ? { ...(singleMonitor.state === 'error' && scriptMonitor.state !== 'error' ? singleMonitor : scriptMonitor),
+      runs: [...singleMonitor.runs, ...scriptMonitor.runs], logs: [...singleMonitor.logs, ...scriptMonitor.logs] }
+    : runMonitor
   const revision = operations?.sshConnectionRevision
   const [saved, setSaved] = useState<{ revision: typeof revision; connections: SshConnection[] }>()
   const connections = saved?.connections ?? noConnections
@@ -66,22 +75,8 @@ export function DeploymentPanel({ snapshot, scriptPreparation, destination, navi
     return () => controller.abort()
   }, [loadSavedConnections, revision])
   const registered = useMemo(() => {
-    const records = sessionMachines(operations?.machines, operations?.probe)
-    if (!loadSavedConnections || !connections.length) return records
-    const used = new Set<string>()
-    return records.map((record) => {
-      const parts = record.target.split('@')
-      const name = parts.pop()
-      const username = parts[0] ?? record.username
-      const matches = matchingSshConnections(connections, { target: name, address: record.address ?? name, port: record.port, username })
-      if (matches.length !== 1) return record
-      const [connection] = matches
-      if (used.has(connection.id)) return record
-      used.add(connection.id)
-      return { ...record, ...connection, id: record.id ?? connection.id,
-        address: machineIp(connection.address) ?? machineIp(record.address) ?? connection.address }
-    })
-  }, [operations?.machines, operations?.probe, connections, loadSavedConnections])
+    return sessionMachines(operations?.machines, operations?.machineProbes ?? operations?.probe, loadSavedConnections ? connections : [])
+  }, [operations?.machines, operations?.machineProbes, operations?.probe, connections, loadSavedConnections])
   const viewOperations = operations || registered.length ? { ...operations, machines: registered.length ? registered : undefined } : undefined
   // 登记过的机器就是可见机器：没有方案时监控页也按它采样，有方案时用真实信息覆盖方案里的占位值。
   const machines = useMemo(() => {
@@ -91,6 +86,7 @@ export function DeploymentPanel({ snapshot, scriptPreparation, destination, navi
         id: item.id ?? item.target,
         hostname: item.hostname ?? (managed && item.address ? `${item.address}:${item.port}` : item.target),
         ip: item.address ?? item.target,
+        publicIp: item.publicIp, privateIp: item.privateIp,
         npuType: item.npuModel ?? '未知',
         npuCount: item.npuCount ?? 0,
         online: true,
@@ -111,6 +107,7 @@ export function DeploymentPanel({ snapshot, scriptPreparation, destination, navi
         ...machine,
         hostname: match.hostname,
         ip: machineIp(match.ip) ?? machineIp(machine.ip) ?? match.ip,
+        publicIp: match.publicIp ?? machine.publicIp, privateIp: machine.privateIp ?? match.privateIp,
         npuType: match.npuType === '未知' ? machine.npuType : match.npuType,
         npuCount: match.npuCount || machine.npuCount,
         target: match.target,
@@ -141,7 +138,7 @@ export function DeploymentPanel({ snapshot, scriptPreparation, destination, navi
     <div className="panel-scroll" ref={scroll} id="deployment-tab-panel" role="tabpanel" aria-labelledby={`tab-${destination.tab}`}>
       <div className="panel-container">
         <div hidden={destination.tab !== 'overview'}>
-          <Overview snapshot={view} hasOfficialSelection={Boolean(scriptPreparation)}
+          <Overview snapshot={view} hasOfficialSelection={Boolean(scriptPreparation)} active={destination.tab === 'overview'}
             navigate={navigate} operations={viewOperations} realTask={realTask}
             hasPlanPreview={Boolean(previewPlan)} runMonitor={runMonitor} labelMachine={labelMachine} />
         </div>
@@ -149,7 +146,7 @@ export function DeploymentPanel({ snapshot, scriptPreparation, destination, navi
           {destination.tab === 'machines' && <Machines operations={viewOperations} snapshot={snapshot} realPlan={Boolean(realTask?.plan)} preview={Boolean(previewPlan)} />}
           {destination.tab === 'scripts' && <div className="tab-content">
             <Scripts plan={view.plan} localScripts={localScripts} scriptPreparation={scriptPreparation}
-              initialScriptId={destination.scriptId} navigate={navigate} runMonitor={runMonitor} olderScripts={operations?.olderScripts} labelMachine={labelMachine} />
+              initialScriptId={destination.scriptId} navigate={navigate} runMonitor={executionMonitor} olderScripts={operations?.olderScripts} labelMachine={labelMachine} />
             {realTask?.plan?.distribution?.length ? <PlanDistribution targets={realTask.plan.distribution} labelMachine={labelMachine} /> : null}
             {operations?.batchDelivery && <BatchDistribution batch={operations.batchDelivery} task={realTask} labelMachine={labelMachine} />}
             <section className="surface" aria-label="单机分发文件">
@@ -168,7 +165,7 @@ export function DeploymentPanel({ snapshot, scriptPreparation, destination, navi
           </div>}
           {destination.tab === 'monitoring' && <Monitoring machines={machines} initialMachineId={destination.machineId} registered={registered} resolvingConnections={resolvingConnections} />}
           {destination.tab === 'logs' && <Logs key={operations?.runView}
-            liveView={operations?.logView} plan={snapshot?.plan} runMonitor={runMonitor} initialMode={destination.logMode ?? (destination.filter ? 'service' : undefined)}
+            liveView={operations?.logView} plan={snapshot?.plan} runMonitor={executionMonitor} initialMode={destination.logMode ?? (destination.filter ? 'service' : undefined)}
             initialFilter={destination.filter} askAgent={askAgent} labelMachine={labelMachine} />}
         </Fragment>
       </div>

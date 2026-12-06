@@ -19,6 +19,8 @@ export interface RealDeploymentPlan {
     target: string
     hostname?: string
     address?: string
+    publicIp?: string
+    privateIp?: string
     port?: number
     role: DeploymentRole
     devices?: number[]
@@ -54,7 +56,7 @@ const roles: Record<DeploymentRole, string> = {
   prefill: 'Prefill', decode: 'Decode', colocated: '同机部署', support: '辅助组件',
 }
 
-export function realDeploymentPlan(task: RealDeploymentTask | undefined, preview?: DeploymentPlanPreview): Partial<DeploymentPlan> {
+export function realDeploymentPlan(task: RealDeploymentTask | undefined, preview?: DeploymentPlanPreview, singleTaskId?: string): Partial<DeploymentPlan> {
   const plan = task?.plan ?? preview
   if (!plan) return task ? { id: task.id } : {}
   const targets = new Set(plan.nodes.map(({ target }) => target))
@@ -63,15 +65,17 @@ export function realDeploymentPlan(task: RealDeploymentTask | undefined, preview
   const colocated = plan.nodes.filter(({ role }) => role === 'colocated').length
   const mode = prefill && decode ? `${prefill}P${decode}D` : colocated && !prefill && !decode ? '同机部署' : undefined
   return {
-    id: task?.id ?? '',
+    id: task?.id ?? singleTaskId ?? '',
     version: task?.plan && task.planVersion > 0 ? `v${task.planVersion}` : '',
     ...(mode && { mode }),
     machines: plan.nodes.map((node) => ({
-      id: node.target, target: task?.plan ? node.target : undefined, hostname: node.hostname ?? node.target, ip: node.address ?? '',
-      npuCount: node.npuCount ?? 0, npuType: node.npuModel ?? '未知', online: false,
+      id: node.target, target: task?.plan || singleTaskId ? node.target : undefined, hostname: node.hostname ?? node.target, ip: node.address ?? '',
+      publicIp: node.publicIp, privateIp: node.privateIp,
+      port: node.port, networkInterface: node.networkInterface, role: node.role,
+      npuCount: node.npuCount ?? 0, npuCountKnown: node.npuCount !== undefined, npuType: node.npuModel ?? '未知', online: false,
     })),
     components: plan.nodes.map((node) => ({
-      id: node.target, name: machineName(node), role: roles[node.role],
+      id: node.target, name: machineName(node), role: roles[node.role], privateIp: node.privateIp,
       placements: [{ machineId: node.target, devices: node.devices ?? [] }],
     })),
     connections: (plan.links ?? []).flatMap((link, index) => targets.has(link.source) && targets.has(link.target)
@@ -136,7 +140,8 @@ export function realDeploymentReview(plan?: DeploymentPlanPreview, machines: Tar
     ]),
     review('network', '网卡与节点互联', [
       ...new Set([...machines, ...(plan?.nodes ?? [])].flatMap((machine) =>
-        machine.networkInterface ? [`${machineName(machine)} · ${machine.networkInterface}`] : [])),
+        machine.networkInterface || machine.privateIp
+          ? [[machineName(machine), machine.networkInterface, machine.privateIp && `内网 ${machine.privateIp}`].filter(Boolean).join(' · ')] : [])),
       ...(plan?.links ?? []).map(({ source, target, protocol }) => `${source} → ${target} · ${protocol}`),
     ]),
     review('acceptance', '启动与验收', [plan?.startup, plan?.acceptance].filter((value): value is string => Boolean(value))),

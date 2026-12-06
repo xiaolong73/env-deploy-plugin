@@ -264,6 +264,26 @@ test('takes the egress interface from ip route output', () => {
   assert.equal(parseRouteDev('1.1.1.1 dev bond0 src 192.168.1.9'), 'bond0')
   assert.equal(parseRouteDev('nothing here'), null)
 })
+
+test('probes NICs without an IPv4 default route and resolves npu-smi outside the SSH PATH', async () => {
+  const record = await probeMachine({ target: 'node' }, {
+    resolveTarget: async () => ({ hostname: '93.184.216.34', port: 22, user: 'ops' }),
+    async runDetailed(_target, command) {
+      if (command[0] === 'npu-smi') return { exitCode: 127, stderr: 'npu-smi: not found' }
+      if (command[0] === '/usr/local/bin/npu-smi') return { exitCode: 0, stdout: fixture }
+      if (command.includes('route')) return { exitCode: 2, stderr: 'Network is unreachable' }
+      if (command.includes('addr')) return { exitCode: 0, stdout: '4: bond0.80@bond0 inet 10.0.0.10/24 scope global bond0.80\n4: bond0.80@bond0 inet6 2001:db8::10/64 scope global\n' }
+      return { exitCode: 0, stdout: '' }
+    },
+  })
+  assert.equal(record.connectionAddress, '93.184.216.34')
+  assert.equal(record.publicIp, '93.184.216.34')
+  assert.equal(record.privateIp, '10.0.0.10')
+  assert.equal(record.networkInterface, 'bond0.80')
+  assert.deepEqual(record.networkInterfaces, ['bond0.80'])
+  assert.equal(record.npuCount, 16)
+  assert.equal(record.npuCards, 8)
+})
 test('machine probe batches at most four targets and reports SSH2', async () => {
   let running = 0
   let peak = 0

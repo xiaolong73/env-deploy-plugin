@@ -11,8 +11,8 @@ function owned(jobs, owner, id) {
   return row
 }
 function snapshot(r) {
-  const { jobId,target,model,containerName,servicePort,status,stage,evidence,createdAt,finishedAt } = r
-  return { jobId,target,model,containerName,servicePort,status,stage,evidence,createdAt,finishedAt,events:r.events.map(e=>({...e})) }
+  const { jobId,target,model,containerName,servicePort,status,stage,evidence,createdAt,finishedAt,topology,resourcesPrepared } = r
+  return { jobId,target,model,containerName,servicePort,status,stage,evidence,createdAt,finishedAt,topology,resourcesPrepared,events:r.events.map(e=>({...e})) }
 }
 function note(r, stage, message) {
   r.stage=stage; r.evidence=message
@@ -43,7 +43,12 @@ export function createSingleNodeDeploymentService({ssh,deadlineMs=20*60_000,poll
       note(r,'upload',`排他写入并回读 ${p.scriptPath}`)
       const upload=await ssh.upload(p.target,{directory:p.scriptDirectory,files:[{name:p.name,body:p.body}],verify:true},options)
       if (upload.destination!==p.scriptDirectory || upload.files?.length!==1 || upload.files[0].name!==p.name || upload.files[0].sha256!==p.sha256) throw Error()
-      signal.throwIfAborted(); note(r,'launch',`已核对脚本 SHA-256 ${p.sha256}；仅执行一次`)
+      signal.throwIfAborted(); note(r,'prepare','正在检查本地镜像、权重和所选设备')
+      fail='本地镜像、权重、设备或脚本校验失败'
+      await run(checkedLaunch(p,true))
+      signal.throwIfAborted()
+      r.resourcesPrepared=true
+      note(r,'launch','本地镜像和权重已核对；正在启动容器')
       fail='本地制品、冲突检查、脚本校验或容器启动失败'
       const cid=(await run(checkedLaunch(p))).trim()
       if (!/^[a-f0-9]{64}$/.test(cid)) throw Error()
@@ -82,7 +87,7 @@ export function createSingleNodeDeploymentService({ssh,deadlineMs=20*60_000,poll
       if ((await run(inspect)).trim()!==expected) throw Error()
       signal.throwIfAborted(); finish(r,'succeeded',`已验证 ${p.model}：容器身份一致，模型列表与推理响应匹配，实际生成非空文本（${result.choices.find(c=>typeof c?.text==='string' && c.text.trim()).text.trim().length} 字符）。`)
     } catch (error) {
-      if (r.stage==='launch') fail=launchErrors.get(Number(/退出码 (\d+)/.exec(String(error?.message))?.[1])) ?? fail
+      if (r.stage==='prepare' || r.stage==='launch') fail=launchErrors.get(Number(/退出码 (\d+)/.exec(String(error?.message))?.[1])) ?? fail
       finish(r,'failed',`${fail}。${remoteWarning}`)
     }
   }
@@ -100,7 +105,8 @@ export function createSingleNodeDeploymentService({ssh,deadlineMs=20*60_000,poll
         jobs.delete(completed.jobId); views.delete(completed.viewId)
       }
       const viewId=randomBytes(32).toString('hex'), controller=new AbortController()
-      const r={owner,viewId,controller,jobId:p.id,target:p.target,model:p.model,containerName:p.containerName,servicePort:p.servicePort,status:'running',stage:'approved',evidence:'',createdAt:now(),finishedAt:null,events:[]}
+      const r={owner,viewId,controller,jobId:p.id,target:p.target,model:p.model,containerName:p.containerName,servicePort:p.servicePort,
+        topology:singleNodeTopology(p,approved),resourcesPrepared:false,status:'running',stage:'approved',evidence:'',createdAt:now(),finishedAt:null,events:[]}
       note(r,'approved','一次审批已通过；不重跑写操作。')
       jobs.set(p.id,r); views.set(viewId,r)
       r.timer=setTimeout(()=>{finish(r,'timed-out',`部署期限已到。${remoteWarning}`);controller.abort()},deadlineMs)
@@ -112,5 +118,19 @@ export function createSingleNodeDeploymentService({ssh,deadlineMs=20*60_000,poll
     viewStatus(id) { const r=views.get(id); return r?snapshot(r):null },
     cancel(owner,id) { const r=owned(jobs,owner,id); finish(r,'cancelled',`已取消本地跟踪。${remoteWarning}`);r.controller.abort();return snapshot(r) },
     dispose() { disposed=true; for(const r of jobs.values()){finish(r,'cancelled',`服务已关闭。${remoteWarning}`);r.controller.abort()} jobs.clear();views.clear() },
+  }
+}
+
+export function singleNodeTopology(plan, endpoint) {
+  return { nodes: [{ target: plan.target, address: endpoint.hostname, port: endpoint.port, role: 'colocated', devices: [...plan.devices] }],
+    image: plan.image, weights: plan.weightsPath }
+}
+
+export function singleNodeRun(job) {
+  const status = ({ unknown: 'disconnected', interrupted: 'disconnected' })[job.status] ?? job.status
+  return {
+    id: job.jobId, target: job.target, model: job.model, path: `部署 ${job.model} · ${job.stage}`, kind: 'deployment',
+    status, deploymentStage: job.stage, stageEvidence: job.evidence, resourcesPrepared: job.resourcesPrepared,
+    startedAt: job.createdAt, finishedAt: job.finishedAt ?? undefined,
   }
 }
