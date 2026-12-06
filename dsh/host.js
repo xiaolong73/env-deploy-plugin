@@ -111,7 +111,10 @@ export async function apply(ctx) {
   ctx.effect(() => () => ssh.dispose())
   const { dispose: _dispose, listConnections, registerConnection, ...sshOperations } = ssh
   ctx.provide('modelDeploymentSsh', Object.freeze(sshOperations))
-  ctx.effect(() => registerSshLoginTool(ctx, { registerConnection, listConnections }))
+  ctx.effect(() => registerSshLoginTool(ctx, {
+    registerConnection, listConnections,
+    readAttachment: (ref, signal) => ctx.get('attachments')?.readFileStream?.(ref, signal),
+  }))
   const metrics = createMetricsSampler({ run: ssh.run })
   ctx.effect(() => () => metrics.clear())
   registerAscendTool(ctx, lookupDeployment)

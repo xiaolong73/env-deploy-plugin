@@ -1,3 +1,5 @@
+import { validateSshEndpoint, validateSshPort } from './ssh-target.js'
+
 // Treat commas and semicolons before prose as separators for unquoted values.
 const passwordField = /(?:^|[ \t,，;；])(?:\*\*)?(?:(?:ssh|登录)[ \t]*)?(?:密码|口令|\bpassword\b|\bpasswd\b)(?:\*\*)?[ \t]*(?:[:：=是为][ \t]*)?(?:`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)'|([!-~]+?)(?=$|[^!-~]|[,;](?=[ \t]+\S|[\u3400-\u9fff])))/gim
 const accountField = /(?:^|[ \t,，;；])(?:\*\*)?(?:ssh[ \t]*)?(?:用户(?:名)?|账号|帐号|账户|帐户|\busername\b|\buser\b)(?:\*\*)?[ \t]*[:：=]?[ \t]*`?([a-z0-9_][\w.-]{0,63})/gim
@@ -17,12 +19,13 @@ function credentialsIn(text, target, username) {
   const [password] = passwords
   if (passwords.size !== 1 || password.length > 1024 || /^\*+$/.test(password)) return undefined
   const destination = text.replace(passwordField, ' ')
-  const hostname = target.hostname.toLowerCase()
+  const addresses = endpointAddresses(destination)
+  const hostname = target?.hostname.toLowerCase() ?? (addresses.size === 1 ? [...addresses][0] : undefined)
+  if (!hostname || [...addresses].some((address) => address !== hostname)) return undefined
   const escaped = hostname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const host = new RegExp(`(?<![a-z0-9_.-])(?:([a-z0-9_][\\w.-]*)@)?${escaped}(?![a-z0-9_.-])(?::(\\d+))?`, 'gi')
   const hosts = [...destination.matchAll(host)]
   if (!hosts.length) return undefined
-  if ([...endpointAddresses(destination)].some((address) => address !== hostname)) return undefined
 
   const users = valuesOf(destination, accountField, (match) => match[1])
   const ports = valuesOf(destination, portField, (match) => Number(match[1]))
@@ -30,10 +33,11 @@ function credentialsIn(text, target, username) {
     if (user) users.add(user)
     if (port) ports.add(Number(port))
   }
-  if (users.size !== 1 || ports.size > 1 || ([...ports][0] ?? 22) !== (target.port ?? 22)) return undefined
+  const port = [...ports][0] ?? 22
+  if (users.size !== 1 || ports.size > 1 || (target && port !== (target.port ?? 22))) return undefined
   const [account] = users
   if (username && account !== username) return undefined
-  return { hostname, port: target.port ?? 22, username: account, password }
+  return { hostname, port, username: account, password }
 }
 
 function machineRecords(text) {
@@ -46,6 +50,20 @@ function machineRecords(text) {
     records.at(-1).push(line)
   }
   return records.map((record) => record.join('\n'))
+}
+
+export function attachmentSshCredentials(text) {
+  const declaredPorts = text.matchAll(/^[ \t]*(?:ssh[ \t]*)?(?:端口|port)[ \t]*[:：=][ \t]*([^\r\n]*)/gim)
+  for (const [, value] of declaredPorts) {
+    const port = value.trim()
+    if (!/^\d{1,5}$/.test(port)) throw new Error('TXT 附件中的 SSH 端口必须填写为数字。')
+    validateSshPort(Number(port))
+  }
+  const credentials = machineRecords(text).map((record) => credentialsIn(record))
+  if (credentials.some((record) => !record)) {
+    throw new Error('TXT 附件中的机器信息不完整或有歧义。每台机器请列出 IP 或主机名、用户名、密码和非默认 SSH 端口。')
+  }
+  return credentials.map(({ password, ...endpoint }) => ({ ...validateSshEndpoint(endpoint), password }))
 }
 
 // Only direct user messages can supply credentials. Match the destination

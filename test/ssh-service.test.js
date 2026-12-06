@@ -96,6 +96,60 @@ test('直接使用用户在对话里提供的 SSH 账号和密码', async () => 
   assert.ok(!JSON.stringify(tool.output.render(null, result)).includes(password))
 })
 
+test('按文件名读取用户的 TXT 附件并使用每台机器的凭据直接登录', async () => {
+  const contents = Buffer.from('IP：192.0.2.11\r\n用户名：ops\r\n端口：51022\r\n密码：fixture-first\r\n\r\n主机名：node-b\r\n账号：admin\r\n密码：fixture-second\r\n')
+  const attachment = { attachmentId: 'fixture-file', name: '机器.txt', bytes: contents.length }
+  const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'file', attachment }] }]
+  const caller = { agent: { session: { id: 'session', deriveMessages: () => messages } } }
+  const attempts = []
+  const tool = registerSshLoginTool({ tools: { register: (spec) => spec } }, {
+    async *readAttachment(ref) {
+      assert.equal(ref, attachment)
+      yield contents.subarray(0, 19)
+      yield contents.subarray(19)
+    },
+    listConnections: () => [],
+    async registerConnection(input) {
+      attempts.push(input)
+      return { id: input.hostname, target: input.hostname, address: input.hostname, port: input.port, username: input.username }
+    },
+  })
+  const first = { hostname: '192.0.2.11', port: 51022, username: 'ops', password: 'fixture-first' }
+  const second = { hostname: 'node-b', port: 22, username: 'admin', password: 'fixture-second' }
+  const result = await tool.execute({ attachmentName: attachment.name }, caller)
+  assert.equal(result.status, 'ready')
+  assert.deepEqual(attempts, [first, second])
+  assert.doesNotMatch(JSON.stringify(result), /fixture-first|fixture-second/)
+
+  attempts.length = 0
+  const selected = await tool.execute({ attachmentName: attachment.name, targets: [{ hostname: first.hostname }] }, caller)
+  assert.equal(selected.status, 'ready')
+  assert.deepEqual(attempts, [first])
+  const wrongPort = await tool.execute({ attachmentName: attachment.name, targets: [{ hostname: first.hostname, port: 22 }] }, caller)
+  assert.equal(wrongPort.status, 'failed')
+  assert.deepEqual(attempts, [first])
+})
+
+test('TXT 登录只接收用户的附件名，拒绝来源不符或端口填写无效的内容', async () => {
+  const contents = Buffer.from('IP: 192.0.2.11\n用户名: ops\n端口: custom\n密码: fixture-only')
+  const attachment = { attachmentId: 'fixture-file', name: 'machine.txt', bytes: contents.length }
+  const file = { type: 'file', attachment }
+  let reads = 0
+  const tool = registerSshLoginTool({ tools: { register: (spec) => spec } }, {
+    async *readAttachment() { reads++; yield contents },
+    listConnections: () => [],
+    registerConnection: () => assert.fail('unexpected login'),
+  })
+  const caller = (message) => ({ agent: { session: { id: 'session', deriveMessages: () => [message] } } })
+  const user = caller({ role: 'user', source: { kind: 'user' }, content: [file] })
+  const injected = caller({ role: 'user', source: { kind: 'skill-catalog' }, content: [file] })
+  await assert.rejects(tool.execute({ attachmentName: '../machine.txt' }, user), /上传的 \.txt 附件文件名/)
+  await assert.rejects(tool.execute({ attachmentName: attachment.name }, injected), /找不到用户上传/)
+  assert.equal(reads, 0)
+  await assert.rejects(tool.execute({ attachmentName: attachment.name }, user), /端口必须填写为数字/)
+  assert.equal(reads, 1)
+})
+
 test('同一条对话里的不同机器分别使用各自凭据，缺少匹配时不尝试登录', async () => {
   const attempts = []
   const registerConnection = async ({ hostname, port, username, password }) => {
