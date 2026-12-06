@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
-import { utils as spreadsheet, write as writeWorkbook } from 'xlsx'
 import { readSshPassword, targetPasswordFile } from '../dsh/infrastructure/ssh/ssh-credentials.js'
 import { createSshService } from '../dsh/infrastructure/ssh/ssh-service.js'
 import { createSsh2Backend } from '../dsh/infrastructure/ssh/ssh2-backend.js'
@@ -22,7 +21,6 @@ import { validateSources } from '../dsh/service/log-watch.js'
 import { registerMachineConnectionsTool } from '../dsh/tools/machine-info.js'
 import { registerScriptRunTool } from '../dsh/tools/script-run-tool.js'
 import { matchingSshConnections } from '../dsh/domain/ssh-target.js'
-import { readSshSpreadsheet } from '../src/host/ssh-spreadsheet.js'
 
 const trust = JSON.stringify({ 'node.test': { port: 2222 } })
 
@@ -71,198 +69,33 @@ const connectionUrl = 'http://localhost:7331/model-deployment/ssh-connections'
 const workbenchInput = { hostname: '192.0.2.50', port: 51022, username: 'ops', password: 'fixture-unique-password' }
 const pause = () => new Promise((resolve) => setImmediate(resolve))
 
-const userText = (text, kind = 'user') => ({ role: 'user', source: { kind }, content: [{ type: 'text', text }] })
+const caller = { agent: { session: { id: 'session-test' } } }
 
-test('直接使用用户在对话里提供的 SSH 账号和密码', async () => {
-  const hostname = '192.0.2.50'
-  const port = 51022
-  const username = 'ops'
-  const password = 'test-fixture@with.punctuation!'
-  const attempts = []
-  const registerConnection = async (input, options) => {
-    attempts.push(input)
-    assert.equal(options.signal.aborted, false)
-    return { id: 'machine', target: 'machine', address: input.hostname, port: input.port, username: input.username }
-  }
-  const tool = registerSshLoginTool({ tools: { register: (spec) => spec } }, { registerConnection, listConnections: () => [] })
-  const messages = [
-    userText(`帮我连接 ssh ops@192.0.2.50，端口51022，密码${password}, 给我看一下机器状态`),
-    userText('重新连接一下'),
-    userText('ssh ops@192.0.2.50:51022，密码=ignored-fixture', 'skill-catalog'),
-  ]
-  const caller = { agent: { session: { id: 'session', deriveMessages: () => messages } } }
-  const result = await tool.execute({ username, targets: [{ hostname, port }] }, caller)
-  assert.deepEqual(attempts, [{ hostname, port, username, password }])
-  assert.equal(result.status, 'ready')
-  assert.ok(!JSON.stringify(tool.output.presentationMeta(null, result)).includes(password))
-  assert.ok(!JSON.stringify(tool.output.render(null, result)).includes(password))
-})
-
-test('按文件名读取用户的 TXT 附件并使用每台机器的凭据直接登录', async () => {
-  const contents = Buffer.from('IP：192.0.2.11\r\n用户名：ops\r\n端口：51022\r\n密码：fixture-first\r\n\r\n主机名：node-b\r\n账号：admin\r\n密码：fixture-second\r\n')
-  const attachment = { attachmentId: 'fixture-file', name: '机器.txt', bytes: contents.length }
-  const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'file', attachment }] }]
-  const caller = { agent: { session: { id: 'session', deriveMessages: () => messages } } }
-  const attempts = []
-  const tool = registerSshLoginTool({ tools: { register: (spec) => spec } }, {
-    async *readAttachment(ref) {
-      assert.equal(ref, attachment)
-      yield contents.subarray(0, 19)
-      yield contents.subarray(19)
-    },
-    listConnections: () => [],
-    async registerConnection(input) {
-      attempts.push(input)
-      return { id: input.hostname, target: input.hostname, address: input.hostname, port: input.port, username: input.username }
-    },
+test('SSH 登录工具仅接受单台机器的结构化参数并隐藏结果中的凭据', async () => {
+  const { hostname, username, password } = workbenchInput
+  const target = workbenchTargetId({ hostname, port: 22, username })
+  const machine = { id: target, target, address: hostname, port: 22, username }
+  const privateKey = 'fixture private key content'
+  const tool = registerSshLoginTool({ tools: { register: (spec) => spec } }, async (request, { signal }) => {
+    assert.equal(signal.aborted, false)
+    assert.equal(request.hostname, hostname)
+    assert.equal(request.port, 22)
+    assert.equal(request.username, username)
+    if (request.privateKey) throw new Error('SSH fixture rejected ' + request.privateKey)
+    assert.equal(request.password, password)
+    return { ...machine, password }
   })
-  const first = { hostname: '192.0.2.11', port: 51022, username: 'ops', password: 'fixture-first' }
-  const second = { hostname: 'node-b', port: 22, username: 'admin', password: 'fixture-second' }
-  const result = await tool.execute({ attachmentName: attachment.name }, caller)
-  assert.equal(result.status, 'ready')
-  assert.deepEqual(attempts, [first, second])
-  assert.doesNotMatch(JSON.stringify(result), /fixture-first|fixture-second/)
-
-  attempts.length = 0
-  const selected = await tool.execute({ attachmentName: attachment.name, targets: [{ hostname: first.hostname }] }, caller)
-  assert.equal(selected.status, 'ready')
-  assert.deepEqual(attempts, [first])
-  const wrongPort = await tool.execute({ attachmentName: attachment.name, targets: [{ hostname: first.hostname, port: 22 }] }, caller)
-  assert.equal(wrongPort.status, 'failed')
-  assert.deepEqual(attempts, [first])
-})
-
-test('TXT 登录只接收用户的附件名，拒绝来源不符或端口填写无效的内容', async () => {
-  const contents = Buffer.from('IP: 192.0.2.11\n用户名: ops\n端口: custom\n密码: fixture-only')
-  const attachment = { attachmentId: 'fixture-file', name: 'machine.txt', bytes: contents.length }
-  const file = { type: 'file', attachment }
-  let reads = 0
-  const tool = registerSshLoginTool({ tools: { register: (spec) => spec } }, {
-    async *readAttachment() { reads++; yield contents },
-    listConnections: () => [],
-    registerConnection: () => assert.fail('unexpected login'),
+  assert.equal(tool.name, 'connect_ascend_ssh')
+  assert.equal(tool.parameters.additionalProperties, false)
+  assert.deepEqual(Object.keys(tool.parameters.properties), ['hostname', 'port', 'username', 'password', 'privateKey'])
+  const ready = await tool.execute({ hostname, username, password }, caller)
+  assert.deepEqual(ready, { status: 'ready', machines: [machine], failed: [] })
+  assert.ok(!JSON.stringify(tool.output.presentationMeta(null, ready)).includes(password))
+  const failed = await tool.execute({ hostname, username, privateKey }, caller)
+  assert.deepEqual(failed, {
+    status: 'failed', machines: [], failed: [{ hostname, port: 22, error: 'SSH fixture rejected •••' }],
   })
-  const caller = (message) => ({ agent: { session: { id: 'session', deriveMessages: () => [message] } } })
-  const user = caller({ role: 'user', source: { kind: 'user' }, content: [file] })
-  const injected = caller({ role: 'user', source: { kind: 'skill-catalog' }, content: [file] })
-  await assert.rejects(tool.execute({ attachmentName: '../machine.txt' }, user), /上传的 TXT、CSV 或 Excel 附件原文件名/)
-  await assert.rejects(tool.execute({ attachmentName: attachment.name }, injected), /找不到用户上传/)
-  assert.equal(reads, 0)
-  await assert.rejects(tool.execute({ attachmentName: attachment.name }, user), /端口必须填写为数字/)
-  assert.equal(reads, 1)
-})
-
-test('用 CSV、XLSX 和 XLS 附件登录，保留密码文本和非默认端口', async (t) => {
-  const workbook = spreadsheet.book_new()
-  const sheet = spreadsheet.aoa_to_sheet([
-    ['IP', '主机名', 'SSH 用户名', '密码', 'SSH 端口'],
-    ['192.0.2.15', 'node-label', 'ops', 123, 51022],
-  ])
-  sheet.D2.z = '00000'
-  spreadsheet.book_append_sheet(workbook, sheet, '机器')
-  spreadsheet.book_append_sheet(workbook, spreadsheet.aoa_to_sheet([
-    ['hostname', 'username', 'password'], ['node-b', 'admin', 'fixture-second!'],
-  ]), '更多机器')
-  spreadsheet.book_append_sheet(workbook, spreadsheet.aoa_to_sheet([
-    ['hostname', 'username', 'password'], ['hidden-node', 'ops', 'fixture-hidden'],
-  ]), '备份')
-  spreadsheet.book_set_sheet_visibility(workbook, '备份', 1)
-
-  const first = { hostname: '192.0.2.15', username: 'ops', password: '00123', port: 51022 }
-  const second = { hostname: 'node-b', username: 'admin', password: 'fixture-second!', port: 22 }
-  const fixtures = [
-    ['机器.xlsx', writeWorkbook(workbook, { type: 'buffer', bookType: 'xlsx' }), [first, second]],
-    ['机器.XLS', writeWorkbook(workbook, { type: 'buffer', bookType: 'biff8' }), [first, second]],
-    ['机器.csv', Buffer.from('\ufeffIP,用户名,密码,端口\r\n192.0.2.15,ops,"00012,fixture",51022\r\n'), [{ ...first, password: '00012,fixture' }]],
-    ['机器-GBK.csv', Buffer.from('49502cd3c3bba7c3fb2cc3dcc2eb0d0a3139322e302e322e31352c6f70732c30303132330d0a', 'hex'), [{ ...first, port: 22 }]],
-  ]
-  for (const [name, contents, expected] of fixtures) {
-    await t.test(name, async () => {
-      const attachment = { attachmentId: 'fixture-file', name, bytes: contents.length }
-      const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'file', attachment }] }]
-      const attempts = []
-      const tool = registerSshLoginTool({ tools: { register: (spec) => spec } }, {
-        async *readAttachment(ref) { assert.equal(ref, attachment); yield contents },
-        readSpreadsheet: readSshSpreadsheet,
-        listConnections: () => [],
-        async registerConnection(input) {
-          attempts.push(input)
-          return { id: input.hostname, target: input.hostname, address: input.hostname, port: input.port, username: input.username }
-        },
-      })
-      const caller = { agent: { session: { id: 'session', deriveMessages: () => messages } } }
-      const result = await tool.execute({ attachmentName: name }, caller)
-      assert.equal(result.status, 'ready')
-      assert.deepEqual(attempts, expected)
-      for (const { password } of expected) assert.ok(!JSON.stringify(result).includes(password))
-    })
-  }
-})
-
-test('机器信息表格拒绝凭据公式和缺失表头', () => {
-  const workbook = spreadsheet.book_new()
-  const sheet = spreadsheet.aoa_to_sheet([['IP', '用户名', '密码'], ['192.0.2.15', 'ops', 'fixture-only']])
-  sheet.C2.f = '"fixture-only"'
-  spreadsheet.book_append_sheet(workbook, sheet, '机器')
-  const contents = writeWorkbook(workbook, { type: 'buffer', bookType: 'xlsx' })
-  assert.throws(() => readSshSpreadsheet(contents, 'xlsx'), /第 2 行须填写实际值/)
-  assert.throws(() => readSshSpreadsheet(Buffer.from('IP,用户名\n192.0.2.15,ops\n'), 'csv'), /首行须包含/)
-})
-
-test('同一条对话里的不同机器分别使用各自凭据，缺少匹配时不尝试登录', async () => {
-  const attempts = []
-  const registerConnection = async ({ hostname, port, username, password }) => {
-    attempts.push({ hostname, port, username, password })
-    if (hostname === '192.0.2.25') throw new Error(`认证失败 ${password}`)
-    return { id: hostname, target: hostname, address: hostname, port, username }
-  }
-  const tool = registerSshLoginTool({ tools: { register: (spec) => spec } }, { registerConnection, listConnections: () => [] })
-  const messages = [userText('IP: 192.0.2.11\n用户: ops\n端口: 51022\n密码: `test-first`\nIP: 192.0.2.25\n用户: ops\n密码: test-second')]
-  const caller = { agent: { session: { id: 'session', deriveMessages: () => messages } } }
-  const result = await tool.execute({ action: 'request', username: 'ops', targets: [
-    { hostname: '192.0.2.11', port: 51022 },
-    { hostname: '192.0.2.25', port: 22 },
-    { hostname: '192.0.2.11', port: 22 },
-  ] }, caller)
-  assert.deepEqual(attempts, [
-    { hostname: '192.0.2.11', port: 51022, username: 'ops', password: 'test-first' },
-    { hostname: '192.0.2.25', port: 22, username: 'ops', password: 'test-second' },
-  ])
-  assert.equal(result.status, 'partial')
-  assert.deepEqual(result.failed, [
-    { hostname: '192.0.2.11', port: 22, error: '当前对话中的 SSH 凭据无法匹配该机器。' },
-    { hostname: '192.0.2.25', port: 22, error: '认证失败 •••' },
-  ])
-})
-
-test('复用已保存的连接，缺少或无法匹配凭据时直接返回原因', async () => {
-  const machine = { address: '192.0.2.50', port: 51022, username: 'ops', target: 'saved-ops' }
-  const other = { ...machine, username: 'admin', target: 'saved-admin' }
-  const tool = registerSshLoginTool({ tools: { register: (spec) => spec } }, {
-    registerConnection: () => assert.fail('unexpected login'), listConnections: () => [machine, other],
-  })
-  const caller = { agent: { session: { id: 'session' } } }
-  const saved = { hostname: machine.address }
-  const missing = { hostname: '192.0.2.51' }
-  // 监控页的目标可能只有地址，或同时带有已接入的 SSH 标识。
-  assert.deepEqual(matchingSshConnections([machine], { address: machine.address }), [machine])
-  assert.deepEqual(matchingSshConnections([machine, other], { target: machine.target, address: machine.address }), [machine])
-  assert.deepEqual(matchingSshConnections([machine, other], { target: machine.target, address: machine.address, username: other.username }), [])
-  const mixed = await tool.execute({ action: 'request', username: 'ops', targets: [saved, missing] }, caller)
-  assert.deepEqual(mixed, { status: 'partial', machines: [machine], failed: [
-    { ...missing, port: 22, error: '当前对话中的 SSH 凭据无法匹配该机器。' },
-  ] })
-
-  const ambiguous = await tool.execute({ action: 'request', targets: [saved] }, caller)
-  assert.equal(ambiguous.status, 'failed')
-  assert.match(ambiguous.failed[0].error, /多个匹配/)
-
-  for (const [username, target] of [['ops', { ...saved, port: 22 }], ['new-admin', saved]]) {
-    const result = await tool.execute({ username, targets: [target] }, caller)
-    assert.deepEqual(result, { status: 'failed', machines: [], failed: [
-      { hostname: machine.address, port: 22, error: '当前对话中的 SSH 凭据无法匹配该机器。' },
-    ] })
-  }
+  assert.ok(!JSON.stringify(tool.output.render(null, failed)).includes(privateKey))
 })
 
 test('直接登录后保存凭据并复用同一条 SSH 连接', async (t) => {
@@ -270,10 +103,8 @@ test('直接登录后保存凭据并复用同一条 SSH 连接', async (t) => {
   t.after(() => rm(directory, { recursive: true, force: true }))
   const { service, clients } = await fixture(t, { trust: '{}', workbenchPath: directory })
   const { hostname, port, username, password } = workbenchInput
-  const tool = registerSshLoginTool({ tools: { register: (spec) => spec } }, service)
-  const messages = [userText(`IP：${hostname}\n端口：${port}\n账号：${username}\n密码：${password}`)]
-  const caller = { agent: { session: { id: 'session', deriveMessages: () => messages } } }
-  const connecting = tool.execute({ username, targets: [{ hostname, port }] }, caller)
+  const tool = registerSshLoginTool({ tools: { register: (spec) => spec } }, service.registerConnection)
+  const connecting = tool.execute({ hostname, port, username, password }, caller)
   for (let retry = 0; !clients[0]?.options && retry < 20; retry++) await pause()
   assert.equal(clients.length, 1)
   assert.equal(clients[0].options.host, hostname)
@@ -288,6 +119,42 @@ test('直接登录后保存凭据并复用同一条 SSH 连接', async (t) => {
   await service.run(result.machines[0].target, ['hostname'], { port })
   await service.run(result.machines[0].target, ['hostname'])
   assert.equal(clients.length, 1)
+})
+
+test('注册的私钥可用于续连并能替换同一目标的旧认证方式', async (t) => {
+  const workbenchPath = await mkdtemp(join(tmpdir(), 'dsh-ssh-private-key-'))
+  t.after(() => rm(workbenchPath, { recursive: true, force: true }))
+  const { service, clients } = await fixture(t, { trust: '{}', workbenchPath })
+  const { hostname, username, password } = workbenchInput
+  const endpoint = { hostname, username }
+  const privateKey = '-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-key\n-----END OPENSSH PRIVATE KEY-----\n'
+  await assert.rejects(service.registerConnection(endpoint), /密码或私钥/)
+  await assert.rejects(service.registerConnection({ ...endpoint, password, privateKey }), /两者选一/)
+  assert.equal(clients.length, 0)
+
+  const initial = service.registerConnection({ ...endpoint, password })
+  await pause()
+  clients[0].ready()
+  const machine = await initial
+  assert.equal(machine.port, 22)
+  const tool = registerSshLoginTool({ tools: { register: (spec) => spec } }, service.registerConnection)
+  const renewed = tool.execute({ ...endpoint, privateKey }, caller)
+  await pause()
+  assert.equal(clients[1].options.privateKey, privateKey)
+  assert.equal(clients[1].options.password, undefined)
+  clients[1].ready()
+  assert.deepEqual((await renewed).machines, [machine])
+  clients[0].exec = () => assert.fail('used old password connection')
+  await service.run(machine.target, ['hostname'])
+  assert.equal(clients.length, 2)
+
+  const reopened = await fixture(t, { trust: '{}', workbenchPath })
+  const run = reopened.service.run(machine.target, ['hostname'])
+  await pause()
+  assert.equal(reopened.clients[0].options.privateKey, privateKey)
+  assert.equal(reopened.clients[0].options.password, undefined)
+  reopened.clients[0].ready()
+  await run
 })
 
 test('machine list and metrics require a DSH owner before reading data or sampling', async () => {
@@ -320,7 +187,7 @@ test('workbench list skips invalid records while a direct read still rejects the
   const warnings = []
   const store = openSshWorkbenchStore(directory, { warn: (message) => warnings.push(message) })
   const endpoint = { hostname: '192.0.2.50', port: 51022, username: 'ops' }
-  const machine = store.save(endpoint, 'fixture-only')
+  const machine = store.save(endpoint, { password: 'fixture-only' })
   const invalid = [22, 2222].map((port) => workbenchTargetId({ ...endpoint, port }))
   await writeFile(join(directory, 'targets', `${invalid[0]}.json`), '{ "password": "invalid-raw-text"')
   await writeFile(join(directory, 'targets', `${invalid[1]}.json`), JSON.stringify(machine))
@@ -368,12 +235,14 @@ test('one workbench enrollment persists and shares an exact SSH target across di
   assert.deepEqual(list.execute({ address: '192.0.2.50', port: 22 }, context).machines, [])
   assert.deepEqual(list.execute({ address: '192.0.2.50', port: 51022 }, context).machines, [machine])
 
+  // Recreate a pre-refactor credential on disk and verify saved targets still reconnect.
+  await rm(join(workbenchPath, 'credentials', machine.target + '.json'))
+  await mkdir(join(workbenchPath, 'passwords'))
+  await writeFile(join(workbenchPath, 'passwords', machine.target), workbenchInput.password, { mode: 0o600 })
   const { service: reopened, clients: newClients } = await fixture(t, { trust: '{}', workbenchPath })
-  const loginTool = registerSshLoginTool(ctx, reopened)
-  const saved = await loginTool.execute({ action: 'request', username: machine.username, targets: [{ hostname: machine.address }] }, {
-    agent: { session: { id: 'session-test', deriveMessages: () => assert.fail('unexpected history lookup') } },
-  })
-  assert.deepEqual(saved, { status: 'ready', machines: [machine], failed: [] })
+  assert.deepEqual(matchingSshConnections(reopened.listConnections(), { address: machine.address }), [machine])
+  assert.deepEqual(matchingSshConnections(reopened.listConnections(), { target: machine.target }), [machine])
+  assert.deepEqual(matchingSshConnections(reopened.listConnections(), { target: machine.target, username: 'admin' }), [])
   assert.equal(newClients.length, 0)
   const metrics = metricsResource(createMetricsSampler({ run: reopened.run }))
   const tracker = createScriptRuns({ launch: reopened.stream })
@@ -437,6 +306,7 @@ test('workbench does not publish credentials for failed and cancelled enrollment
   await cancelled
   assert.equal(clients[1].destroyed, true)
   assert.deepEqual(service.listConnections(), [])
+  await assert.rejects(readFile(join(workbenchPath, 'credentials', workbenchTargetId(workbenchInput) + '.json')), { code: 'ENOENT' })
 })
 
 test('configured direct targets use their own passwords and keep separate connections', async (t) => {

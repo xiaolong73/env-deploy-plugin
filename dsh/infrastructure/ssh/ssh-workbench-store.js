@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { isWorkbenchTarget, validateSshEndpoint } from '../../domain/ssh-target.js'
+import { isWorkbenchTarget, validateSshCredential, validateSshEndpoint } from '../../domain/ssh-target.js'
 import { readSshPassword, saveSshFile } from './ssh-credentials.js'
 
 function hash(values) {
@@ -23,8 +23,10 @@ function readRecord(path) {
 
 export function openSshWorkbenchStore(directory, { warn = console.warn } = {}) {
   const targets = join(directory, 'targets')
-  const passwords = join(directory, 'passwords')
+  const credentials = join(directory, 'credentials')
+  const legacyPasswords = join(directory, 'passwords')
   const targetPath = (id) => join(targets, `${id}.json`)
+  const credentialPath = (id) => join(credentials, `${id}.json`)
   function read(id) {
     if (!isWorkbenchTarget(id)) return undefined
     const record = readRecord(targetPath(id))
@@ -40,7 +42,13 @@ export function openSshWorkbenchStore(directory, { warn = console.warn } = {}) {
 
   return {
     read,
-    password: (id) => isWorkbenchTarget(id) ? readSshPassword(join(passwords, id)) : null,
+    readCredential(id) {
+      if (!isWorkbenchTarget(id)) return null
+      const credential = readRecord(credentialPath(id))
+      if (credential !== undefined) return validateSshCredential(credential)
+      const password = readSshPassword(join(legacyPasswords, id))
+      return password ? { password } : null
+    },
     list() {
       let entries
       try {
@@ -63,16 +71,16 @@ export function openSshWorkbenchStore(directory, { warn = console.warn } = {}) {
       }
       return records
     },
-    save(endpoint, password) {
+    save(endpoint, credential) {
       const { hostname, port, username } = endpoint
       const target = workbenchTargetId(endpoint)
-      for (const folder of [targets, passwords]) mkdirSync(folder, { recursive: true, mode: 0o700 })
+      for (const folder of [targets, credentials]) mkdirSync(folder, { recursive: true, mode: 0o700 })
       const previous = read(target)
       if (previous && (previous.address !== hostname || previous.port !== port || previous.username !== username)) {
         throw new Error('SSH 机器标识冲突。')
       }
       const record = previous ?? { id: target, target, address: hostname, port, username }
-      saveSshFile(join(passwords, target), password, { secret: true })
+      saveSshFile(credentialPath(target), JSON.stringify(credential), { secret: true })
       if (!previous) saveSshFile(targetPath(target), JSON.stringify(record))
       return record
     },

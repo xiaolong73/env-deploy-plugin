@@ -50,7 +50,7 @@ export function createSshTargetResolver({ configured, workbench }) {
       }
       return {
         hostname, port, user, connectionId: name,
-        readPassword: () => workbench.password(name),
+        readCredential: () => workbench.readCredential(name),
       }
     }
 

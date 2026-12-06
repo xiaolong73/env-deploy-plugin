@@ -78,9 +78,12 @@ export function createConnectionPool({ createClient, idleTtl = IDLE_TTL_MS, now 
     reuse(from, to) {
       const entry = entries.get(from)
       if (!entry?.ready) return
-      if (entries.has(to)) {
-        remove(entry, new Error('SSH 已有可复用的连接。'))
-        return
+      const previous = entries.get(to)
+      if (previous) {
+        // Allow existing channels to drain while new operations take the renewed connection.
+        entries.delete(to)
+        previous.key = Symbol()
+        entries.set(previous.key, previous)
       }
       entries.delete(from)
       entry.key = to

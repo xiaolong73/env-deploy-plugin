@@ -37,9 +37,9 @@ export function createRemoteHostname({ run }) {
 
 - 优先使用已接入机器返回的 `target`，例如 `ssh-…`。也可调用已配置的别名或 `user@host`。对话明确提供端口时，将 `port` 一起传入。已接入目标绑定原端口，端口冲突会被拒绝。用 `resolveTarget()` 预检或展示后，实际操作仍传原始的 `target`，这样会继续使用对应的凭据和端口。 [目标解析](../dsh/infrastructure/ssh/ssh-target-resolver.js)
 - 日志和脚本执行要同时消费 `stdout`、`stderr`，并处理 `error` 和 `close(code, signal)`。调用方取消时调用 `kill()` 并结束本地跟踪。SSH 中断后，远端进程状态需要重新核实。 [执行跟踪](../dsh/service/script-runs.js) · [日志跟读](../dsh/service/log-watch.js)
-- 普通功能和内置任务服务使用 Host 注入的 SSH 操作，连接池由 Host 释放。可选的独立任务服务在进程启动时创建自己的 `SshService`，退出时调用 `dispose()`。Host 的登录用例从本次对话读取凭据并登记连接，业务功能使用返回的目标标识。 [Host 入口](../dsh/host.js) · [独立任务服务入口](../dsh/task-service-cli.js)
+- 普通功能和内置任务服务使用 Host 注入的 SSH 操作，连接池由 Host 释放。可选的独立任务服务在进程启动时创建自己的 `SshService`，退出时调用 `dispose()`。Agent 从对话或附件提取凭据，Host 的登录用例接收这些字段并登记连接。业务功能使用返回的目标标识。 [Host 入口](../dsh/host.js) · [独立任务服务入口](../dsh/task-service-cli.js)
 - 前端通过 Host 路由读取采样结果或提交业务请求。监控页等已保存的目标配置解析结束后才首次采样。新增需要所有者权限的 GET 接口可参照监控路由的 `ownerResource` 接法。 [监控路由](../dsh/host.js#L117) · [前端目标解析](../src/client/DeploymentPanel.tsx)
 
 单测可注入返回固定 stdout 的 `run` 替身，断言传入的目标、端口、命令与取消信号。流式用例可用两个 `PassThrough` 模拟 stdout 和 stderr，再分别测试正常退出、关闭和取消。 [监控测试](../test/metrics-sampler.test.js) · [脚本流测试](../test/script-runs.test.js)
 
-配置 SSH 别名或本机凭据的步骤见 [SSH2 连接与远端执行](remote-execution.md)。
+对话接入步骤和已有本机配置的兼容性见 [SSH2 连接与远端执行](remote-execution.md)。

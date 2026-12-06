@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
       zh: { title: '模型部署', description: '查看目标机器、脚本交付、部署拓扑、NPU 监控和日志' },
       en: { title: 'Model deployment', description: 'View target machines, script delivery, deployment topology, NPU metrics, and logs' },
     }
-    const loginTool = 'connect_ascend_ssh_password'
+    const loginTools = ['connect_ascend_ssh', 'connect_ascend_ssh_password']
 
     function SshLoginToolView({ phase, block }) {
       if (phase !== 'result') return createElement('div', { role: 'status' }, '正在检查 SSH 连接…')
@@ -337,9 +337,11 @@ window.__ModuleLoader__.load({
           key: id,
           locale: namespace,
         }, Panel)))
-        ctx.effect(() => ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
-          name: 'tool.call.toolview', key: loginTool, locale: namespace,
-        }, SshLoginToolView)))
+        for (const key of loginTools) {
+          ctx.effect(() => ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
+            name: 'tool.call.toolview', key, locale: namespace,
+          }, SshLoginToolView)))
+        }
 
         let activeSession
         ctx.effect(() => {

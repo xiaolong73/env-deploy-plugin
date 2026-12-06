@@ -1,5 +1,7 @@
 const targetPattern = /^(?:[a-zA-Z0-9_][\w.-]*@)?[a-zA-Z0-9][\w.-]*$/
 const workbenchTargetPattern = /^ssh-[a-f0-9]{32}$/
+export const SSH_PASSWORD_MAX_LENGTH = 1024
+export const SSH_PRIVATE_KEY_MAX_LENGTH = 64 * 1024
 
 export const isWorkbenchTarget = (target) => workbenchTargetPattern.test(target)
 
@@ -24,6 +26,22 @@ export function validateSshEndpoint({ hostname, port, username } = {}) {
     throw new Error('请提供有效的 SSH 用户名。')
   }
   return { hostname: hostname.toLowerCase(), port, username }
+}
+
+export function validateSshCredential({ password, privateKey } = {}) {
+  if ((password === undefined) === (privateKey === undefined)) {
+    throw new Error('请提供 SSH 密码或私钥，两者选一。')
+  }
+  if (password !== undefined) {
+    if (typeof password !== 'string' || !password.length || password.length > SSH_PASSWORD_MAX_LENGTH) {
+      throw new Error('请提供有效的 SSH 密码。')
+    }
+    return { password }
+  }
+  if (typeof privateKey !== 'string' || !privateKey.trim() || privateKey.length > SSH_PRIVATE_KEY_MAX_LENGTH) {
+    throw new Error('请提供有效的 SSH 私钥内容。')
+  }
+  return { privateKey }
 }
 
 /**

@@ -41,7 +41,7 @@ export function createSsh2ConnectionConfig({
   getTargetPassword = (target) => readSshPassword(targetPasswordFile(target)),
   getDefaultPrivateKey = defaultPrivateKey,
 }) {
-  return function connectionConfig(target, enrollmentPassword) {
+  return function connectionConfig(target, enrollmentCredential) {
     const { hostname: host, user, port } = target
     const options = {
       host, port, username: user,
@@ -49,19 +49,21 @@ export function createSsh2ConnectionConfig({
       keepaliveInterval: 15_000,
       keepaliveCountMax: 3,
     }
-    let loginPassword
-    if (enrollmentPassword !== undefined) loginPassword = enrollmentPassword
-    else if (target.readPassword) loginPassword = target.readPassword()
-    else loginPassword = getTargetPassword(target) || (target.useSharedPassword && (password === undefined ? readSshPassword(passwordFile())?.trim() : password))
-    if (loginPassword) options.password = loginPassword
-    else if (target.readPassword) throw new Error('找不到该机器保存的 SSH 密码，请检查本机 SSH 凭据配置。')
-    else if (process.env.SSH_AUTH_SOCK) {
-      options.agent = process.env.SSH_AUTH_SOCK
-      options.authHandler = agentAuthWithDefaultKey(user, getDefaultPrivateKey)
+    const credential = enrollmentCredential ?? target.readCredential?.()
+    if (credential) {
+      Object.assign(options, credential)
     } else {
-      const key = getDefaultPrivateKey()
-      if (!key) throw new Error('没有可用凭据：请配置 SSH agent、私钥或本机 SSH 口令。')
-      options.privateKey = key
+      if (target.readCredential) throw new Error('找不到该机器保存的 SSH 凭据，请检查本机 SSH 配置。')
+      const loginPassword = getTargetPassword(target) || (target.useSharedPassword && (password === undefined ? readSshPassword(passwordFile())?.trim() : password))
+      if (loginPassword) options.password = loginPassword
+      else if (process.env.SSH_AUTH_SOCK) {
+        options.agent = process.env.SSH_AUTH_SOCK
+        options.authHandler = agentAuthWithDefaultKey(user, getDefaultPrivateKey)
+      } else {
+        const key = getDefaultPrivateKey()
+        if (!key) throw new Error('没有可用凭据：请配置 SSH agent、私钥或本机 SSH 口令。')
+        options.privateKey = key
+      }
     }
     return {
       options,

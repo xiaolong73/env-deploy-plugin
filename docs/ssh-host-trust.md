@@ -4,6 +4,6 @@
 
 - 既有的 `ssh-…` 目标、登录凭据和别名沿用原位置，包括 `ssh-trust.json` 和 `DSH_DEPLOY_SSH_TRUST`。
 - 旧目标配置中的 `fingerprints` 和 `allowUnverified` 字段会被忽略。早期版本写入的 `ssh-workbench/host-keys` 和系统的 `known_hosts` 留在原处，新版插件不读取它们。
-- 旧的配置脚本命令需要移除 `--fingerprint` 参数。按目标保存的密码可以继续使用。若此前只在 `known_hosts` 登记机器并依赖共用口令文件，可在 `ssh-trust.json` 补上该机的主机、端口和账号，或重新接入并保存该目标自己的密码。
+- 按目标保存的密码可以继续使用。若此前只在 `known_hosts` 登记机器并依赖共用口令文件，可在 DSH 对话中提供该机的连接信息并重新接入。
 
 连接配置和密码接入步骤见 [SSH2 连接与远端执行](remote-execution.md)。

@@ -3,10 +3,10 @@ import { join } from 'node:path'
 import { build } from 'esbuild'
 
 const { metafile } = await build({
-  entryPoints: ['src/host/ascend-docs.js', 'src/host/ssh-spreadsheet.js'],
+  entryPoints: ['src/host/ascend-docs.js'],
   outdir: 'dist/host',
   bundle: true,
-  // The browser entry points keep the parsers independent of filesystem and HTTP APIs.
+  // The browser entry keeps the parser independent of filesystem and HTTP APIs.
   platform: 'browser',
   format: 'esm',
   target: 'es2022',

@@ -1,26 +1,18 @@
-import { conversationSshCredentials } from '../domain/ssh-conversation.js'
-import { matchingSshConnections, validateSshEndpoint } from '../domain/ssh-target.js'
-import { connectSshTargets, readSshAttachment } from '../service/ssh-login.js'
+import { SSH_PASSWORD_MAX_LENGTH, SSH_PRIVATE_KEY_MAX_LENGTH } from '../domain/ssh-target.js'
+import { connectSshTarget } from '../service/ssh-login.js'
 
-export function registerSshLoginTool(ctx, { registerConnection, listConnections, readAttachment, readSpreadsheet }) {
+export function registerSshLoginTool(ctx, registerConnection) {
   return ctx.tools.register({
-    name: 'connect_ascend_ssh_password',
-    description: '复用已保存的 SSH 连接，或用用户在对话正文、TXT、CSV 或 Excel 附件里提供的凭据登录。传 targets 或 attachmentName，同时传入时仅连接指定目标。使用成功返回的 target。',
+    name: 'connect_ascend_ssh',
+    description: '使用已提取的凭据连接一台 SSH 机器并返回后续操作所用的 target。提供 password 或 privateKey。',
     parameters: {
-      type: 'object', additionalProperties: false,
+      type: 'object', required: ['hostname', 'username'], additionalProperties: false,
       properties: {
-        action: { type: 'string', enum: ['request'] },
-        attachmentName: { type: 'string', minLength: 1, maxLength: 255, description: '当前对话中用户上传的 .txt、.csv、.xlsx 或 .xls 附件原文件名。Host 读取原件。' },
+        hostname: { type: 'string', minLength: 1, maxLength: 253, description: '实际主机名或 IPv4 地址。' },
+        port: { type: 'integer', minimum: 1, maximum: 65535, description: 'SSH 端口，默认 22。' },
         username: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$' },
-        targets: {
-          type: 'array', minItems: 1, maxItems: 16, items: {
-            type: 'object', required: ['hostname'], additionalProperties: false,
-            properties: {
-              hostname: { type: 'string', maxLength: 253, description: '从对话提取的实际主机名或 IPv4。' },
-              port: { type: 'integer', minimum: 1, maximum: 65535, description: '对话明确指定的 SSH 端口。省略时沿用唯一匹配的已保存连接端口，新连接默认 22。' },
-            },
-          },
-        },
+        password: { type: 'string', minLength: 1, maxLength: SSH_PASSWORD_MAX_LENGTH, description: '密码认证使用的密码。与 privateKey 二选一。' },
+        privateKey: { type: 'string', minLength: 1, maxLength: SSH_PRIVATE_KEY_MAX_LENGTH, description: '私钥认证使用的未加密私钥全文，保留换行。与 password 二选一。' },
       },
     },
     output: {
@@ -29,54 +21,9 @@ export function registerSshLoginTool(ctx, { registerConnection, listConnections,
       presentationMeta: (_args, result) => ({ modelDeploymentSshLogin: result }),
     },
     timeoutMs: 30000,
-    async execute({ targets, username, attachmentName }, { agent, signal }) {
-      const session = agent?.session
-      if (!session?.id) throw new Error('请在 DSH 会话中发起 SSH 登录。')
-      signal?.throwIfAborted()
-      let messages
-      const getMessages = () => messages ??= session.deriveMessages?.() ?? []
-      const fileCredentials = attachmentName === undefined ? undefined
-        : await readSshAttachment(getMessages(), attachmentName, { readAttachment, readSpreadsheet }, signal)
-      const requested = targets ?? fileCredentials
-      if (!Array.isArray(requested) || !requested.length || requested.length > 16) throw new Error('请选择 1 到 16 台已确认的目标机器，或指定机器信息附件。')
-      const savedConnections = listConnections()
-      const machines = []
-      const failed = []
-      const credentials = []
-      const endpoints = new Set()
-      for (const target of requested) {
-        const account = username ?? target.username
-        const { hostname, port } = validateSshEndpoint({ hostname: target.hostname, port: target.port ?? 22, username: account ?? 'root' })
-        const inFile = fileCredentials?.filter((entry) => entry.hostname === hostname
-          && (target.port === undefined || entry.port === port) && (account === undefined || entry.username === account))
-        if (inFile && inFile.length !== 1) {
-          failed.push({ hostname, port: target.port, error: '附件中没有唯一匹配的 SSH 目标。' })
-          continue
-        }
-        const fromFile = inFile?.[0]
-        const saved = matchingSshConnections(savedConnections, { address: hostname, port: fromFile?.port ?? target.port, username: fromFile?.username ?? username })
-        const connection = saved.length === 1 ? saved[0] : undefined
-        const key = `${hostname}:${connection?.port ?? fromFile?.port ?? port}`
-        if (endpoints.has(key)) throw new Error('同一个地址和端口只需要连接一次。')
-        endpoints.add(key)
-        if (connection) {
-          machines.push(connection)
-          continue
-        }
-        const match = fromFile ?? conversationSshCredentials(getMessages(), { hostname, port }, username)
-        if (match) credentials.push(match)
-        else if (saved.length > 1) failed.push({ hostname, port: target.port, error: '有多个匹配的 SSH 连接，请确认登录账号和端口。' })
-        else failed.push({ hostname, port, error: '当前对话中的 SSH 凭据无法匹配该机器。' })
-      }
-      if (credentials.length) {
-        const result = await connectSshTargets(credentials, registerConnection, signal)
-        machines.push(...result.machines)
-        failed.push(...result.failed)
-      }
-      return {
-        status: failed.length ? (machines.length ? 'partial' : 'failed') : 'ready',
-        machines, failed,
-      }
+    execute(request, { agent, signal }) {
+      if (!agent?.session?.id) throw new Error('请在 DSH 会话中发起 SSH 登录。')
+      return connectSshTarget(request, registerConnection, signal)
     },
   })
 }

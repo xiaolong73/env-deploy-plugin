@@ -1,5 +1,5 @@
 import { dirname, join } from 'node:path'
-import { validateSshEndpoint } from '../../domain/ssh-target.js'
+import { validateSshCredential, validateSshEndpoint } from '../../domain/ssh-target.js'
 import { sshTargetsFile } from './ssh-credentials.js'
 import { createSsh2Backend, ssh2Available } from './ssh2-backend.js'
 import { createSshTargetResolver, loadSshTargets } from './ssh-target-resolver.js'
@@ -15,7 +15,7 @@ import { openSshWorkbenchStore, workbenchTargetId } from './ssh-workbench-store.
  *   upload(target: string, request: { directory: string, files: { name: string, body: string | Uint8Array }[], verify?: boolean },
  *          options?: { port?: number, signal?: AbortSignal }): Promise<{ destination: string, files: { name: string, sha256?: string }[] }>,
  *   resolveTarget(target: string, options?: { port?: number }): Promise<{ hostname: string | null, user: string | null, port: number | null, transport: string }>,
- *   registerConnection(request: { hostname: string, port: number, username: string, password: string }, options?: { signal?: AbortSignal }): Promise<object>,
+ *   registerConnection(request: { hostname: string, port?: number, username: string } & ({ password: string } | { privateKey: string }), options?: { signal?: AbortSignal }): Promise<object>,
  *   listConnections(): object[],
  *   dispose(): void
  * }} SshService */
@@ -51,21 +51,20 @@ export async function createSshService({
       if (disposed) throw new Error('SSH 服务已停止。')
       if (!workbench) throw new Error('找不到本机 SSH 配置目录。')
       if (!ssh2) throw new Error('ssh2 不可用，请检查插件的 ssh2 依赖。')
-      const endpoint = validateSshEndpoint(request)
+      const endpoint = validateSshEndpoint({ ...request, port: request.port === undefined ? 22 : request.port })
+      const credential = validateSshCredential(request)
       const { hostname, port, username: user } = endpoint
-      if (configured.has(workbenchTargetId(endpoint))) throw new Error('SSH 机器标识与现有别名冲突。')
-      const password = request.password
-      if (typeof password !== 'string' || !password.length || password.length > 1024) throw new Error('请提供有效的 SSH 密码。')
-      const key = JSON.stringify([hostname, port])
+      const key = workbenchTargetId(endpoint)
+      if (configured.has(key)) throw new Error('SSH 机器标识与现有别名冲突。')
       if (enrolling.has(key)) throw new Error(`正在测试 ${hostname}:${port} 的 SSH 连接，请稍后再试。`)
       enrolling.add(key)
       try {
-        return await ssh2.connectPassword({ hostname, port, user }, password, {
+        return await ssh2.connect({ hostname, port, user }, credential, {
           signal,
           commit() {
             signal?.throwIfAborted()
             if (disposed) throw new Error('SSH 服务已停止。')
-            const record = workbench.save(endpoint, password)
+            const record = workbench.save(endpoint, credential)
             return { record, connection: requireTarget(record.target) }
           },
         })

@@ -17,7 +17,6 @@
     "dist",
     "docs",
     "locale",
-    "scripts/setup-ssh-access.mjs",
     "skills"
   ],
   "dsh": {
@@ -56,8 +55,7 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "typescript": "~5.9.3",
-    "vite": "^7.3.6",
-    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+    "vite": "^7.3.6"
   },
   "dependencies": {
     "ssh2": "^1.17.0"

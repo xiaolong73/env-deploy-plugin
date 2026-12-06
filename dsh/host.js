@@ -111,14 +111,7 @@ export async function apply(ctx) {
   ctx.effect(() => () => ssh.dispose())
   const { dispose: _dispose, listConnections, registerConnection, ...sshOperations } = ssh
   ctx.provide('modelDeploymentSsh', Object.freeze(sshOperations))
-  ctx.effect(() => registerSshLoginTool(ctx, {
-    registerConnection, listConnections,
-    readAttachment: (ref, signal) => ctx.get('attachments')?.readFileStream?.(ref, signal),
-    readSpreadsheet: async (contents, format) => {
-      const { readSshSpreadsheet } = await import(new URL('host/ssh-spreadsheet.js', dist).href)
-      return readSshSpreadsheet(contents, format)
-    },
-  }))
+  ctx.effect(() => registerSshLoginTool(ctx, registerConnection))
   const metrics = createMetricsSampler({ run: ssh.run })
   ctx.effect(() => () => metrics.clear())
   registerAscendTool(ctx, lookupDeployment)

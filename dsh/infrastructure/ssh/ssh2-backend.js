@@ -49,10 +49,10 @@ export function createSsh2Backend({
     return pool.acquire(keyOf(target), () => connectionConfig(target))
   }
 
-  async function connectPassword(target, password, { signal, commit }) {
+  async function connect(target, credential, { signal, commit }) {
     signal?.throwIfAborted()
     const pending = Symbol()
-    const config = connectionConfig(target, password)
+    const config = connectionConfig(target, credential)
     const lease = pool.acquire(pending, () => config)
     try {
       await waitFor(lease.client, signal)
@@ -70,7 +70,7 @@ export function createSsh2Backend({
 
   return {
     kind: 'ssh2',
-    connectPassword,
+    connect,
     async run(target, command, options) {
       options?.signal?.throwIfAborted()
       return execCommand(acquire(target), command, options)
