@@ -1,16 +1,16 @@
-import { attachmentSshCredentials, conversationSshCredentials } from '../domain/ssh-conversation.js'
+import { conversationSshCredentials } from '../domain/ssh-conversation.js'
 import { matchingSshConnections, validateSshEndpoint } from '../domain/ssh-target.js'
 import { connectSshTargets, readSshAttachment } from '../service/ssh-login.js'
 
-export function registerSshLoginTool(ctx, { registerConnection, listConnections, readAttachment }) {
+export function registerSshLoginTool(ctx, { registerConnection, listConnections, readAttachment, readSpreadsheet }) {
   return ctx.tools.register({
     name: 'connect_ascend_ssh_password',
-    description: '复用已保存的 SSH 连接，或用用户在对话正文或上传的 TXT 附件里提供的凭据登录。传 targets 或 attachmentName，同时传入时仅连接指定目标。使用成功返回的 target。',
+    description: '复用已保存的 SSH 连接，或用用户在对话正文、TXT、CSV 或 Excel 附件里提供的凭据登录。传 targets 或 attachmentName，同时传入时仅连接指定目标。使用成功返回的 target。',
     parameters: {
       type: 'object', additionalProperties: false,
       properties: {
         action: { type: 'string', enum: ['request'] },
-        attachmentName: { type: 'string', minLength: 1, maxLength: 255, description: '当前对话中用户上传的 TXT 附件原文件名。Host 读文件，无需传文件内容或密码。' },
+        attachmentName: { type: 'string', minLength: 1, maxLength: 255, description: '当前对话中用户上传的 .txt、.csv、.xlsx 或 .xls 附件原文件名。Host 读取原件。' },
         username: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$' },
         targets: {
           type: 'array', minItems: 1, maxItems: 16, items: {
@@ -36,9 +36,9 @@ export function registerSshLoginTool(ctx, { registerConnection, listConnections,
       let messages
       const getMessages = () => messages ??= session.deriveMessages?.() ?? []
       const fileCredentials = attachmentName === undefined ? undefined
-        : attachmentSshCredentials(await readSshAttachment(getMessages(), attachmentName, readAttachment, signal))
+        : await readSshAttachment(getMessages(), attachmentName, { readAttachment, readSpreadsheet }, signal)
       const requested = targets ?? fileCredentials
-      if (!Array.isArray(requested) || !requested.length || requested.length > 16) throw new Error('请选择 1 到 16 台已确认的目标机器，或指定机器信息 TXT 附件。')
+      if (!Array.isArray(requested) || !requested.length || requested.length > 16) throw new Error('请选择 1 到 16 台已确认的目标机器，或指定机器信息附件。')
       const savedConnections = listConnections()
       const machines = []
       const failed = []
@@ -50,7 +50,7 @@ export function registerSshLoginTool(ctx, { registerConnection, listConnections,
         const inFile = fileCredentials?.filter((entry) => entry.hostname === hostname
           && (target.port === undefined || entry.port === port) && (account === undefined || entry.username === account))
         if (inFile && inFile.length !== 1) {
-          failed.push({ hostname, port: target.port, error: 'TXT 附件中没有唯一匹配的 SSH 目标。' })
+          failed.push({ hostname, port: target.port, error: '附件中没有唯一匹配的 SSH 目标。' })
           continue
         }
         const fromFile = inFile?.[0]

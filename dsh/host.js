@@ -114,6 +114,10 @@ export async function apply(ctx) {
   ctx.effect(() => registerSshLoginTool(ctx, {
     registerConnection, listConnections,
     readAttachment: (ref, signal) => ctx.get('attachments')?.readFileStream?.(ref, signal),
+    readSpreadsheet: async (contents, format) => {
+      const { readSshSpreadsheet } = await import(new URL('host/ssh-spreadsheet.js', dist).href)
+      return readSshSpreadsheet(contents, format)
+    },
   }))
   const metrics = createMetricsSampler({ run: ssh.run })
   ctx.effect(() => () => metrics.clear())

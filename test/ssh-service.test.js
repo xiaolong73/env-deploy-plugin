@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
+import { utils as spreadsheet, write as writeWorkbook } from 'xlsx'
 import { readSshPassword, targetPasswordFile } from '../dsh/infrastructure/ssh/ssh-credentials.js'
 import { createSshService } from '../dsh/infrastructure/ssh/ssh-service.js'
 import { createSsh2Backend } from '../dsh/infrastructure/ssh/ssh2-backend.js'
@@ -21,6 +22,7 @@ import { validateSources } from '../dsh/service/log-watch.js'
 import { registerMachineConnectionsTool } from '../dsh/tools/machine-info.js'
 import { registerScriptRunTool } from '../dsh/tools/script-run-tool.js'
 import { matchingSshConnections } from '../dsh/domain/ssh-target.js'
+import { readSshSpreadsheet } from '../src/host/ssh-spreadsheet.js'
 
 const trust = JSON.stringify({ 'node.test': { port: 2222 } })
 
@@ -143,11 +145,68 @@ test('TXT 登录只接收用户的附件名，拒绝来源不符或端口填写�
   const caller = (message) => ({ agent: { session: { id: 'session', deriveMessages: () => [message] } } })
   const user = caller({ role: 'user', source: { kind: 'user' }, content: [file] })
   const injected = caller({ role: 'user', source: { kind: 'skill-catalog' }, content: [file] })
-  await assert.rejects(tool.execute({ attachmentName: '../machine.txt' }, user), /上传的 \.txt 附件文件名/)
+  await assert.rejects(tool.execute({ attachmentName: '../machine.txt' }, user), /上传的 TXT、CSV 或 Excel 附件原文件名/)
   await assert.rejects(tool.execute({ attachmentName: attachment.name }, injected), /找不到用户上传/)
   assert.equal(reads, 0)
   await assert.rejects(tool.execute({ attachmentName: attachment.name }, user), /端口必须填写为数字/)
   assert.equal(reads, 1)
+})
+
+test('用 CSV、XLSX 和 XLS 附件登录，保留密码文本和非默认端口', async (t) => {
+  const workbook = spreadsheet.book_new()
+  const sheet = spreadsheet.aoa_to_sheet([
+    ['IP', '主机名', 'SSH 用户名', '密码', 'SSH 端口'],
+    ['192.0.2.15', 'node-label', 'ops', 123, 51022],
+  ])
+  sheet.D2.z = '00000'
+  spreadsheet.book_append_sheet(workbook, sheet, '机器')
+  spreadsheet.book_append_sheet(workbook, spreadsheet.aoa_to_sheet([
+    ['hostname', 'username', 'password'], ['node-b', 'admin', 'fixture-second!'],
+  ]), '更多机器')
+  spreadsheet.book_append_sheet(workbook, spreadsheet.aoa_to_sheet([
+    ['hostname', 'username', 'password'], ['hidden-node', 'ops', 'fixture-hidden'],
+  ]), '备份')
+  spreadsheet.book_set_sheet_visibility(workbook, '备份', 1)
+
+  const first = { hostname: '192.0.2.15', username: 'ops', password: '00123', port: 51022 }
+  const second = { hostname: 'node-b', username: 'admin', password: 'fixture-second!', port: 22 }
+  const fixtures = [
+    ['机器.xlsx', writeWorkbook(workbook, { type: 'buffer', bookType: 'xlsx' }), [first, second]],
+    ['机器.XLS', writeWorkbook(workbook, { type: 'buffer', bookType: 'biff8' }), [first, second]],
+    ['机器.csv', Buffer.from('\ufeffIP,用户名,密码,端口\r\n192.0.2.15,ops,"00012,fixture",51022\r\n'), [{ ...first, password: '00012,fixture' }]],
+    ['机器-GBK.csv', Buffer.from('49502cd3c3bba7c3fb2cc3dcc2eb0d0a3139322e302e322e31352c6f70732c30303132330d0a', 'hex'), [{ ...first, port: 22 }]],
+  ]
+  for (const [name, contents, expected] of fixtures) {
+    await t.test(name, async () => {
+      const attachment = { attachmentId: 'fixture-file', name, bytes: contents.length }
+      const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'file', attachment }] }]
+      const attempts = []
+      const tool = registerSshLoginTool({ tools: { register: (spec) => spec } }, {
+        async *readAttachment(ref) { assert.equal(ref, attachment); yield contents },
+        readSpreadsheet: readSshSpreadsheet,
+        listConnections: () => [],
+        async registerConnection(input) {
+          attempts.push(input)
+          return { id: input.hostname, target: input.hostname, address: input.hostname, port: input.port, username: input.username }
+        },
+      })
+      const caller = { agent: { session: { id: 'session', deriveMessages: () => messages } } }
+      const result = await tool.execute({ attachmentName: name }, caller)
+      assert.equal(result.status, 'ready')
+      assert.deepEqual(attempts, expected)
+      for (const { password } of expected) assert.ok(!JSON.stringify(result).includes(password))
+    })
+  }
+})
+
+test('机器信息表格拒绝凭据公式和缺失表头', () => {
+  const workbook = spreadsheet.book_new()
+  const sheet = spreadsheet.aoa_to_sheet([['IP', '用户名', '密码'], ['192.0.2.15', 'ops', 'fixture-only']])
+  sheet.C2.f = '"fixture-only"'
+  spreadsheet.book_append_sheet(workbook, sheet, '机器')
+  const contents = writeWorkbook(workbook, { type: 'buffer', bookType: 'xlsx' })
+  assert.throws(() => readSshSpreadsheet(contents, 'xlsx'), /第 2 行须填写实际值/)
+  assert.throws(() => readSshSpreadsheet(Buffer.from('IP,用户名\n192.0.2.15,ops\n'), 'csv'), /首行须包含/)
 })
 
 test('同一条对话里的不同机器分别使用各自凭据，缺少匹配时不尝试登录', async () => {

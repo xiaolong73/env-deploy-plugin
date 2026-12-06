@@ -97,7 +97,7 @@ npm ci
 npm pack
 ```
 
-把生成的 `.tgz` 发给安装者即可。安装包包含前端、Skill 和官方文档解析模块，DSH 可离线安装。若已从 Git 地址或未构建的源码目录添加插件，并遇到 `ERR_MODULE_NOT_FOUND` 和 `ascend-docs.js`，请用下面的 `.tgz` 安装命令替换原安装。
+把生成的 `.tgz` 发给安装者即可。安装包包含前端、Skill、官方文档和机器信息表格解析模块，DSH 可离线安装。若已从 Git 地址或未构建的源码目录添加插件，并遇到 `ERR_MODULE_NOT_FOUND` 和 `ascend-docs.js`，请用下面的 `.tgz` 安装命令替换原安装。
 
 ### DSH Desktop
 

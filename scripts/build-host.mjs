@@ -3,10 +3,10 @@ import { join } from 'node:path'
 import { build } from 'esbuild'
 
 const { metafile } = await build({
-  entryPoints: ['src/host/ascend-docs.js'],
-  outfile: 'dist/host/ascend-docs.js',
+  entryPoints: ['src/host/ascend-docs.js', 'src/host/ssh-spreadsheet.js'],
+  outdir: 'dist/host',
   bundle: true,
-  // Cheerio's browser entry uses the same selector and HTML parsers without its own HTTP client.
+  // The browser entry points keep the parsers independent of filesystem and HTTP APIs.
   platform: 'browser',
   format: 'esm',
   target: 'es2022',
