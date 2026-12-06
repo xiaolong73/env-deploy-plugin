@@ -38,7 +38,9 @@ async function sampleOnce(target: string, machineId: string, port: number | unde
  * 只在「监控」页挂载时轮询：缓存新鲜就直接用，不新鲜就先显示旧值再后台刷新，
  * 失败时保留上一次的样本并同时给出原因。
  */
-export function useMachineMetrics({ target, machineId, port }: { target?: string; machineId?: string; port?: number }) {
+export function useMachineMetrics({ target, machineId, port, enabled = true }: {
+  target?: string; machineId?: string; port?: number; enabled?: boolean
+}) {
   const cacheKey = target && machineId ? keyOf(machineId, target, port) : ''
   const [result, setResult] = useState<{ key: string; entry: Entry }>()
   const [loadingKey, setLoadingKey] = useState('')
@@ -46,14 +48,14 @@ export function useMachineMetrics({ target, machineId, port }: { target?: string
   const refreshKey = useRef('')
 
   const reload = useCallback(() => {
-    if (!cacheKey) return
+    if (!enabled || !cacheKey) return
     refreshKey.current = cacheKey
     setLoadingKey(cacheKey)
     setTick((value) => value + 1)
-  }, [cacheKey])
+  }, [cacheKey, enabled])
 
   useEffect(() => {
-    if (!target || !machineId) return
+    if (!enabled || !target || !machineId) return
     const refresh = refreshKey.current === cacheKey
     refreshKey.current = ''
     const controller = new AbortController()
@@ -92,7 +94,7 @@ export function useMachineMetrics({ target, machineId, port }: { target?: string
       controller.abort()
       window.clearTimeout(timer)
     }
-  }, [cacheKey, target, machineId, port, tick])
+  }, [cacheKey, enabled, target, machineId, port, tick])
 
   const entry = (result?.key === cacheKey ? result.entry : cache.get(cacheKey)) ?? EMPTY
   return { sample: entry.sample, error: entry.error, at: entry.at, loading: Boolean(cacheKey && loadingKey === cacheKey), reload }

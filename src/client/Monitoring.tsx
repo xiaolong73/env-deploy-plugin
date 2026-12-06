@@ -50,10 +50,11 @@ function displayName(machine: Machine | undefined, registered: TargetMachine | u
   return machine?.hostname ?? ''
 }
 
-export function Monitoring({ machines, initialMachineId, registered }: {
+export function Monitoring({ machines, initialMachineId, registered, resolvingConnections }: {
   machines: Machine[]
   initialMachineId?: string
   registered?: TargetMachine[]
+  resolvingConnections: boolean
 }) {
   const [machineId, setMachineId] = useState(initialMachineId)
   const [now, setNow] = useState(Date.now)
@@ -63,7 +64,10 @@ export function Monitoring({ machines, initialMachineId, registered }: {
   const base = machine?.target ?? record?.target
   const sshTarget = base && !base.includes('@') && record?.username && !record.trustSource ? `${record.username}@${base}` : base
   const port = record?.port
-  const { sample, error, at, loading, reload } = useMachineMetrics({ target: sshTarget, machineId: machine?.id, port })
+  const { sample, error, at, loading: sampling, reload } = useMachineMetrics({
+    target: sshTarget, machineId: machine?.id, port, enabled: !resolvingConnections,
+  })
+  const loading = sampling || (resolvingConnections && Boolean(sshTarget))
   const devices = sample?.devices ?? []
   const age = at ? Math.max(0, now - at) : Infinity
   const stale = Boolean(sample) && age > STALE_AFTER
@@ -118,7 +122,7 @@ export function Monitoring({ machines, initialMachineId, registered }: {
         : '采集时间未知'}</small>
     </section>
 
-    {error && <p className="muted monitoring-error">{error}{sample ? '（下方为上一次成功采集的结果）' : ''}</p>}
+    {!resolvingConnections && error && <p className="muted monitoring-error">{error}{sample ? '（下方为上一次成功采集的结果）' : ''}</p>}
 
     <div className="section-heading"><h3><Activity size={17} /> NPU 设备</h3>
       {stale ? <Badge status="warning">数据过期</Badge>

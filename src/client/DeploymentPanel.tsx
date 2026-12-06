@@ -21,6 +21,8 @@ export const tabs = [
   { id: 'logs', label: '日志', Icon: ScrollText },
 ] as const
 
+const noConnections: SshConnection[] = []
+
 export function DeploymentPanel({ snapshot, selectedPlan, destination, navigationId, navigate, askAgent, operations, realTask, previewPlan, loadSavedConnections = false }: {
   snapshot?: Snapshot
   selectedPlan?: ReactNode
@@ -36,18 +38,32 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
   const scroll = useRef<HTMLDivElement>(null)
   const view = snapshot ?? emptySnapshot
   const runMonitor = useDeploymentRuns(operations?.runView)
-  const [connections, setConnections] = useState<SshConnection[]>([])
+  const revision = operations?.sshConnectionRevision
+  const [saved, setSaved] = useState<{ revision: typeof revision; connections: SshConnection[] }>()
+  const connections = saved?.connections ?? noConnections
+  const resolvingConnections = loadSavedConnections && (!saved || saved.revision !== revision)
   useEffect(() => {
     if (!loadSavedConnections) return
     const controller = new AbortController()
-    void fetch('./ssh-connections', { signal: controller.signal, credentials: 'same-origin', cache: 'no-store' })
-      .then((response) => response.ok ? response.json() : null)
-      .then((result) => {
-        if (controller.signal.aborted || !Array.isArray(result?.machines)) return
-        setConnections(result.machines)
-      }).catch(() => {})
+    async function loadConnections() {
+      let machines: SshConnection[] | undefined
+      try {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])
+        const response = await fetch('./ssh-connections', { signal, credentials: 'same-origin', cache: 'no-store' })
+        if (response.ok) {
+          const result = await response.json()
+          if (Array.isArray(result?.machines)) machines = result.machines
+        }
+      } catch {
+        // A missing connection list still allows explicitly configured SSH targets.
+      }
+      if (!controller.signal.aborted) {
+        setSaved((previous) => ({ revision, connections: machines ?? previous?.connections ?? noConnections }))
+      }
+    }
+    void loadConnections()
     return () => controller.abort()
-  }, [loadSavedConnections, operations?.sshConnectionRevision])
+  }, [loadSavedConnections, revision])
   const registered = useMemo(() => {
     const records = sessionMachines(operations?.machines, operations?.probe)
     if (!loadSavedConnections || !connections.length) return records
@@ -149,7 +165,7 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
               </> : <p className="slot-empty">暂无上传记录</p>}
             </section>
           </div>}
-          {destination.tab === 'monitoring' && <Monitoring machines={machines} initialMachineId={destination.machineId} registered={registered} />}
+          {destination.tab === 'monitoring' && <Monitoring machines={machines} initialMachineId={destination.machineId} registered={registered} resolvingConnections={resolvingConnections} />}
           {destination.tab === 'logs' && <Logs key={operations?.runView}
             liveView={operations?.logView} plan={snapshot?.plan} runMonitor={runMonitor} initialMode={destination.logMode ?? (destination.filter ? 'service' : undefined)}
             initialFilter={destination.filter} askAgent={askAgent} />}
