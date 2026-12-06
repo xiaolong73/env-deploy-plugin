@@ -26,6 +26,8 @@ import { sshConnectionsResource } from './infrastructure/http/ssh-connections-re
 import { ownerResource } from './infrastructure/http/workbench-access.js'
 import { createSshService } from './infrastructure/ssh/ssh-service.js'
 import { registerSshLoginTool } from './tools/ssh-login-tool.js'
+import { registerSshSessionTool } from './tools/ssh-session-tool.js'
+import { createSshSessions } from './service/ssh-sessions.js'
 import { registerScriptPreviewTool } from './tools/script-preview.js'
 import { liveLogResponse, registerLogWatchTool, registerRealLogQuery } from './tools/live-log-tools.js'
 
@@ -112,7 +114,7 @@ export async function apply(ctx) {
   }
   const ssh = await createSshService()
   ctx.effect(() => () => ssh.dispose())
-  const { dispose: _dispose, listConnections, registerConnection, ...sshOperations } = ssh
+  const { dispose: _dispose, listConnections, registerConnection, openShell, ...sshOperations } = ssh
   ctx.provide('modelDeploymentSsh', Object.freeze(sshOperations))
   ctx.effect(() => registerSshLoginTool(ctx, registerConnection))
   const metrics = createMetricsSampler({ run: ssh.run })
@@ -138,6 +140,9 @@ export async function apply(ctx) {
   ctx.effect(() => () => jobs.dispose())
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/runs`, auth: 'required', resource: deploymentRunsResource(scriptRuns, jobs) }))
   ctx.inject(['approval'], (deliveryCtx) => {
+    const sessions = createSshSessions({ openShell })
+    deliveryCtx.effect(() => () => sessions.dispose())
+    deliveryCtx.effect(() => registerSshSessionTool(deliveryCtx, { sessions, listConnections, resolveTarget: ssh.resolveTarget }))
     deliveryCtx.effect(() => registerSingleNodeDeployTool(deliveryCtx, { ssh, jobs }))
     deliveryCtx.effect(() => registerDeploymentTaskTool(deliveryCtx, deploymentTasks))
     deliveryCtx.effect(() => registerLogWatchTool(deliveryCtx, taskClient))

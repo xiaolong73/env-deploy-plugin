@@ -14,6 +14,9 @@ import { openSshWorkbenchStore, workbenchTargetId } from './ssh-workbench-store.
  *   runDetailed(target: string, command: RemoteCommand, options?: { port?: number, timeout?: number, signal?: AbortSignal }):
  *     Promise<{ stdout: string, stderr: string, exitCode: number | null, truncated: boolean }>,
  *   stream(target: string, command: RemoteCommand, options?: { port?: number }): RemoteStream,
+ *   openShell(target: string, options?: { port?: number, signal?: AbortSignal }): Promise<{
+ *     run(command: string, options?: { signal?: AbortSignal }): Promise<{ stdout: string, stderr: string, exitCode: number, truncated: boolean }>,
+ *     closed: Promise<void>, close(): void }>,
  *   upload(target: string, request: { directory: string, files: { name: string, body: string | Uint8Array }[], verify?: boolean },
  *          options?: { port?: number, signal?: AbortSignal }): Promise<{ destination: string, files: { name: string, sha256?: string }[] }>,
  *   resolveTarget(target: string, options?: { port?: number }): Promise<{ hostname: string | null, user: string | null, port: number | null, transport: string }>,
@@ -85,6 +88,10 @@ export async function createSshService({
     stream(target, command, { port } = {}) {
       const config = requireTarget(target, port)
       return ssh2.stream(config, command)
+    },
+    async openShell(target, { port, signal } = {}) {
+      const config = requireTarget(target, port)
+      return ssh2.openShell(config, { signal })
     },
     async upload(target, request, { port, signal } = {}) {
       const config = requireTarget(target, port)

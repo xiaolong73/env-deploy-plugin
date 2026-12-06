@@ -22,6 +22,14 @@
 
 独立任务服务要跟读这些机器的日志时，需要读取同一个本机 SSH 配置目录。
 
+## Agent 临时 SSH 会话
+
+`ascend_ssh_session` 在已经接入的 Linux 机器上，通过现有 SSH2 连接打开一个持久 Bash 通道。`open` 接受登记的 `target`，经一次 DSH 审批后返回当前对话专用的 `sessionId`。同一台机器上的会话与探测、日志和脚本任务共享连接，各自持有独立通道。
+
+`run` 接受 `sessionId`、Bash 命令和可选的 `timeoutMs`。命令串行执行，工作目录、变量和函数保留在该 Bash 中。命令应在前台运行，标准输入为空。工具分别返回 `stdout`、`stderr`、`exitCode` 及 `truncated`。`close` 释放通道。空闲 5 分钟或打开满 30 分钟时自动关闭。超时、取消或断连后，先核对远端状态。
+
+临时会话用于探测和排查。批量探测继续由 `probe_ascend_machines` 回填工作台。拉取镜像、下载权重、修改配置和启动模型服务继续通过脚本预览、审批、分发与执行。若部署环境要求由远端权限强制区分操作，给临时会话登记专用的低权限 SSH 账号。
+
 ## 已有本机配置的兼容性
 
 目标配置保存在运行进程用户的 `~/.dsh-deploy/ssh-trust.json`（Windows 为 `%USERPROFILE%\.dsh-deploy\ssh-trust.json`）。`DSH_DEPLOY_SSH_CONFIG_DIR` 可指定本机配置目录。也可在进程启动环境中设置 `DSH_DEPLOY_SSH_TRUST`，值为相同结构的 JSON。环境中的同名目标覆盖本机文件条目。修改后重启读取配置的进程。 [旧配置兼容说明](ssh-host-trust.md)

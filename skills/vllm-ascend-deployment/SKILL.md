@@ -25,9 +25,15 @@ description: 根据用户提供的机器和部署教程，通过 SSH 探测真�
 
 ## 远程操作：只用专用工具，优先 SSH2
 
-- **Agent 不使用 `pwsh`、Bash 或其他通用 Shell 工具操作远端**，包括直接运行 `ssh`、`scp`、`sftp`、`ssh-keyscan`，或用 Shell 包装这些命令。这个规则也适用于只读补查、失败重试和参考文档中的命令。生成、编辑、展示 Bash 脚本不等于执行脚本。
+- **远端操作通过部署插件的 SSH 工具**。临时补查用下方的 `ascend_ssh_session`，批量采集用 `probe_ascend_machines`。通用 Shell 用于本地文件和脚本工作。生成、编辑、展示 Bash 脚本与远端执行是不同步骤。
 - 探测用 `probe_ascend_machines`，上传用 `ascend_script_delivery`，经授权运行已审阅脚本用 `run_ascend_script`，跟读及补查日志用 `watch_deployment_logs` / `get_deployment_logs`。这些专用工具统一通过插件的 SSH2/SFTP 服务并复用连接，Agent 只使用专用入口。上传、执行和启用实时采集仍按各工具审批规则处理。
 - 专用工具不可用、连接失败或不支持所需检查时，保留已确认结果，说明卡点并停止该步骤；不要绕过审批、临时拼命令、全盘扫描或重复写入。目标缺少 SSH 连接配置时，先说明缺项。
+
+### 临时 SSH 会话
+
+1. 用户需要在同一台已登记的机器连续执行探测或排查命令时，使用 `ascend_ssh_session`。从 `list_ascend_ssh_connections` 取已接入的 `target`，以 `action: open` 发起一次 DSH 审批。P/D 节点各自使用相应的管理连接和会话 ID。
+2. 获批后用 `action: run` 传 `sessionId` 和 `command`。命令在同一个 Bash 中串行执行，`cd`、`export` 等会话状态连续保留。按前台、非交互方式运行，避免让命令读取账号、私钥、令牌或完整环境变量。用实际退出码和输出核对结果。
+3. 排查结束后用 `action: close` 释放。连接中断、取消或超时时先核对远端状态。正式部署的镜像拉取、权重下载、配置修改和启动仍通过已审阅的部署脚本和对应审批执行。
 
 ## 工作台展示约定
 
@@ -69,7 +75,7 @@ description: 根据用户提供的机器和部署教程，通过 SSH 探测真�
 ## 获取机器信息
 
 - 沿用用户已提供的目标机器。演练只需要每台的 IPv4、主机名或 SSH 别名，缺少目标时集中询问一次。用户允许使用演示机器时，按官方拓扑生成 `192.0.2.0/24` 示例地址。按已选方案分配 `prefill`、`decode`、`colocated` 或 `support` 角色，用户指定过角色时沿用。
-- **机器探测只走 `probe_ascend_machines`**。同一批机器一次提交，沿用用户明确给出的 `username` 和 `port`。需要跳板时使用已配置的网络通路。
+- **批量机器探测用 `probe_ascend_machines`**。同一批机器一次提交，沿用用户明确给出的 `username` 和 `port`，结果直接同步到工作台。需要补查时用所属机器的 `ascend_ssh_session`。需要跳板时使用已配置的网络通路。
 - **探测结果回写工作台**。通过 `record_ascend_machines` 提交完整机器清单，只补可登记且已核实的字段（如 `hostname`、`address`、`networkInterface`、`npuModel`、`npuCount`）。Docker 版本和探测失败原因在对话中说明，不传入不支持的字段，不编造缺失项。
 - 业务网卡存在多个候选时，按节点互联要求再确认；`npu-smi info -l` 给的是卡数与每卡芯片数，设备按芯片计。
 - 确实连不通、且用户同意演练时，才退回 `mock_ascend_deployment` 的 `inspect`：传入 `model` 和 `machines`（`address`、`role`），返回的主机名、网卡、NPU 型号与数量全部标为**模拟探测值**，不得写回用户提供的机器清单。
