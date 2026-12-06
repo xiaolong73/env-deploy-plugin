@@ -22,7 +22,7 @@ function mount(repos, { fetch = async () => ({ ok: false }), stateChanged = () =
   const frame = { postMessage: (data) => output.push(data) }
   const window = { location: { origin: 'http://localhost' }, addEventListener: (_name, fn) => { onMessage = fn }, removeEventListener() {},
     __ModuleLoader__: { load: ({ factory }) => { plugin = factory(() => ({
-      createElement: (type, props) => ({ type, props }),
+      createElement: (type, props, ...children) => ({ type, props, children }),
       useEffect: (effect) => effect(),
       useRef: (value) => ({ current: value === null ? { contentWindow: frame } : value }),
       useState: (value) => [typeof value === 'boolean' ? true : value, stateChanged],
@@ -50,6 +50,7 @@ function mount(repos, { fetch = async () => ({ ok: false }), stateChanged = () =
     select(key) { selected = key; onSelect() },
     change(snapshot) { repos.set(selected, snapshot); onEvent() },
     render() { registration(slotProps).props.onLoad(); return output.at(-1) },
+    renderLoginCall(action) { return passwordCard({ phase: 'start', block: { argsRaw: JSON.stringify({ action }) } }) },
     renderPasswordCard(meta) { return passwordCard({ phase: 'result', block: { meta } }) },
     async loadOlder() {
       onMessage({ source: frame, origin: window.location.origin, data: { type: 'model-deployment:older-scripts' } })
@@ -81,6 +82,8 @@ test('侧栏不依赖不存在的 sessionId 属性，并向工作台发送当前
 test('对话密码卡片走原生工具视图，连接完成通知机器工作台刷新', () => {
   const entries = []
   const panel = mount(new Map([['session', { entries }]]))
+  assert.equal(panel.renderLoginCall('request').children[0], '正在检查 SSH 连接…')
+  assert.equal(panel.renderLoginCall('wait').children[0], '等待填写 SSH 登录卡片…')
   const pending = { status: 'awaiting-credentials', token: 'fixture-token', requestId: 'fixture-request' }
   const card = panel.renderPasswordCard({ modelDeploymentSshLogin: pending })
   assert.equal(card.type.name, 'SshPasswordCard')

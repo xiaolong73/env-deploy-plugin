@@ -22,3 +22,17 @@ export function validateSshEndpoint({ hostname, port, username } = {}) {
   }
   return { hostname: hostname.toLowerCase(), port, username }
 }
+
+/**
+ * @template {{ target: string, address: string, port: number, username: string }} Connection
+ * @param {Connection[]} connections
+ * @param {{ target?: string, address?: string, port?: number, username?: string }} requested
+ */
+export function matchingSshConnections(connections, { target, address, port, username }) {
+  const id = target?.toLowerCase()
+  const host = address?.toLowerCase()
+  const exact = id && connections.find((connection) => connection.target === id)
+  return (exact ? [exact] : connections).filter((connection) => (exact || connection.address === host)
+    && (port === undefined || connection.port === port)
+    && (username === undefined || connection.username === username))
+}

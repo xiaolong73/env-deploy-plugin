@@ -88,7 +88,7 @@ export async function apply(ctx) {
   ctx.provide('modelDeploymentSsh', Object.freeze(sshOperations))
   const sshLogins = createSshLoginRequests({ registerConnection })
   ctx.effect(() => () => sshLogins.clear())
-  ctx.effect(() => registerSshLoginTool(ctx, sshLogins))
+  ctx.effect(() => registerSshLoginTool(ctx, sshLogins, listConnections))
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/ssh-login`, handler: sshLoginHandler(sshLogins) }))
   const metrics = createMetricsSampler({ run: ssh.run })
   ctx.effect(() => () => metrics.clear())

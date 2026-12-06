@@ -132,17 +132,28 @@ window.__ModuleLoader__.load({
     }
 
     function SshLoginToolView({ phase, block }) {
-      const result = phase === 'result' && block.meta?.modelDeploymentSshLogin
+      if (phase !== 'result') {
+        let label = '正在检查 SSH 连接…'
+        if (phase === 'start') {
+          try {
+            if (JSON.parse(block.argsRaw)?.action === 'wait') label = '等待填写 SSH 登录卡片…'
+          } catch {
+            // The call may not have parseable arguments.
+          }
+        }
+        return createElement('div', { role: 'status' }, label)
+      }
+      const result = block.meta?.modelDeploymentSshLogin
       if (result?.status === 'awaiting-credentials' && result.token) {
         return createElement(SshPasswordCard, { key: result.requestId, request: result })
       }
       const status = result?.status
-      const label = status === 'ready' ? 'SSH 已连接' : status === 'partial' ? '部分 SSH 连接已就绪'
+      const label = status === 'ready' ? 'SSH 连接已就绪' : status === 'partial' ? '部分 SSH 连接已就绪'
         : status === 'failed' || block?.isError ? 'SSH 登录失败'
-          : status === 'expired' || status === 'cancelled' ? 'SSH 登录请求已结束' : '等待 SSH 登录'
+          : status === 'expired' || status === 'cancelled' ? 'SSH 登录请求已结束' : '未收到 SSH 登录状态'
       return createElement('div', { role: 'status' }, label,
         result?.failed?.length > 0 && createElement('ul', null, result.failed.map(({ hostname, port, error }) =>
-          createElement('li', { key: `${hostname}:${port}` }, `${hostname}:${port} · ${error}`))),
+          createElement('li', { key: `${hostname}:${port}` }, `${port === undefined ? hostname : `${hostname}:${port}`} · ${error}`))),
       )
     }
 

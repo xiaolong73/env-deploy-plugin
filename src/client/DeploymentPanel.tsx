@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Activity, Braces, LayoutGrid, ScrollText, Server } from 'lucide-react'
+import { matchingSshConnections } from '../../dsh/domain/ssh-target.js'
 import type { AgentRequest, Destination, Snapshot, Tab } from './model'
 import { Logs } from './Logs'
 import { Monitoring } from './Monitoring'
@@ -55,9 +56,7 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
       const parts = record.target.split('@')
       const name = parts.pop()
       const username = parts[0] ?? record.username
-      const matches = connections.filter((connection) => (!username || username === connection.username)
-        && (record.port === undefined || record.port === connection.port)
-        && (connection.target === name || ((record.address ?? name)?.toLowerCase() === connection.address && (record.port ?? 22) === connection.port)))
+      const matches = matchingSshConnections(connections, { target: name, address: record.address ?? name, port: record.port, username })
       if (matches.length !== 1) return record
       const [connection] = matches
       if (used.has(connection.id)) return record

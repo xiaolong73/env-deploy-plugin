@@ -129,7 +129,7 @@ export async function createSshService({
       if (entry && requestedPort !== undefined && requestedPort !== entry.port) {
         throw new Error(`SSH 别名 ${name} 登记的端口是 ${entry.port}，与对话指定的端口 ${requestedPort} 不一致。请确认端口，或为 ${hostname}:${requestedPort} 单独配置主机信任。`)
       }
-      throw new Error(`SSH 目标 ${hostname}:${port} 缺少可信指纹或直连配置。请检查本机 known_hosts、ssh-trust.json 或 DSH_DEPLOY_SSH_TRUST。`)
+      throw new Error(`SSH 目标 ${hostname}:${port} 缺少可信指纹或直连配置。已接入的机器请使用已保存的 SSH 目标。新机器请先接入 SSH，或在运行 DSH 的机器上为该地址和端口配置 known_hosts、ssh-trust.json 或 DSH_DEPLOY_SSH_TRUST。`)
     }
     if (!ssh2) throw new Error('ssh2 不可用，请检查插件的 ssh2 依赖。')
     const user = parts[0] ?? entry?.username ?? (process.env.USERNAME || process.env.USER)
