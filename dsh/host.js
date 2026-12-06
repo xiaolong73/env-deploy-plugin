@@ -1,4 +1,6 @@
 import { readFile, readdir } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadAscendDocs } from './infrastructure/docs/ascend-docs.js'
 import { registerAscendTool } from './tools/ascend-tool.js'
@@ -10,7 +12,8 @@ import { registerScriptRunTool } from './tools/script-run-tool.js'
 import { registerMachineConnectionsTool, registerMachineInfoTool } from './tools/machine-info.js'
 import { registerModelInfoTool } from './tools/model-info.js'
 import { createDeploymentTaskService } from './service/deployment-task.js'
-import { requestTaskService } from './infrastructure/http/task-client.js'
+import { createLocalTaskClient, requestTaskService } from './infrastructure/http/task-client.js'
+import { createTaskRuntime } from './infrastructure/http/task-service.js'
 import { registerDeploymentTaskTool } from './tools/deployment-task-tool.js'
 import { registerDeploymentPreviewTool } from './tools/deployment-preview.js'
 import { registerMachineProbeTool } from './tools/machine-probe-tool.js'
@@ -39,6 +42,29 @@ const headers = {
 
 export const name = 'model-deployment'
 export const inject = ['webServer', 'connection', 'skills', 'tools']
+
+async function setupTaskClient(ctx, stream) {
+  if (process.env.DSH_DEPLOY_SERVICE_URL || process.env.DSH_DEPLOY_PORT) return requestTaskService
+
+  const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh')
+  const directory = resolve(process.env.DSH_DEPLOY_DATA_DIR || join(dshHome, 'model-deployment', 'tasks'))
+  let store, runtime
+  try {
+    const { openTaskStore } = await import('./infrastructure/storage/task-store.js')
+    store = openTaskStore({ directory })
+    runtime = createTaskRuntime({ store, stream })
+    runtime.resume()
+  } catch (cause) {
+    await runtime?.close()
+    store?.close()
+    console.warn('模型部署任务服务启动失败。', cause)
+    return async () => {
+      throw Object.assign(new Error('无法启动内置任务服务，请检查 DSH_DEPLOY_DATA_DIR 和 DSH 运行时。', { cause }), { statusCode: 503 })
+    }
+  }
+  ctx.effect(() => () => runtime.close().finally(store.close))
+  return createLocalTaskClient(runtime.dispatch)
+}
 
 export async function apply(ctx) {
   const { lookupDeployment, officialResponse } = await loadAscendDocs()
@@ -93,7 +119,8 @@ export async function apply(ctx) {
   const metrics = createMetricsSampler({ run: ssh.run })
   ctx.effect(() => () => metrics.clear())
   registerAscendTool(ctx, lookupDeployment)
-  const deploymentTasks = createDeploymentTaskService({ request: requestTaskService, lookup: lookupDeployment })
+  const taskClient = await setupTaskClient(ctx, ssh.stream)
+  const deploymentTasks = createDeploymentTaskService({ request: taskClient, lookup: lookupDeployment })
   ctx.effect(() => registerModelInfoTool(ctx))
   ctx.effect(() => registerDeploymentPreviewTool(ctx))
   ctx.effect(() => registerAscendMockTool(ctx))
@@ -102,14 +129,14 @@ export async function apply(ctx) {
   ctx.effect(() => registerMachineConnectionsTool(ctx, listConnections))
   ctx.effect(() => registerMachineProbeTool(ctx, { run: ssh.run, resolveTarget: ssh.resolveTarget, rememberProbe: metrics.rememberProbe }))
   ctx.effect(() => registerScriptPreviewTool(ctx))
-  ctx.effect(() => registerRealLogQuery(ctx))
-  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/logs`, auth: 'required', resource: liveLogResponse }))
+  ctx.effect(() => registerRealLogQuery(ctx, taskClient))
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/logs`, auth: 'required', resource: (request) => liveLogResponse(request, taskClient) }))
   const scriptRuns = createScriptRuns({ launch: ssh.stream })
   ctx.effect(() => () => scriptRuns.dispose())
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/runs`, auth: 'required', resource: scriptRuns.response }))
   ctx.inject(['approval'], (deliveryCtx) => {
     deliveryCtx.effect(() => registerDeploymentTaskTool(deliveryCtx, deploymentTasks))
-    deliveryCtx.effect(() => registerLogWatchTool(deliveryCtx))
+    deliveryCtx.effect(() => registerLogWatchTool(deliveryCtx, taskClient))
     deliveryCtx.effect(() => registerScriptDeliveryTool(deliveryCtx, ssh, deploymentTasks))
     deliveryCtx.effect(() => registerScriptRunTool(deliveryCtx, scriptRuns, deploymentTasks))
   })

@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import test from 'node:test'
-import { createTaskService } from '../dsh/infrastructure/http/task-service.js'
+import { createLocalTaskClient } from '../dsh/infrastructure/http/task-client.js'
+import { createTaskRuntime, createTaskService } from '../dsh/infrastructure/http/task-service.js'
 import { openTaskStore } from '../dsh/infrastructure/storage/task-store.js'
 import { createLogCollectors } from '../dsh/service/log-watch.js'
+import { liveLogResponse, registerLogWatchTool, registerRealLogQuery } from '../dsh/tools/live-log-tools.js'
 
 const token = 'test-token'
 const unusedStream = () => assert.fail('此测试不应发起日志采集')
@@ -146,10 +150,57 @@ test('日志采集记录 SSH 流打开失败，并能停止重连', () => {
   collectors.close()
 })
 
+test('内置服务无需监听端口，Host 重启后恢复已登记的采集任务', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-embedded-tasks-'))
+  const processes = []
+  const stream = (target) => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new PassThrough(), stderr: new PassThrough(), kill() { this.stopped = true },
+    })
+    processes.push({ child, target })
+    return child
+  }
+  let store, runtime
+  function start() {
+    store = openTaskStore({ directory })
+    runtime = createTaskRuntime({ store, stream })
+    runtime.resume()
+    return createLocalTaskClient(runtime.dispatch)
+  }
+  const ctx = { tools: { register: (tool) => tool }, approval: { request: async () => 'allowed-once' } }
+  const exec = { agent: { session: { id: 'session-local' } } }
+  try {
+    const service = start()
+    const { task } = await service('/tasks', { body: { mode: 'mock', model: 'm' } })
+    const watch = registerLogWatchTool(ctx, service)
+    const { taskId, viewKey } = await watch.execute({
+      action: 'start', model: 'm', sources: [{ target: 'ssh-node', componentId: 'prefill', kind: 'docker', name: 'vllm' }],
+    }, exec)
+    assert.equal(processes[0].target, 'ssh-node')
+    processes[0].child.stdout.write('2026-01-01T01:02:03.001000000Z INFO first line\n')
+    await runtime.close()
+    assert.equal(processes[0].child.stopped, true)
+    await assert.rejects(service('/health'), { statusCode: 503 })
+    store.close()
+
+    const reopened = start()
+    assert.equal((await reopened(`/tasks/${task.id}`)).task.model, 'm')
+    assert.equal(processes.length, 2)
+    const response = await liveLogResponse(new Request(`http://test/logs?taskId=${taskId}`, { headers: { 'x-log-view': viewKey } }), reopened)
+    assert.equal(response.status, 200)
+    const { logs, active } = await response.json()
+    assert.equal(active, true)
+    assert.equal(logs[0].message, 'INFO first line')
+    await registerLogWatchTool(ctx, reopened).execute({ action: 'stop', taskId }, exec)
+    assert.equal(processes[1].child.stopped, true)
+  } finally {
+    await runtime?.close()
+    store?.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 test('多机采集、工作台续读、诊断补查及停止后的归档', async () => {
-  const { PassThrough } = await import('node:stream')
-  const { EventEmitter } = await import('node:events')
-  const { liveLogResponse, registerLogWatchTool, registerRealLogQuery } = await import('../dsh/tools/live-log-tools.js')
   const directory = await mkdtemp(join(tmpdir(), 'dsh-log-watch-'))
   const store = openTaskStore({ directory })
   const processes = []

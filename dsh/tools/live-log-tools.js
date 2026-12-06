@@ -1,6 +1,6 @@
 import { isTaskId } from '../domain/contract.js'
 import { validateSources } from '../service/log-watch.js'
-import { requestTaskService as service } from '../infrastructure/http/task-client.js'
+import { requestTaskService } from '../infrastructure/http/task-client.js'
 
 function taskPath(id) {
   if (!isTaskId(id)) throw new Error('请提供日志任务 ID。')
@@ -12,7 +12,7 @@ const output = {
   render: (_args, { viewKey, ...result }) => [{ type: 'text', text: JSON.stringify(result) }],
 }
 
-export function registerLogWatchTool(ctx) {
+export function registerLogWatchTool(ctx, service = requestTaskService) {
   return ctx.tools.register({
     name: 'watch_deployment_logs',
     description: '在当前会话登记真实部署日志采集。start 持续通过 SSH 跟读指定来源，open 打开已有日志任务，stop 停止采集并保留历史。',
@@ -48,7 +48,7 @@ export function registerLogWatchTool(ctx) {
   })
 }
 
-export function registerRealLogQuery(ctx) {
+export function registerRealLogQuery(ctx, service = requestTaskService) {
   return ctx.tools.register({
     name: 'get_deployment_logs', description: '只读查询当前会话的真实日志。默认取最近记录，可按机器、请求 ID 或 before/after 游标补查。',
     parameters: { type: 'object', additionalProperties: false, required: ['taskId'], properties: {
@@ -70,7 +70,7 @@ export function registerRealLogQuery(ctx) {
   })
 }
 
-export async function liveLogResponse(request) {
+export async function liveLogResponse(request, service = requestTaskService) {
   const headers = { 'cache-control': 'no-store' }
   if (request.method !== 'GET') return new Response(null, { status: 405, headers })
   try {

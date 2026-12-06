@@ -42,7 +42,7 @@ Agent 会查询官方文档，在对话中生成演练方案和脚本。用户�
 
 对话里逐步核对的节点、镜像、权重和启动参数，可用 `record_ascend_deployment_plan` 同步为当前会话的方案预览。官方方案配置页的「确认并导出部署清单」也会在当前工作台显示预览。保存真实部署任务后，总览按该任务的方案版本展示审批和执行进度。
 
-选择官方章节后，总览显示 vLLM Ascend 和可从章节确认的部署方式。需要追踪整次真实部署时，启动任务服务（命令见「多机实时日志」），并在当前会话确认创建任务。Agent 保存完整拓扑后发起 DSH 方案审批；批准绑定到当前版本，不会自动上传或启动。随后同一任务分别记录开始、阶段证据和验收结果。多个目标可用 `ascend_script_delivery` 的 `batch_upload` 一次审批；「脚本」页分目标显示结果。任务记录由任务服务保存；若长会话的早期事件未载入，可在原会话按部署任务 ID 请求查询。脚本执行、日志采集和部署任务各用自己的 ID，单独执行脚本不会改变整次部署的计时或结果。
+选择官方章节后，总览显示 vLLM Ascend 和可从章节确认的部署方式。需要追踪整次真实部署时，在当前会话确认创建任务。Agent 保存完整拓扑后发起 DSH 方案审批；批准绑定到当前版本，不会自动上传或启动。随后同一任务分别记录开始、阶段证据和验收结果。多个目标可用 `ascend_script_delivery` 的 `batch_upload` 一次审批；「脚本」页分目标显示结果。任务记录由插件内置的任务服务保存；若长会话的早期事件未载入，可在原会话按部署任务 ID 请求查询。脚本执行、日志采集和部署任务各用自己的 ID，单独执行脚本不会改变整次部署的计时或结果。
 
 ## 跟踪已审阅脚本的执行
 
@@ -52,19 +52,25 @@ Agent 会查询官方文档，在对话中生成演练方案和脚本。用户�
 
 ## 多机实时日志
 
-在已配置目标节点 SSH2 连接的控制机上启动任务服务，并在安装本插件的 DSH 会话中打开「模型部署 → 日志」。
-
-```sh
-node dsh/task-service-cli.js --data ./deployments
-```
-
-DSH 默认连接本机 4319 端口。服务在其他地址时，为 DSH 进程配置 `DSH_DEPLOY_SERVICE_URL`。服务设置了 `DSH_DEPLOY_TOKEN` 时，DSH 进程使用相同的令牌。日志跟读使用任务服务进程读取的[SSH2 配置](docs/remote-execution.md)。
+安装插件后，任务服务随 DSH Host 启动。使用工作台已接入的机器或已配置的 SSH 别名，在 DSH 对话中指定要跟读的日志来源。采集结果在「模型部署 → 日志」显示。 [SSH 连接配置](docs/remote-execution.md)
 
 > 帮我实时查看 Qwen 部署日志。SSH 别名 node-01 的 prefill 组件使用容器 vllm-prefill，node-02 的 decode 组件使用容器 vllm-decode。
 
 确认采集后，工作台会在「全部机器」中按时间交错显示两台机器的输出。选择机器、组件或搜索请求 ID 可以缩小范围。也可指定 systemd unit 或宿主机上的绝对 .log 路径。启动脚本把 stdout/stderr 重定向到文件时，指定实际文件。首次跟读最多取每个来源最近 100 条。文件断线后从文件末尾继续，缺口会显示在采集日志里。
 
-工作台按秒刷新，近期视图最多显示 1000 条，历史视图可向前翻页。选中记录后点「交给 Agent 分析」，复制分析请求到当前对话。关闭页面后采集继续。可在原会话发送「停止日志任务 TASK_ID 的采集」或「打开日志任务 TASK_ID」查看已归档记录。
+工作台按秒刷新，近期视图最多显示 1000 条，历史视图可向前翻页。选中记录后点「交给 Agent 分析」，复制分析请求到当前对话。关闭页面后采集继续。内置采集随 DSH Host 退出而暂停，下次启动会恢复仍处于采集状态的任务。可在原会话发送「停止日志任务 TASK_ID 的采集」或「打开日志任务 TASK_ID」查看已归档记录。
+
+内置任务数据默认保存在 `~/.dsh/model-deployment/tasks`。设置 `DSH_HOME` 时，数据位于该目录下的 `model-deployment/tasks`，也可以用 `DSH_DEPLOY_DATA_DIR` 直接指定。从独立服务切换时，先停止原服务并清除 DSH Host 的 `DSH_DEPLOY_SERVICE_URL` 和 `DSH_DEPLOY_PORT`。需要沿用原数据时，将 `DSH_DEPLOY_DATA_DIR` 指向原服务的 `--data` 目录，再启动 DSH。
+
+### 可选的独立任务服务
+
+需要在 DSH 退出后持续采集时，可以在常驻控制机上运行独立任务服务。
+
+```sh
+node dsh/task-service-cli.js --data ./deployments
+```
+
+在 DSH Host 启动环境中设置 `DSH_DEPLOY_SERVICE_URL=http://127.0.0.1:4319` 即可接入本机服务，也可沿用已有的 `DSH_DEPLOY_PORT` 配置。服务设置了 `DSH_DEPLOY_TOKEN` 时，在 DSH Host 中使用相同令牌。独立服务需要能读取目标机器的 SSH 配置。
 
 ## 日志诊断演练
 
@@ -121,4 +127,4 @@ dsh --profile model-deployment-demo
 
 `npm run dev` 启动独立工作台预览。`npm run build` 将前端和文档解析模块编译到 `dist/`，`dsh/client.js` 注册原生右侧栏入口。
 
-`npm test` 运行任务契约、存储与服务的单元测试；`npm run check` 同时做类型检查。任务契约见 [docs/task-contract.md](docs/task-contract.md)。常驻服务骨架可用 `node dsh/task-service-cli.js --data ./deployments` 在控制机上独立启动，默认只监听 `127.0.0.1`。
+`npm test` 运行任务契约、存储与服务的测试；`npm run check` 同时做类型检查。任务契约见 [docs/task-contract.md](docs/task-contract.md)。
