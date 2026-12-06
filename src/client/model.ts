@@ -39,7 +39,15 @@ export function scriptLocationLabel({ runIn, container }: ScriptLocation) {
   return '执行位置未记录'
 }
 
+export interface SingleNodeScriptPreview {
+  previewId: string
+  endpoint: string
+  sha256: string
+}
+
 export interface Script extends ScriptLocation {
+  singleNode?: SingleNodeScriptPreview
+  remotePath?: string
   id: string
   name: string
   localPath?: string

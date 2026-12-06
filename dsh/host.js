@@ -9,6 +9,9 @@ import { registerAscendLogTool } from './tools/ascend-log-tool.js'
 import { registerScriptDeliveryTool } from './tools/script-delivery.js'
 import { createScriptRuns } from './service/script-runs.js'
 import { registerScriptRunTool } from './tools/script-run-tool.js'
+import { registerSingleNodeDeployTool } from './tools/single-node-deploy.js'
+import { createSingleNodeDeploymentService } from './service/single-node-deployment.js'
+import { deploymentRunsResource } from './infrastructure/http/single-node-run-view.js'
 import { registerMachineConnectionsTool, registerMachineInfoTool } from './tools/machine-info.js'
 import { registerModelInfoTool } from './tools/model-info.js'
 import { createDeploymentTaskService } from './service/deployment-task.js'
@@ -129,8 +132,11 @@ export async function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/logs`, auth: 'required', resource: (request) => liveLogResponse(request, taskClient) }))
   const scriptRuns = createScriptRuns({ launch: ssh.stream })
   ctx.effect(() => () => scriptRuns.dispose())
-  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/runs`, auth: 'required', resource: scriptRuns.response }))
+  const jobs = createSingleNodeDeploymentService({ ssh })
+  ctx.effect(() => () => jobs.dispose())
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/runs`, auth: 'required', resource: deploymentRunsResource(scriptRuns, jobs) }))
   ctx.inject(['approval'], (deliveryCtx) => {
+    deliveryCtx.effect(() => registerSingleNodeDeployTool(deliveryCtx, { ssh, jobs }))
     deliveryCtx.effect(() => registerDeploymentTaskTool(deliveryCtx, deploymentTasks))
     deliveryCtx.effect(() => registerLogWatchTool(deliveryCtx, taskClient))
     deliveryCtx.effect(() => registerScriptDeliveryTool(deliveryCtx, ssh, deploymentTasks))

@@ -5,8 +5,8 @@ export interface DeploymentRun {
   id: string
   target: string
   path: string
-  kind: 'weights' | 'image' | 'script'
-  status: 'connecting' | 'running' | 'succeeded' | 'failed' | 'disconnected'
+  kind: 'weights' | 'image' | 'script' | 'deployment'
+  status: 'connecting' | 'running' | 'succeeded' | 'failed' | 'disconnected' | 'timed-out' | 'cancelled'
   startedAt: string | number
   finishedAt?: string | number
   exitCode?: number

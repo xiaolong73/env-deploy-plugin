@@ -4,12 +4,12 @@ import type { DeploymentRun, DeploymentRuns } from './use-deployment-runs'
 import { Badge } from './ui'
 
 export const runKindLabel: Record<DeploymentRun['kind'], string> = {
-  weights: '权重下载', image: '镜像拉取', script: '脚本执行',
+  weights: '权重下载', image: '镜像拉取', script: '脚本执行', deployment: '单机部署',
 }
 
 const runStatus: Record<DeploymentRun['status'], [Status, string]> = {
   connecting: ['running', '连接中'], running: ['running', '执行中'],
-  succeeded: ['success', '已成功'], failed: ['failed', '失败'], disconnected: ['warning', '连接断开'],
+  succeeded: ['success', '已成功'], failed: ['failed', '失败'], disconnected: ['warning', '连接断开'], 'timed-out': ['warning', '等待超时'], cancelled: ['cancelled', '已取消跟踪'],
 }
 
 export const isActiveRun = (run: DeploymentRun) => run.status === 'connecting' || run.status === 'running'
@@ -72,7 +72,7 @@ export function RunList({ runs, sampledAt, navigate, showOutput = false }: {
         <div><dt>机器</dt><dd className="mono">{run.target}</dd></div>
         <div><dt>运行时长</dt><dd>{duration(run, sampledAt)}</dd></div>
         <div><dt>退出码</dt><dd className="mono">{run.exitCode ?? '—'}</dd></div>
-        <div className="run-path"><dt>脚本路径</dt><dd className="mono">{run.path || '—'}</dd></div>
+        <div className="run-path"><dt>{run.kind === 'deployment' ? '任务阶段' : '脚本路径'}</dt><dd className="mono">{run.path || '—'}</dd></div>
       </dl>
       {showOutput && <div className="run-output">
         <span>最近输出{run.lastLog && <> · <time dateTime={run.lastLog.time}>{run.lastLog.time}</time></>}</span>

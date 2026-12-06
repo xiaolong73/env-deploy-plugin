@@ -6,7 +6,7 @@ import { DeploymentProgress } from './DeploymentProgress'
 import { PlanDistribution, type SessionOperationsData } from './SessionOperations'
 import { Topology } from './Topology'
 import { realDeploymentApproval, realDeploymentHistory, realDeploymentReview, type DeploymentPlanPreview, type RealDeploymentTask } from './real-deployment-summary'
-import { orderedRuns, RunList, RunLoadStatus } from './DeploymentRuns'
+import { isActiveRun, orderedRuns, runLogDestination, RunList, RunLoadStatus, RunStatusBadge } from './DeploymentRuns'
 import type { DeploymentRuns } from './use-deployment-runs'
 
 const reviewRows = [
@@ -40,6 +40,37 @@ export function Overview({ snapshot, selectedPlan, navigate, operations, realTas
   const targetNames = plan.machines.length ? plan.machines.map(({ hostname }) => hostname)
     : (operations?.machines ?? []).map(({ hostname, target }) => hostname ?? target)
 
+  const singlePreview = operations?.scripts?.find(({ singleNode }) => singleNode)?.singleNode
+  const reviewScript = () => navigate({ tab: 'scripts', scriptId: singlePreview ? `single:${singlePreview.previewId}` : undefined })
+
+  // Single-node jobs are already approved before the monitor receives a view. Do not
+  // render unrelated task/preview state as the confirmation or outcome for this run.
+  const single = runMonitor.runs.find((run) => run.kind === 'deployment')
+  if (single) {
+    const events = runMonitor.logs.filter((log) => log.componentId === single.id && log.machineId === single.target)
+    const latest = single.lastLog?.message ?? events[events.length - 1]?.message
+    const needsReview = !isActiveRun(single) && single.status !== 'succeeded'
+    return <div className="overview tab-content">
+      <section className="deployment-summary surface" aria-label="当前部署任务">
+        <div className="summary-heading"><div><p className="eyebrow">单机部署 · 方案已确认</p><h2>{single.path}</h2></div><RunStatusBadge run={single} /></div>
+        <dl className="summary-stats"><div><dt>目标机器</dt><dd>{single.target}</dd></div><div><dt>任务 ID</dt><dd className="mono">{single.id}</dd></div></dl>
+        {singlePreview && <button className="secondary-button" onClick={reviewScript}>审阅最新脚本 <ArrowRight size={14} /></button>}
+      </section>
+      <RunLoadStatus view={runMonitor} />
+      <section className="surface" aria-label="部署进度">
+        <header className="card-header"><h3>部署进度</h3></header>
+        <div className="progress-content"><p role="status">{latest ?? '正在等待阶段记录…'}</p>
+          <ol className="events-list">{events.map((log) => <li key={log.id}><time dateTime={log.time}>{new Date(log.time).toLocaleTimeString('zh-CN', { hour12: false })}</time>{' '}{log.message}</li>)}</ol>
+        </div>
+      </section>
+      <section className="surface" aria-label="部署结果"><header className="card-header"><h3>{needsReview ? '异常与排查' : '推理验证'}</h3></header>
+        <div className="progress-content"><p>{needsReview ? (latest ?? '暂无可用于判断原因的阶段证据。') : single.status === 'succeeded' ? latest : '以实际推理验证完成为准。'}</p>
+          <button type="button" className="text-button" onClick={() => navigate(runLogDestination(single))}>{needsReview ? '查看阶段日志并分析' : '查看阶段日志'} <ArrowRight size={13} /></button>
+        </div>
+      </section>
+    </div>
+  }
+
   return <div className="overview tab-content">
     <section className="deployment-summary surface" aria-label="当前部署任务">
       <div className="summary-heading">
@@ -65,7 +96,7 @@ export function Overview({ snapshot, selectedPlan, navigate, operations, realTas
             : !realTask?.plan && selectedPlan ? '已选官方章节，尚未同步本次部署方案。' : taskApproval.detail}</p>
         </div>
         <div className="review-actions">
-          <button className="secondary-button" disabled={!plan.scripts.length && !operations?.scripts?.length && !operations?.delivery && !operations?.batchDelivery} onClick={() => navigate({ tab: 'scripts' })}>审阅脚本 <ArrowRight size={14} /></button>
+          <button className="secondary-button" disabled={!plan.scripts.length && !operations?.scripts?.length && !operations?.delivery && !operations?.batchDelivery} onClick={reviewScript}>审阅脚本 <ArrowRight size={14} /></button>
           <button className="secondary-button" disabled={!plan.sources.length && !selectedPlan}
             onClick={() => navigate({ tab: 'overview', section: plan.sources.length ? 'plan-references' : 'official-plan' })}>参考文档</button>
         </div>

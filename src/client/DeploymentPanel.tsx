@@ -120,9 +120,11 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
   const standalone = operations?.progress === 'approving' ? ['approval', '待审批'] as const
     : operations?.progress === 'transferring' ? ['running', '上传中'] as const
     : operations?.progress === 'denied' ? ['cancelled', '未批准'] as const : undefined
-  const localScripts = operations?.scripts?.map(({ path, versions }) => ({
-    id: `local:${path}`, name: path.split('/').at(-1) ?? path, localPath: path, machineIds: [],
-    versions,
+  const localScripts = operations?.scripts?.map(({ path, versions, singleNode }) => ({
+    id: singleNode ? `single:${singleNode.previewId}` : `local:${path}`,
+    name: path.split('/').at(-1) ?? path, versions,
+    ...(singleNode ? { singleNode, remotePath: path, runIn: 'host' as const, machineIds: [singleNode.endpoint] }
+      : { localPath: path, machineIds: [] }),
   })) ?? []
   useEffect(() => {
     const element = scroll.current

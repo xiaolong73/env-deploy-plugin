@@ -145,6 +145,24 @@ test('脚本按路径保留不同文件和版本，并可从分页的历史会�
   assert.equal(panel.render().scripts, undefined)
 })
 
+test('单机部署预览在执行前出现在脚本历史，并与本地文件和其他会话隔离', () => {
+  const local = result(1, { modelDeploymentScripts: { files: [{ path: 'deploy/start.sh', body: 'local' }] } })
+  const preview = { previewId: 'abc', endpoint: 'ops@node:22', scriptPath: '/opt/deploy/ascend-abc.sh', sha256: 'a'.repeat(64), body: '#!/bin/bash\necho deploy\n' }
+  const entry = result(2, { modelDeploymentSingleNodeScript: preview })
+  const panel = mount(new Map([['session', { entries: [local] }], ['other', { entries: [] }]]))
+  panel.change({ entries: [local, entry], change: { kind: 'append', entries: [entry] } })
+  const { scripts, runView } = panel.render()
+  assert.equal(runView, undefined)
+  assert.equal(scripts[0].path, preview.scriptPath)
+  assert.equal(scripts[0].singleNode.previewId, preview.previewId)
+  assert.equal(scripts[0].singleNode.endpoint, preview.endpoint)
+  assert.equal(scripts[0].singleNode.sha256, preview.sha256)
+  assert.equal(scripts[0].versions[0].body, preview.body)
+  assert.equal(scripts[1].path, 'deploy/start.sh')
+  panel.select('other')
+  assert.equal(panel.render().scripts, undefined)
+})
+
 test('新部署方案、机器探测和任务阶段随工具事件更新', () => {
   const entries = [result(1, { modelDeploymentModel: { model: 'Previous-Model' } })]
   const panel = mount(new Map([['session', { entries }]]))

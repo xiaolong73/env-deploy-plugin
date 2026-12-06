@@ -89,7 +89,7 @@ export interface SessionOperationsData {
   batchDelivery?: BatchDelivery
   planApprovalActive?: boolean
   planDeliveryProgress?: PlanDeliveryProgress
-  scripts?: { path: string; versions: { id: string; body: string }[] }[]
+  scripts?: { path: string; versions: { id: string; body: string }[]; singleNode?: import('./model').SingleNodeScriptPreview }[]
   olderScripts?: boolean
   progress?: 'approving' | 'transferring' | 'denied'
 }

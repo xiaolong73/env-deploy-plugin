@@ -1,3 +1,4 @@
+import { probeDeployment, validateDeployment } from './deployment-probe.js'
 import { parseNpuSmi } from './metrics-sampler.js'
 import { validateTarget } from '../domain/ssh-target.js'
 
@@ -17,7 +18,8 @@ export function sshTargetFor({ target, username }) {
   return validateTarget(`${username}@${raw}`)
 }
 
-export async function probeMachine({ target, username, role, port: requestedPort }, { run, resolveTarget, rememberProbe, timeout = 25000 }) {
+export async function probeMachine({ target, username, role, port: requestedPort }, { run, resolveTarget, rememberProbe, timeout = 25000, deployment = undefined }) {
+  if (deployment !== undefined) validateDeployment(deployment)
   const requested = sshTargetFor({ target, username })
   const { transport, port, user } = await resolveTarget(requested, { port: requestedPort })
   const ssh = sshTargetFor({ target, username: user ?? username })
@@ -70,5 +72,8 @@ export async function probeMachine({ target, username, role, port: requestedPort
     if (device) record.networkInterface = device.slice(0, 64)
   }
   if (Number.isInteger(port)) record.port = port
+  if (deployment !== undefined) {
+    record.deployment = await probeDeployment(deployment, command => run(ssh, command, options), npu.status === 'fulfilled' ? npu.value : null)
+  }
   return record
 }

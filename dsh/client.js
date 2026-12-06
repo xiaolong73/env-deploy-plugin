@@ -76,9 +76,13 @@ window.__ModuleLoader__.load({
       }
       for (const { event } of entries) {
         if (event?.type !== 'tool/result' || event.data.message.isError || batches?.has(event.seq)) continue
+        const single = event.data.meta?.modelDeploymentSingleNodeScript
         const preview = toolPayload(event.data, calls, 'record_ascend_scripts', 'modelDeploymentScripts')
         const call = calls.get(event.data.message.toolCallId)
-        let files = preview?.files
+        let files = typeof single?.previewId === 'string' && typeof single.endpoint === 'string'
+          && typeof single.scriptPath === 'string' && /^[a-f0-9]{64}$/.test(single.sha256)
+          ? [{ path: single.scriptPath, body: single.body, singleNode: { previewId: single.previewId, endpoint: single.endpoint, sha256: single.sha256 } }]
+          : preview?.files
         // Historical tool results can have only the manifest, with the body in the successful call.
         if (Array.isArray(files) && files.some((file) => typeof file?.body !== 'string') && call?.name === 'record_ascend_scripts') {
           try { files = JSON.parse(call.arguments).files } catch { continue }
@@ -95,13 +99,15 @@ window.__ModuleLoader__.load({
       if (!batches) return
       const scripts = new Map()
       for (const [seq, files] of [...batches].sort(([left], [right]) => left - right)) {
-        for (const { path, body } of files) {
-          if (!scripts.has(path)) scripts.set(path, { path, versions: [] })
-          const { versions } = scripts.get(path)
+        for (const { path, body, singleNode } of files) {
+          const key = singleNode ? `single:${singleNode.previewId}` : path
+          if (!scripts.has(key)) scripts.set(key, { path, versions: [], ...(singleNode && { singleNode }) })
+          const { versions } = scripts.get(key)
           if (versions[0]?.body !== body) versions.unshift({ id: String(seq), body })
         }
       }
-      return [...scripts.values()]
+      const values = [...scripts.values()]
+      return [...values.filter((script) => script.singleNode).reverse(), ...values.filter((script) => !script.singleNode)]
     }
 
     function latestModelRegistration(entries, calls) {

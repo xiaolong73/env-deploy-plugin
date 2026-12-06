@@ -32,13 +32,15 @@ export function Logs({ initialMode, runMonitor, ...props }: LogsProps & {
   const mode = choice ?? initialMode ?? (runMonitor.state !== 'untracked' ? 'runs' : 'service')
   const { initialFilter, liveView, plan, askAgent } = props
   const directRun = initialMode === 'runs' ? initialFilter?.componentId : undefined
-  const [runView, setRunView] = useState<'list' | 'terminal'>(directRun ? 'terminal' : 'list')
+  const eventOnly = runMonitor.runs.length > 0 && runMonitor.runs.every((run) => run.kind === 'deployment')
+  const [preferredView, setRunView] = useState<'list' | 'terminal'>()
+  const runView = eventOnly ? 'list' : preferredView ?? (directRun ? 'terminal' : 'list')
   return <div className="tab-content">
     <div className="log-mode-switch" role="group" aria-label="选择日志类型">
       <button type="button" className="secondary-button" aria-pressed={mode === 'runs'} onClick={() => setChoice('runs')}>部署执行日志</button>
       <button type="button" className="secondary-button" aria-pressed={mode === 'service'} onClick={() => setChoice('service')}>服务日志</button>
     </div>
-    {mode === 'runs' && <div className="log-mode-switch" role="group" aria-label="执行日志视图">
+    {mode === 'runs' && !eventOnly && <div className="log-mode-switch" role="group" aria-label="执行日志视图">
       <button type="button" className="secondary-button" aria-pressed={runView === 'list'} onClick={() => setRunView('list')}>列表</button>
       <button type="button" className="secondary-button" aria-pressed={runView === 'terminal'} onClick={() => setRunView('terminal')}>终端原文</button>
     </div>}
@@ -102,7 +104,7 @@ function LogViewer({ plan, initialFilter, askAgent, liveView, runMonitor }: Logs
   return <div className="tab-content">
     <header className="tab-page-heading">
       <div><h2>{runMonitor ? '部署执行日志' : '服务日志'}</h2>{status && <small role="status">{status}</small>}
-        {runMonitor && <p className="run-notice">每次执行仅显示最近 60 条输出，不是完整归档。</p>}</div>
+        {runMonitor && <p className="run-notice">{runMonitor.runs.some((run) => run.kind === 'deployment') ? '这里显示部署阶段事件。选中相关记录后，可交给 Agent 分析。' : '每次执行仅显示最近 60 条输出，不是完整归档。'}</p>}</div>
       {!runMonitor && <button className={`secondary-button ${history ? 'button-active' : ''}`} aria-pressed={history} onClick={() => {
         setHistory(!history)
         setSelected([])

@@ -71,7 +71,7 @@ export function Scripts({ plan, localScripts, initialScriptId, navigate, runMoni
             <span><FileCode2 size={16} /><b className="mono">{item.name}</b><ChevronRight size={13} /></span>
             {item.localPath ? <small>{item.localPath}</small> : <>
               <small>{component ? `${component.name} · ` : ''}{item.machineIds.join('、')}</small>
-              <small>{scriptLocationLabel(item)}</small>
+              <small>{item.singleNode ? '单机部署 · 脚本预览' : scriptLocationLabel(item)}</small>
             </>}
           </button>
         })}
@@ -84,7 +84,12 @@ export function Scripts({ plan, localScripts, initialScriptId, navigate, runMoni
       </aside>
       <div className="code-workspace">
         <header className="code-header">
-          <div><h3 className="mono">{script?.name ?? '脚本预览'}</h3><small>{script?.localPath ?? (script ? `${script.machineIds.join('、')} · ${scriptLocationLabel(script)}` : '暂无选中脚本')}</small></div>
+          <div><h3 className="mono">{script?.name ?? '脚本预览'}</h3><small>{script?.localPath ?? (script ? `${script.machineIds.join('、')} · ${scriptLocationLabel(script)}` : '暂无选中脚本')}</small>
+            {script?.singleNode && <div className="muted" style={{ overflowWrap: 'anywhere' }}>
+              <div>计划写入：<span className="mono">{script.remotePath}</span></div>
+              <div>SHA-256：<span className="mono">{script.singleNode.sha256}</span></div>
+            </div>}
+          </div>
           <div className="code-actions">
             <label className="sr-only" htmlFor="script-version">脚本版本</label>
             <select id="script-version" value={version?.id ?? ''} disabled={!version} onChange={(event) => {
@@ -93,7 +98,7 @@ export function Scripts({ plan, localScripts, initialScriptId, navigate, runMoni
             }}>
               {!version && <option value="">暂无版本</option>}
               {script?.versions.map((item, index, versions) => <option key={item.id} value={item.id}>
-                {script.localPath ? `版本 ${versions.length - index}${index === 0 ? '（最新）' : ''}` : item.id}
+                {script.singleNode ? '生成版本' : script.localPath ? `版本 ${versions.length - index}${index === 0 ? '（最新）' : ''}` : item.id}
               </option>)}
             </select>
             <button className="secondary-button" disabled={!version} onClick={async () => {
@@ -108,7 +113,7 @@ export function Scripts({ plan, localScripts, initialScriptId, navigate, runMoni
           ))}</code></pre> : <p className="slot-empty">暂无脚本内容</p>}
         </div>
         <footer className="code-footer">
-          <span className="muted">脚本预览</span>
+          <span className="muted">{script?.singleNode ? '预览不会上传或执行。部署须在当前对话完成审批。' : '脚本预览'}</span>
           <span>
             <button className="text-button" disabled={!script?.componentId} onClick={() => navigate({ tab: 'logs', filter: { componentId: script?.componentId, source: '模型服务' } })}>服务日志<ArrowRight size={13} /></button>
           </span>
