@@ -10,10 +10,10 @@ const client = readFileSync(new URL('../dsh/client.js', import.meta.url), 'utf8'
 const slotProps = { t: (label) => label, hooks: { tabInfo() {} } }
 const result = (seq, meta, message = {}) => ({ event: { seq, type: 'tool/result', data: { message, meta } } })
 
-function mount(repos, { fetch = async () => ({ ok: false }), stateChanged = () => {} } = {}) {
+function mount(repos) {
   let selected = repos.keys().next().value
   let registration
-  let passwordCard
+  let loginView
   let plugin
   let onSelect
   let onEvent
@@ -25,17 +25,17 @@ function mount(repos, { fetch = async () => ({ ok: false }), stateChanged = () =
       createElement: (type, props, ...children) => ({ type, props, children }),
       useEffect: (effect) => effect(),
       useRef: (value) => ({ current: value === null ? { contentWindow: frame } : value }),
-      useState: (value) => [typeof value === 'boolean' ? true : value, stateChanged],
+      useState: (value) => [typeof value === 'boolean' ? true : value, () => {}],
       useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
     })) } },
   }
   runInNewContext(client, { window, document: { baseURI: 'http://localhost/' }, URL,
-    fetch, AbortController, setTimeout, clearTimeout })
+    fetch: async () => ({ ok: false }), AbortController, setTimeout, clearTimeout })
   const current = { getSnapshot: () => ({ key: selected }), subscribe: (fn) => { onSelect = fn; return () => {} } }
   plugin.apply({ effect: (setup) => setup(), locale: { register() {}, bind: () => (key) => key },
     sidebarRightTabs: { register() {} }, slots: { inject: (_name, cb) => cb(), register: ({ name }, component) => {
       if (name === 'sidebar.right.pane.tab') registration = component
-      if (name === 'tool.call.toolview') passwordCard = component
+      if (name === 'tool.call.toolview') loginView = component
     } },
     uiSession: { adapter: { current } }, sessions: { retain: (key) => ({ release() {}, binding: { eventSource: {
       getSnapshot: () => repos.get(key), subscribe: (fn) => { onEvent = fn; return () => {} },
@@ -50,8 +50,7 @@ function mount(repos, { fetch = async () => ({ ok: false }), stateChanged = () =
     select(key) { selected = key; onSelect() },
     change(snapshot) { repos.set(selected, snapshot); onEvent() },
     render() { registration(slotProps).props.onLoad(); return output.at(-1) },
-    renderLoginCall(action) { return passwordCard({ phase: 'start', block: { argsRaw: JSON.stringify({ action }) } }) },
-    renderPasswordCard(meta) { return passwordCard({ phase: 'result', block: { meta } }) },
+    renderLogin(phase, meta) { return loginView({ phase, block: { meta } }) },
     async loadOlder() {
       onMessage({ source: frame, origin: window.location.origin, data: { type: 'model-deployment:older-scripts' } })
       await Promise.resolve()
@@ -79,38 +78,19 @@ test('侧栏不依赖不存在的 sessionId 属性，并向工作台发送当前
   assert.equal(panel.render().model, undefined)
 })
 
-test('对话密码卡片走原生工具视图，连接完成通知机器工作台刷新', () => {
+test('SSH 登录视图只显示状态，连接完成通知机器工作台刷新', () => {
   const entries = []
   const panel = mount(new Map([['session', { entries }]]))
-  assert.equal(panel.renderLoginCall('request').children[0], '正在检查 SSH 连接…')
-  assert.equal(panel.renderLoginCall('wait').children[0], '等待填写 SSH 登录卡片…')
-  const pending = { status: 'awaiting-credentials', token: 'fixture-token', requestId: 'fixture-request' }
-  const card = panel.renderPasswordCard({ modelDeploymentSshLogin: pending })
-  assert.equal(card.type.name, 'SshPasswordCard')
-  assert.equal(card.props.request, pending)
+  assert.equal(panel.renderLogin('start').children[0], '正在检查 SSH 连接…')
+  const failed = { modelDeploymentSshLogin: { status: 'failed', failed: [{ hostname: 'node', port: 22, error: '未能匹配' }] } }
+  const view = panel.renderLogin('result', failed)
+  assert.equal(view.type, 'div')
+  assert.equal(view.children[0], 'SSH 登录失败')
+  assert.equal(view.children[1].children[0][0].children[0], 'node:22 · 未能匹配')
   const login = result(4, { modelDeploymentSshLogin: { status: 'ready', machines: [{ target: 'fixture-target' }] } })
   entries.push(login)
   panel.change({ entries, change: { kind: 'append', entries: [login] } })
   assert.equal(panel.render().sshConnectionRevision, 4)
-  assert.equal(panel.render().token, undefined)
-})
-
-test('密码卡片根据 HTTP 状态解释纯文本错误响应', async () => {
-  for (const [status, expectedState, message] of [
-    [401, 'unavailable', /重新登录/], [403, 'unavailable', /无权/], [410, 'expired', /已结束或过期/],
-  ]) {
-    const updates = []
-    const panel = mount(new Map([['session', { entries: [] }]]), {
-      fetch: async () => new Response('fixture plain text', { status }),
-      stateChanged: (value) => updates.push(value),
-    })
-    const pending = { status: 'awaiting-credentials', token: 'fixture-token', expiresAt: Date.now() + 60_000 }
-    const card = panel.renderPasswordCard({ modelDeploymentSshLogin: pending })
-    card.type(card.props)
-    await new Promise((resolve) => setImmediate(resolve))
-    assert.equal(updates[0], expectedState)
-    assert.match(updates[1], message)
-  }
 })
 
 test('一次同步十台机器，更正一台时保留其余机器，并按会话恢复清单', () => {

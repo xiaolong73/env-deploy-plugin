@@ -19,10 +19,9 @@ import { registerDeploymentPreviewTool } from './tools/deployment-preview.js'
 import { registerMachineProbeTool } from './tools/machine-probe-tool.js'
 import { createMetricsSampler } from './service/metrics-sampler.js'
 import { metricsResource } from './infrastructure/http/metrics-resource.js'
-import { sshConnectionsResource, sshLoginHandler } from './infrastructure/http/ssh-connections-resource.js'
+import { sshConnectionsResource } from './infrastructure/http/ssh-connections-resource.js'
 import { ownerResource } from './infrastructure/http/workbench-access.js'
 import { createSshService } from './infrastructure/ssh/ssh-service.js'
-import { createSshLoginRequests } from './service/ssh-login.js'
 import { registerSshLoginTool } from './tools/ssh-login-tool.js'
 import { registerScriptPreviewTool } from './tools/script-preview.js'
 import { liveLogResponse, registerLogWatchTool, registerRealLogQuery } from './tools/live-log-tools.js'
@@ -112,10 +111,7 @@ export async function apply(ctx) {
   ctx.effect(() => () => ssh.dispose())
   const { dispose: _dispose, listConnections, registerConnection, ...sshOperations } = ssh
   ctx.provide('modelDeploymentSsh', Object.freeze(sshOperations))
-  const sshLogins = createSshLoginRequests({ registerConnection })
-  ctx.effect(() => () => sshLogins.clear())
-  ctx.effect(() => registerSshLoginTool(ctx, sshLogins, listConnections))
-  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/ssh-login`, handler: sshLoginHandler(sshLogins) }))
+  ctx.effect(() => registerSshLoginTool(ctx, { registerConnection, listConnections }))
   const metrics = createMetricsSampler({ run: ssh.run })
   ctx.effect(() => () => metrics.clear())
   registerAscendTool(ctx, lookupDeployment)

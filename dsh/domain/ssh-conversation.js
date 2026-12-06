@@ -1,4 +1,5 @@
-const passwordField = /(?:^|[ \t,，;；])(?:\*\*)?(?:(?:ssh|登录)[ \t]*)?(?:密码|口令|\bpassword\b|\bpasswd\b)(?:\*\*)?[ \t]*(?:[:：=是为][ \t]*)?(?:`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)'|([!-~]+))/gim
+// Treat commas and semicolons before prose as separators for unquoted values.
+const passwordField = /(?:^|[ \t,，;；])(?:\*\*)?(?:(?:ssh|登录)[ \t]*)?(?:密码|口令|\bpassword\b|\bpasswd\b)(?:\*\*)?[ \t]*(?:[:：=是为][ \t]*)?(?:`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)'|([!-~]+?)(?=$|[^!-~]|[,;](?=[ \t]+\S|[\u3400-\u9fff])))/gim
 const accountField = /(?:^|[ \t,，;；])(?:\*\*)?(?:ssh[ \t]*)?(?:用户(?:名)?|账号|帐号|账户|帐户|\busername\b|\buser\b)(?:\*\*)?[ \t]*[:：=]?[ \t]*`?([a-z0-9_][\w.-]{0,63})/gim
 const portField = /(?:^|[ \t,，;；])(?:-p[ \t]+|(?:\*\*)?(?:ssh[ \t]*)?(?:端口|\bport\b)(?:\*\*)?[ \t]*[:：=]?[ \t]*)(\d+)(?!\d)/gim
 const endpointField = /(?:\b[a-z0-9_][\w.-]*@([a-z0-9][\w.-]*)|\b((?:\d{1,3}\.){3}\d{1,3})\b|(?:^|[ \t,，;；])(?:主机(?:名)?|地址|\bhostname\b|\bhost\b|\bip\b)[ \t]*[:：=][ \t]*`?([a-z0-9][\w.-]*))/gim
