@@ -6,7 +6,7 @@ import { TestingPanel } from './TestingPanel'
 import { OfficialPlan } from './OfficialPlan'
 import { officialVersions } from '../../dsh/shared/ascend-versions.js'
 import { version as pluginVersion } from '../../package.json'
-import type { AgentRequest, Destination, Snapshot } from './model'
+import type { AgentRequest, Destination, Script, Snapshot } from './model'
 import { formatLogEvidence, pendingModelSnapshot } from './model'
 import { copyText } from './ui'
 import type { SessionOperationsData } from './SessionOperations'
@@ -24,7 +24,7 @@ function App({ embedded }: { embedded: boolean }) {
   const [operations, setOperations] = useState<SessionOperationsData>()
   const [realTask, setRealTask] = useState<RealDeploymentTask>()
   const [sessionPreview, setSessionPreview] = useState<{ seq: number; plan: DeploymentPlanPreview }>()
-  const [formPreview, setFormPreview] = useState<{ key: string; sessionSeq?: number; plan: DeploymentPlanPreview }>()
+  const [formPreview, setFormPreview] = useState<{ key: string; sessionSeq?: number; plan: DeploymentPlanPreview; scripts: Script[] }>()
   const [official, setOfficial] = useState<OfficialSelection | undefined>(() => embedded && initialSection && initialOfficialModel
     ? { model: initialOfficialModel, version: initialVersion, section: initialSection } : undefined)
   const [registeredModel, setRegisteredModel] = useState<string>()
@@ -43,8 +43,9 @@ function App({ embedded }: { embedded: boolean }) {
   const officialSource = official?.source ?? matchingOfficial?.source
   const pending = pendingModel ? pendingModelSnapshot(pendingModel) : undefined
   const currentReal = realTask?.model === pendingModel ? realTask : undefined
+  const documentPreview = formPreview?.key === officialKey ? formPreview : undefined
   const previewPlan = !currentReal?.plan
-    ? (formPreview?.key === officialKey && formPreview.sessionSeq === sessionPreview?.seq ? formPreview.plan : sessionPreview?.plan)
+    ? (documentPreview && documentPreview.sessionSeq === sessionPreview?.seq ? documentPreview.plan : sessionPreview?.plan)
     : undefined
   const taskPlan = useMemo(() => realDeploymentPlan(currentReal, previewPlan), [currentReal, previewPlan])
   const [realStatus, realLabel] = currentReal?.status === 'awaiting-approval' && currentReal.approvalState === 'approved'
@@ -56,14 +57,13 @@ function App({ embedded }: { embedded: boolean }) {
   const displaySnapshot: Snapshot | undefined = pending && {
     ...pending,
     plan: { ...pending.plan, ...taskPlan,
+      scripts: documentPreview?.scripts ?? pending.plan.scripts,
       sources: official && officialSource ? [{ name: `vLLM Ascend ${official.version}`, section: official.section, url: officialSource }] : [],
       parameters: { ...(official && { '官方文档版本': official.version }), ...taskPlan.parameters },
       framework: currentReal?.framework ?? (official ? official.framework ?? ascendFramework : ''),
       mode: taskPlan.mode || currentReal?.deploymentMode || official?.deploymentMode || matchingOfficial?.mode || '' },
     runtime: { ...pending.runtime, status: realStatus, statusLabel: realLabel,
-      elapsed: currentReal ? realDeploymentElapsed(currentReal, now) : '',
-      verification: currentReal?.steps?.verify?.detail ?? (currentReal?.status === 'succeeded'
-        ? currentReal.outcomeEvidence ?? '真实部署任务已记录推理验证通过。' : pending.runtime.verification) },
+      elapsed: currentReal ? realDeploymentElapsed(currentReal, now) : '' },
   }
 
   useEffect(() => {
@@ -110,9 +110,9 @@ function App({ embedded }: { embedded: boolean }) {
 
   const analysisEvidence = analysis?.logs?.map(formatLogEvidence).join('\n\n')
   const version = <span className="workbench-version" title={`模型部署插件 v${pluginVersion}`}>v{pluginVersion}</span>
-  const selectedPlan = official
+  const scriptPreparation = official
     ? <OfficialPlan key={officialKey} {...official} onMode={resolveMode}
-        onPreview={currentReal?.plan ? undefined : (plan) => setFormPreview({ key: officialKey, sessionSeq: sessionPreview?.seq, plan })} />
+        onPreview={(plan, scripts) => setFormPreview({ key: officialKey, sessionSeq: sessionPreview?.seq, plan, scripts })} />
     : undefined
 
   return <div className={`app${embedded ? ' app-embedded' : ''}`}>
@@ -141,7 +141,7 @@ function App({ embedded }: { embedded: boolean }) {
             <p className="session-data-notice" role="status">{!embedded || sessionConnected === false ? '请在 DSH 部署会话中打开此工作台。'
               : sessionConnected === undefined ? '正在同步 DSH 会话数据…'
                 : '当前会话暂无部署记录。'}</p>}
-          <DeploymentPanel snapshot={displaySnapshot} selectedPlan={selectedPlan} destination={navigation.destination} navigationId={navigation.id} navigate={navigate}
+          <DeploymentPanel snapshot={displaySnapshot} scriptPreparation={scriptPreparation} destination={navigation.destination} navigationId={navigation.id} navigate={navigate}
             askAgent={askAgent} operations={operations} realTask={currentReal} previewPlan={previewPlan} loadSavedConnections={embedded && sessionConnected === true} />
         </div>
         <div className="workbench-view" id="testing-workbench-view" hidden={workbench !== 'testing'}>

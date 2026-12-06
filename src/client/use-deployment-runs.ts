@@ -11,6 +11,7 @@ export interface DeploymentRun {
   planVersion?: number
   deploymentStage?: 'approved' | 'upload' | 'launch' | 'readiness' | 'verify'
   stageEvidence?: string
+  model?: string
   status: 'connecting' | 'running' | 'succeeded' | 'failed' | 'disconnected' | 'timed-out' | 'cancelled'
   startedAt: string | number
   finishedAt?: string | number

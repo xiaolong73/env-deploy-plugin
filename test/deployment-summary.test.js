@@ -9,7 +9,7 @@ import { registerDeploymentTaskTool } from '../dsh/tools/deployment-task-tool.js
 import { openTaskStore } from '../dsh/infrastructure/storage/task-store.js'
 import { realDeploymentElapsed, realDeploymentHistory, realDeploymentPlan, realDeploymentReview } from '../src/client/real-deployment-summary.ts'
 import { deploymentStages } from '../src/client/deployment-stages.ts'
-import { machinesComplete, preparedDeploymentPreview } from '../src/client/deployment-preparation.ts'
+import { machinesComplete, preparedDeploymentPreview, preparedDocumentScripts, prepareSnippet } from '../src/client/deployment-preparation.ts'
 import { machineLabels, machineName } from '../src/client/machine-name.js'
 import { validateDeploymentPlan, validateDeploymentPreview } from '../dsh/domain/deployment-plan.js'
 
@@ -52,6 +52,17 @@ test('机器显示优先采用 IP，历史 ID 和 SSH 别名继续指向同一�
   const label = machineLabels([machine, { target: 'node', hostname: 'previous-hostname' }])
   for (const id of [machine.id, machine.target, machine.ssh]) assert.equal(label(id), machine.address)
   assert.equal(machine.target, 'node')
+})
+
+test('文档脚本文件列表使用已绑定参数的正文，并保留来源', () => {
+  const snippet = { id: 'example:1', title: '启动推理服务', url: 'https://example.com/deploy#start', language: 'bash',
+    reference: '文件 start.sh', text: 'vllm serve <MODEL_PATH>' }
+  const text = prepareSnippet(snippet, { '<MODEL_PATH>': '/data/models/chat' })
+  const files = preparedDocumentScripts('Org/Model', [{ ...snippet, text }])
+  assert.deepEqual(files, [{
+    id: 'document:example:1', name: 'start.sh', document: { title: snippet.title, url: snippet.url },
+    machineIds: [], versions: [{ id: 'preview', body: 'vllm serve /data/models/chat\n' }],
+  }])
 })
 
 test('真实部署保存同一 ID 和起止时间，并与其他会话及日志任务隔离', async () => {

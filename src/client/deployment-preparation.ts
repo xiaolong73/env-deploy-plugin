@@ -1,4 +1,5 @@
 import type { DeploymentPlanPreview } from './real-deployment-summary'
+import type { Script } from './model'
 import { validIPv4 } from './machine-name.js'
 
 export interface DeploymentSnippet {
@@ -165,6 +166,16 @@ export function prepareSnippet(snippet: DeploymentSnippet, values: Record<string
     const field = fieldFor(token, snippet)
     return field && validEnvironmentValue(field, values[field.key] ?? '') ? values[field.key].trim() : token
   })
+}
+
+export function preparedDocumentScripts(model: string, snippets: DeploymentSnippet[]): Script[] {
+  return snippets.map((snippet, index) => ({
+    id: `document:${snippet.id}`,
+    name: snippetFileName(model, snippet, index),
+    document: { title: snippet.title, url: snippet.url },
+    machineIds: [],
+    versions: [{ id: 'preview', body: `${snippet.text}\n` }],
+  }))
 }
 
 export function snippetFileName(model: string, snippet: DeploymentSnippet, index: number) {

@@ -24,7 +24,7 @@ export function orderedRuns(runs: DeploymentRun[]) {
     || epoch(b.finishedAt ?? b.startedAt) - epoch(a.finishedAt ?? a.startedAt))
 }
 
-function duration(run: DeploymentRun, sampledAt: number | undefined) {
+export function runDuration(run: DeploymentRun, sampledAt: number | undefined) {
   const end = run.finishedAt ?? (isActiveRun(run) ? sampledAt : undefined)
   if (end == null) return '—'
   const seconds = Math.floor(Math.max(0, epoch(end) - epoch(run.startedAt)) / 1000)
@@ -72,7 +72,7 @@ export function RunList({ runs, sampledAt, navigate, labelMachine, showOutput = 
       </div>
       <dl className="run-metadata">
         <div><dt>机器</dt><dd className="mono">{labelMachine(run.target)}</dd></div>
-        <div><dt>运行时长</dt><dd>{duration(run, sampledAt)}</dd></div>
+        <div><dt>运行时长</dt><dd>{runDuration(run, sampledAt)}</dd></div>
         <div><dt>退出码</dt><dd className="mono">{run.exitCode ?? '—'}</dd></div>
         <div className="run-path"><dt>{run.kind === 'deployment' ? '任务阶段' : '脚本路径'}</dt><dd className="mono">{run.path || '—'}</dd></div>
       </dl>

@@ -47,6 +47,7 @@ export interface SingleNodeScriptPreview {
 
 export interface Script extends ScriptLocation {
   singleNode?: SingleNodeScriptPreview
+  document?: { title: string; url: string }
   remotePath?: string
   id: string
   name: string
@@ -170,7 +171,7 @@ export type LogFilter = Partial<{
 }>
 
 export type Destination =
-  | { tab: 'overview'; section?: string }
+  | { tab: 'overview' }
   | { tab: 'machines' }
   | { tab: 'scripts'; scriptId?: string }
   | { tab: 'monitoring'; machineId?: string }

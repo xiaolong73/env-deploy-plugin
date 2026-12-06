@@ -3,10 +3,11 @@ import { ArrowLeft, ArrowRight, Download } from 'lucide-react'
 import { MachineForm, ResourcesForm } from './DeploymentInputs'
 import {
   deploymentChecklist, environmentFields, fieldMachines, imageConfirmed, machinesComplete, machineRoleLabels, newMachine,
-  preparedDeploymentPreview, prepareSnippet, resolveEnvironment, snippetFileName, validEnvironmentValue, weightPathField, weightsConfirmed,
+  preparedDeploymentPreview, preparedDocumentScripts, prepareSnippet, resolveEnvironment, snippetFileName, validEnvironmentValue, weightPathField, weightsConfirmed,
   type DeploymentResources, type DeploymentSnippet, type ResourceCandidates,
 } from './deployment-preparation'
 import type { DeploymentPlanPreview } from './real-deployment-summary'
+import type { Script } from './model'
 
 const steps = {
   machines: { number: 1, title: '填写目标机器', detail: '请提供实际部署机器的角色、IPv4、网卡和可用 NPU。' },
@@ -33,7 +34,7 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
   disaggregated: boolean
   prerequisites?: ReactNode
   onClose: () => void
-  onPreview?: (plan: DeploymentPlanPreview) => void
+  onPreview: (plan: DeploymentPlanPreview, scripts: Script[]) => void
 }) {
   const [selection, setSelection] = useState<string[]>(() => snippets.length === 1 ? [snippets[0].id] : [])
   const [machines, setMachines] = useState(() => disaggregated
@@ -72,7 +73,6 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
   function exportChecklist() {
     if (!approved || !complete) return
     downloadText(deploymentChecklist(model, version, source, prepared, machines, resources, candidates), `${model.replace(/[^A-Za-z0-9_.-]/g, '-')}-deployment.md`, 'text/markdown;charset=utf-8')
-    onPreview?.(preparedDeploymentPreview(machines, resources))
     setExported(true)
   }
 
@@ -108,7 +108,10 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
       onBack={() => changeStep('machines')} onContinue={() => changeStep('configure')} />}
     {step === 'configure' ? <form onSubmit={(event) => {
       event.preventDefault()
-      if (complete) changeStep('review')
+      if (!complete) return
+      const files = selected.map((snippet) => ({ ...snippet, text: prepareSnippet(snippet, values) }))
+      onPreview(preparedDeploymentPreview(machines, resources), preparedDocumentScripts(model, files))
+      changeStep('review')
     }}>
       <fieldset className="preparation-choices">
         <legend>选择部署片段</legend>
@@ -159,7 +162,8 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
         <div><dt>镜像</dt><dd>{resources.imageAction === 'pull' ? '拉取' : '复用'} {resources.image}</dd></div>
         <div><dt>权重</dt><dd>{resources.weightAction === 'download' ? `下载 ${resources.weightSource}` : '复用'} · {resources.weightRevision} · {resources.weightFormat} · {resources.weightPath}</dd></div>
       </dl>
-      {prepared.map((snippet, index) => <details className="preparation-code" key={snippet.id} open>
+      <a href="#script-files" className="text-button">查看脚本文件列表 <ArrowRight size={14} /></a>
+      {prepared.map((snippet, index) => <details className="preparation-code" key={snippet.id}>
         <summary>{snippet.title}</summary>
         {snippet.reference && <p>{snippet.reference}</p>}
         <div className="preparation-code-actions">
@@ -176,7 +180,7 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
         <button className="secondary-button" type="button" onClick={() => changeStep('configure')}>修改配置</button>
         <button className="primary-button" type="button" disabled={!approved} onClick={exportChecklist}><Download size={15} />确认并导出部署清单</button>
       </footer>
-      {exported && <p role="status">{onPreview ? '已导出清单，并同步方案预览到总览。' : '已生成下载。请按原文章节核对执行顺序和前置依赖。'}</p>}
+      <p role="status">{exported ? '已导出清单。' : '脚本与配置已同步到文件列表。'}</p>
     </div>}
   </section>
 }

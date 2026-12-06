@@ -5,7 +5,6 @@ import {
 } from '@xyflow/react'
 import { Activity, ArrowUpRight, Cpu, Network, Server, Terminal, X } from 'lucide-react'
 import type { Component, Connection, DeploymentPlan, Destination } from './model'
-import type { SessionOperationsData } from './SessionOperations'
 import type { MachineLabel } from './machine-name.js'
 import { Badge } from './ui'
 import '@xyflow/react/dist/style.css'
@@ -89,9 +88,9 @@ function createLayout(components: Component[], connections: Connection[]) {
   }))
 }
 
-export function Topology({ plan, navigate, savedPlan, preview, registered, labelMachine }: {
+export function Topology({ plan, navigate, preview, labelMachine }: {
   plan: DeploymentPlan; navigate: (destination: Destination) => void
-  savedPlan: boolean; preview?: boolean; registered?: SessionOperationsData['machines']
+  preview?: boolean
   labelMachine: MachineLabel
 }) {
   const [selectedId, setSelectedId] = useState<string>()
@@ -134,20 +133,6 @@ export function Topology({ plan, navigate, savedPlan, preview, registered, label
     }]
   })
 
-  if (!savedPlan && !preview) return <section className="surface topology-card" id="topology" aria-labelledby="topology-title">
-    <header className="card-header">
-      <div className="card-title"><Server size={18} /><h3 id="topology-title">已登记机器</h3></div>
-      <span className="version-chip">非部署拓扑</span>
-    </header>
-    <p className="slot-empty">{registered?.length ? '以下仅为当前会话登记的机器，尚无方案分配或连接。' : '尚未登记目标机器，也没有已保存的部署拓扑。'}</p>
-    {Boolean(registered?.length) && <ul className="operation-content operation-machines topology-inventory">
-      {registered?.map((machine) => <li key={machine.target}>
-        <h3>{labelMachine(machine.target)}</h3>
-        <small className="mono muted">{[machine.npuModel, machine.npuCount === undefined ? undefined : `${machine.npuCount} 张 NPU`].filter(Boolean).join(' · ')}</small>
-      </li>)}
-    </ul>}
-  </section>
-
   return <section className="surface topology-card" id="topology" aria-labelledby="topology-title">
     <header className="card-header">
       <div className="card-title"><Network size={18} /><h3 id="topology-title">部署拓扑</h3></div>
@@ -175,7 +160,7 @@ export function Topology({ plan, navigate, savedPlan, preview, registered, label
       >
         <Background gap={17} size={1.1} color="#cfd3d6" />
         <Controls position="top-right" showInteractive={false} aria-label="拓扑缩放" />
-      </ReactFlow> : <div className="empty">{(savedPlan || plan.version) ? '部署方案中暂无组件' : '尚未制定部署方案'}</div>}
+      </ReactFlow> : <div className="empty">部署方案中暂无组件</div>}
       {selected && <div className="topology-detail">
         <div className="topology-detail-title">
           <strong>{selected.placements.length === 1 ? labelMachine(selected.placements[0].machineId) : selected.name}</strong><small>{selected.endpoint}</small>

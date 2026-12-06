@@ -4,6 +4,7 @@ import { DeploymentPreparation } from './DeploymentPreparation'
 import type { DeploymentSnippet } from './deployment-preparation'
 import type { ResourceCandidates } from './deployment-preparation'
 import type { DeploymentPlanPreview } from './real-deployment-summary'
+import type { Script } from './model'
 import { copyText } from './ui'
 import { officialDeploymentMode } from '../../dsh/shared/official-summary.js'
 
@@ -96,7 +97,7 @@ function deploymentSnippets(sections: Section[]): DeploymentSnippet[] {
 
 export function OfficialPlan({ model, section, version, onMode, onPreview }: {
   model: string; section: string; version: string; onMode?: (mode: string, source: string) => void
-  onPreview?: (plan: DeploymentPlanPreview) => void
+  onPreview: (plan: DeploymentPlanPreview, scripts: Script[]) => void
 }) {
   const [result, setResult] = useState<PlanResult>()
   const [error, setError] = useState('')
@@ -120,7 +121,7 @@ export function OfficialPlan({ model, section, version, onMode, onPreview }: {
   const snippets = result?.status === 'selected' ? deploymentSnippets(result.sections) : []
   const hardwareNotes = result?.status === 'selected' ? result.setup.filter(({ title }) => /硬件|前提条件|prerequisites/i.test(title)) : []
   return <section className="official-plan" aria-labelledby="official-title">
-    <header className="tab-page-heading"><h2 id="official-title">官方部署方案</h2></header>
+    <header className="tab-page-heading"><h2 id="official-title">从文档配置脚本</h2></header>
     {error ? <article className="surface official-summary" role="alert"><p>{error}</p>
       <button type="button" className="secondary-button" onClick={() => { setError(''); setAttempt(attempt + 1) }}>重新读取</button>
     </article> : !result ? <p role="status">正在读取「{model}」的官方方案…</p>

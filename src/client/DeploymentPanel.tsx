@@ -9,7 +9,7 @@ import { Scripts } from './Scripts'
 import { emptySnapshot } from './model'
 import { WorkbenchTabs } from './WorkbenchTabs'
 import { Badge } from './ui'
-import { BatchDistribution, DistributionFiles, Machines, sessionMachines, type SessionOperationsData, type SshConnection } from './SessionOperations'
+import { BatchDistribution, DistributionFiles, Machines, PlanDistribution, sessionMachines, type SessionOperationsData, type SshConnection } from './SessionOperations'
 import { useDeploymentRuns } from './use-deployment-runs'
 import type { DeploymentPlanPreview, RealDeploymentTask } from './real-deployment-summary'
 import { machineIp, machineLabels } from './machine-name.js'
@@ -24,9 +24,9 @@ export const tabs = [
 
 const noConnections: SshConnection[] = []
 
-export function DeploymentPanel({ snapshot, selectedPlan, destination, navigationId, navigate, askAgent, operations, realTask, previewPlan, loadSavedConnections = false }: {
+export function DeploymentPanel({ snapshot, scriptPreparation, destination, navigationId, navigate, askAgent, operations, realTask, previewPlan, loadSavedConnections = false }: {
   snapshot?: Snapshot
-  selectedPlan?: ReactNode
+  scriptPreparation?: ReactNode
   destination: Destination
   navigationId: number
   navigate: (destination: Destination) => void
@@ -130,16 +130,8 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
       : { localPath: path, machineIds: [] }),
   })) ?? []
   useEffect(() => {
-    const element = scroll.current
-    if (!element) return
-    const section = destination.tab === 'overview' && destination.section
-      ? element.querySelector<HTMLElement>(`#${CSS.escape(destination.section)}`)
-      : null
-    if (section) {
-      if (section instanceof HTMLDetailsElement) section.open = true
-      section.scrollIntoView({ block: 'start', behavior: 'smooth' })
-    } else element.scrollTop = 0
-  }, [destination, navigationId])
+    if (scroll.current) scroll.current.scrollTop = 0
+  }, [navigationId])
 
   return <main className="deployment-panel" aria-labelledby="deployment-workbench-link">
     <div className="panel-header">
@@ -149,15 +141,16 @@ export function DeploymentPanel({ snapshot, selectedPlan, destination, navigatio
     <div className="panel-scroll" ref={scroll} id="deployment-tab-panel" role="tabpanel" aria-labelledby={`tab-${destination.tab}`}>
       <div className="panel-container">
         <div hidden={destination.tab !== 'overview'}>
-          <Overview snapshot={view} selectedPlan={selectedPlan}
+          <Overview snapshot={view} hasOfficialSelection={Boolean(scriptPreparation)}
             navigate={navigate} operations={viewOperations} realTask={realTask}
-            previewPlan={previewPlan} runMonitor={runMonitor} labelMachine={labelMachine} />
+            hasPlanPreview={Boolean(previewPlan)} runMonitor={runMonitor} labelMachine={labelMachine} />
         </div>
         <Fragment key={navigationId}>
           {destination.tab === 'machines' && <Machines operations={viewOperations} snapshot={snapshot} realPlan={Boolean(realTask?.plan)} preview={Boolean(previewPlan)} />}
           {destination.tab === 'scripts' && <div className="tab-content">
-            <Scripts plan={view.plan} localScripts={localScripts}
+            <Scripts plan={view.plan} localScripts={localScripts} scriptPreparation={scriptPreparation}
               initialScriptId={destination.scriptId} navigate={navigate} runMonitor={runMonitor} olderScripts={operations?.olderScripts} labelMachine={labelMachine} />
+            {realTask?.plan?.distribution?.length ? <PlanDistribution targets={realTask.plan.distribution} labelMachine={labelMachine} /> : null}
             {operations?.batchDelivery && <BatchDistribution batch={operations.batchDelivery} task={realTask} labelMachine={labelMachine} />}
             <section className="surface" aria-label="单机分发文件">
               <header className="card-header"><h3>单机分发文件</h3>{standalone && <Badge status={standalone[0]}>{standalone[1]}</Badge>}</header>

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { ArrowRight, Check, ChevronRight, Clipboard, FileCode2 } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { ArrowRight, ArrowUpRight, Check, ChevronDown, ChevronRight, Clipboard, FileCode2 } from 'lucide-react'
 import { scriptLocationLabel, type DeploymentPlan, type Destination, type Script } from './model'
 import { copyText } from './ui'
 import { orderedRuns, RunList, RunLoadStatus } from './DeploymentRuns'
@@ -19,9 +19,10 @@ function HighlightedLine({ line }: { line: string }) {
   })}</>
 }
 
-export function Scripts({ plan, localScripts, initialScriptId, navigate, runMonitor, olderScripts, labelMachine }: {
+export function Scripts({ plan, localScripts, scriptPreparation, initialScriptId, navigate, runMonitor, olderScripts, labelMachine }: {
   plan: DeploymentPlan
   localScripts: Script[]
+  scriptPreparation?: ReactNode
   initialScriptId?: string
   navigate: (destination: Destination) => void
   runMonitor: DeploymentRuns
@@ -33,7 +34,8 @@ export function Scripts({ plan, localScripts, initialScriptId, navigate, runMoni
   const [copyStatus, setCopyStatus] = useState('')
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [historyError, setHistoryError] = useState('')
-  const scripts = [...localScripts, ...plan.scripts]
+  const [preparationLoaded, setPreparationLoaded] = useState(false)
+  const scripts = [...plan.scripts, ...localScripts]
   const script = scripts.find((item) => item.id === scriptId) ?? scripts[0]
   const runs = orderedRuns(runMonitor.runs)
   const version = script?.versions.find((item) => item.id === versionId) ?? script?.versions[0]
@@ -52,6 +54,12 @@ export function Scripts({ plan, localScripts, initialScriptId, navigate, runMoni
 
   return <div className="tab-content">
     <header className="tab-page-heading"><h2>部署脚本</h2></header>
+    {scriptPreparation && <details className="disclosure" onToggle={(event) => {
+      if (event.target === event.currentTarget && event.currentTarget.open) setPreparationLoaded(true)
+    }}>
+      <summary>从文档配置脚本 <ChevronDown size={15} aria-hidden="true" /></summary>
+      {preparationLoaded && <div className="disclosure-content">{scriptPreparation}</div>}
+    </details>}
     <section className="surface" aria-labelledby="script-runs-title">
       <header className="card-header"><h3 id="script-runs-title">脚本执行记录</h3></header>
       <div className="progress-content">
@@ -60,7 +68,7 @@ export function Scripts({ plan, localScripts, initialScriptId, navigate, runMoni
           : runMonitor.sampledAt !== undefined && <p className="run-notice">暂无真实脚本执行记录。</p>}
       </div>
     </section>
-    <section className="surface script-workspace">
+    <section className="surface script-workspace" id="script-files" tabIndex={-1}>
       <aside className="script-list" aria-label="脚本列表">
         <div className="list-heading"><FileCode2 size={17} /><strong>脚本文件</strong><span>{scripts.length}</span></div>
         {!scripts.length && <p className="slot-empty">暂无部署脚本</p>}
@@ -72,7 +80,7 @@ export function Scripts({ plan, localScripts, initialScriptId, navigate, runMoni
             setCopyStatus('')
           }}>
             <span><FileCode2 size={16} /><b className="mono">{item.name}</b><ChevronRight size={13} /></span>
-            {item.localPath ? <small>{item.localPath}</small> : <>
+            {item.document ? <small>{item.document.title}</small> : item.localPath ? <small>{item.localPath}</small> : <>
               <small>{component ? `${component.role} · ` : ''}{targets(item)}</small>
               <small>{item.singleNode ? '单机部署 · 脚本预览' : scriptLocationLabel(item)}</small>
             </>}
@@ -87,7 +95,10 @@ export function Scripts({ plan, localScripts, initialScriptId, navigate, runMoni
       </aside>
       <div className="code-workspace">
         <header className="code-header">
-          <div><h3 className="mono">{script?.name ?? '脚本预览'}</h3><small>{script?.localPath ?? (script ? `${targets(script)} · ${scriptLocationLabel(script)}` : '暂无选中脚本')}</small>
+          <div><h3 className="mono">{script?.name ?? '脚本预览'}</h3>
+            {script?.document
+              ? <a className="text-button" href={script.document.url} target="_blank" rel="noreferrer">查看原文章节 <ArrowUpRight size={13} /></a>
+              : <small>{script?.localPath ?? (script ? `${targets(script)} · ${scriptLocationLabel(script)}` : '暂无选中脚本')}</small>}
             {script?.singleNode && <div className="muted" style={{ overflowWrap: 'anywhere' }}>
               <div>计划写入：<span className="mono">{script.remotePath}</span></div>
               <div>SHA-256：<span className="mono">{script.singleNode.sha256}</span></div>
@@ -101,7 +112,7 @@ export function Scripts({ plan, localScripts, initialScriptId, navigate, runMoni
             }}>
               {!version && <option value="">暂无版本</option>}
               {script?.versions.map((item, index, versions) => <option key={item.id} value={item.id}>
-                {script.singleNode ? '生成版本' : script.localPath ? `版本 ${versions.length - index}${index === 0 ? '（最新）' : ''}` : item.id}
+                {script.singleNode ? '生成版本' : script.document ? '配置预览' : script.localPath ? `版本 ${versions.length - index}${index === 0 ? '（最新）' : ''}` : item.id}
               </option>)}
             </select>
             <button className="secondary-button" disabled={!version} onClick={async () => {
