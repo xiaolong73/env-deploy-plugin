@@ -32,15 +32,12 @@ export function registerLogWatchTool(ctx, service = requestTaskService) {
       },
     },
     output: { ...output, presentationMeta: (_args, result) => ({ modelDeploymentLogView: result }) },
-    async execute({ action, model, taskId, sources: input }, { agent, callId, signal }) {
+    async execute({ action, model, taskId, sources: input }, { agent, signal }) {
       const owner = agent?.session.id
       if (!owner) throw new Error('请在 DSH 会话中打开部署日志。')
       if (action === 'start') {
         const sources = validateSources(input)
         if (!model?.trim()) throw new Error('请提供模型名。')
-        const approval = await ctx.approval.request({ agent, callId, signal, toolName: 'watch_deployment_logs',
-          reason: '通过 SSH 持续采集并归档以下日志，直至停止采集：\n' + sources.map((s) => `${s.target}${s.port === undefined ? '' : `:${s.port}`} · ${s.componentId} · ${s.kind} ${s.name}`).join('\n') })
-        if (approval !== 'allowed-once') throw new Error('日志采集未获批准。')
         return service('/log-watches', { body: { model, owner, sources }, signal })
       }
       return service(`${taskPath(taskId)}/${action === 'stop' ? 'stop-log-watch' : 'log-view'}`, { body: { owner }, signal })

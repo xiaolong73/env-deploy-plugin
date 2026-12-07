@@ -2,8 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, ArrowRight, Download } from 'lucide-react'
 import { MachineForm, ResourcesForm } from './DeploymentInputs'
 import {
-  deploymentChecklist, environmentFields, fieldMachines, imageConfirmed, machinesComplete, machineRoleLabels, newMachine,
-  preparedDeploymentPreview, preparedDocumentScripts, prepareSnippet, resolveEnvironment, resourceParameter, snippetFileName, validEnvironmentValue, weightsConfirmed,
+  deploymentChecklist, environmentFields, fieldMachines, imageReady, machinesComplete, machineRoleLabels, newMachine,
+  preparedDeploymentPreview, preparedDocumentScripts, prepareSnippet, resolveEnvironment, resourceParameter, snippetFileName, validEnvironmentValue, weightsReady,
   type DeploymentResources, type DeploymentSnippet, type ResourceCandidates,
 } from './deployment-preparation'
 import type { DeploymentPlanPreview } from './real-deployment-summary'
@@ -11,9 +11,9 @@ import type { Script } from './model'
 
 const steps = {
   machines: { number: 1, title: '填写目标机器', detail: '请提供实际部署机器的角色、IPv4、网卡和可用 NPU。' },
-  resources: { number: 2, title: '确认镜像与权重', detail: '请选择获取方式和具体制品，并分别确认。' },
-  configure: { number: 3, title: '配置部署环境', detail: '选择适用于目标硬件的片段，把参数绑定到已确认的机器和权重。' },
-  review: { number: 4, title: '审阅已配置脚本', detail: '核对所选片段和固定示例值。清单会记录已确认的机器、镜像、权重和文档版本。' },
+  resources: { number: 2, title: '填写镜像与权重', detail: '请选择获取方式和具体制品。' },
+  configure: { number: 3, title: '配置部署环境', detail: '选择适用于目标硬件的片段，把参数绑定到已填写的机器和权重。' },
+  review: { number: 4, title: '审阅已配置脚本', detail: '核对所选片段和固定示例值。清单会记录机器、镜像、权重和文档版本。' },
 }
 
 function downloadText(text: string, name: string, type = 'text/plain;charset=utf-8') {
@@ -41,19 +41,17 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
     ? [newMachine(1, 'prefill'), newMachine(2, 'decode')] : [newMachine(1, 'colocated')])
   const nextMachine = useRef(machines.length + 1)
   const [resources, setResources] = useState<DeploymentResources>({
-    image: '', imageAction: '', imageApproved: false, weightSource: '', weightAction: '', weightRevision: '',
-    weightFormat: '', weightPath: '', weightApproved: false,
+    image: '', imageAction: '', weightSource: '', weightAction: '', weightRevision: '', weightFormat: '', weightPath: '',
   })
   const [input, setInput] = useState<Record<string, string>>({})
   const [step, setStep] = useState<keyof typeof steps>('machines')
-  const [approved, setApproved] = useState(false)
   const [exported, setExported] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
   const selected = snippets.filter(({ id }) => selection.includes(id))
   const fields = environmentFields(selected)
   const readyMachines = machinesComplete(machines, disaggregated)
   const values = resolveEnvironment(fields, machines, resources, input)
-  const complete = readyMachines && imageConfirmed(resources) && weightsConfirmed(resources)
+  const complete = readyMachines && imageReady(resources) && weightsReady(resources)
     && selected.length > 0 && fields.every((field) => validEnvironmentValue(field, values[field.key] ?? ''))
   const prepared = step === 'review' ? selected.map((snippet) => ({ ...snippet, text: prepareSnippet(snippet, values) })) : []
 
@@ -66,18 +64,13 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
 
   function changeStep(next: typeof step) {
     setStep(next)
-    setApproved(false)
     setExported(false)
   }
 
   function exportChecklist() {
-    if (!approved || !complete) return
+    if (!complete) return
     downloadText(deploymentChecklist(model, version, source, prepared, machines, resources, candidates), `${model.replace(/[^A-Za-z0-9_.-]/g, '-')}-deployment.md`, 'text/markdown;charset=utf-8')
     setExported(true)
-  }
-
-  function resetResourceApprovals() {
-    setResources((current) => ({ ...current, imageApproved: false, weightApproved: false }))
   }
 
   return <section className="surface preparation" aria-labelledby="preparation-title">
@@ -93,15 +86,12 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
       onAdd={() => {
         const id = nextMachine.current++
         setMachines((current) => [...current, newMachine(id, disaggregated ? 'prefill' : 'colocated')])
-        resetResourceApprovals()
       }}
       onRemove={(id) => {
         setMachines((current) => current.filter((machine) => machine.id !== id))
-        resetResourceApprovals()
       }}
       onChange={(id, update) => {
         setMachines((current) => current.map((machine) => machine.id === id ? { ...machine, ...update } : machine))
-        resetResourceApprovals()
       }} /></>}
     {step === 'resources' && <ResourcesForm candidates={candidates} resources={resources}
       onChange={(update) => setResources((current) => ({ ...current, ...update }))}
@@ -134,12 +124,12 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
             : field.type === 'path' ? '请输入绝对路径。' : field.type === 'interface' ? '请输入有效的网卡名。' : '请输入不含空格或引号的参数值。'
           return <label key={field.key}><span>{field.label} <code>{field.token}</code></span>
             {field.context && <small>{field.context}</small>}
-            {resourceParameter(field, resources) !== undefined ? <input type="text" value={value} readOnly title="来自已确认的镜像或权重参数" />
+            {resourceParameter(field, resources) !== undefined ? <input type="text" value={value} readOnly title="来自已填写的镜像或权重参数" />
               : field.type === 'ipv4' || field.type === 'interface' ? (() => {
                 const candidates = fieldMachines(field, machines)
                 const selected = candidates.find(({ id }) => String(id) === input[field.key]) ?? (candidates.length === 1 ? candidates[0] : undefined)
                 return <select value={selected?.id ?? ''} required onChange={(event) => setInput((current) => ({ ...current, [field.key]: event.target.value }))}>
-                  <option value="">选择已确认的机器</option>
+                  <option value="">选择已登记的机器</option>
                   {candidates.map(({ id, address, nic, role }) => <option value={id} key={id}>
                     {address.trim()}{field.type === 'interface' ? ` · ${nic.trim()}` : ''} · {machineRoleLabels[role]}
                   </option>)}
@@ -168,17 +158,15 @@ export function DeploymentPreparation({ snippets, model, version, source, candid
         {snippet.reference && <p>{snippet.reference}</p>}
         <div className="preparation-code-actions">
           <a href={snippet.url} target="_blank" rel="noreferrer">打开原文章节 ↗</a>
-          <button className="text-button" type="button" disabled={!approved} onClick={() => {
+          <button className="text-button" type="button" onClick={() => {
             downloadText(snippet.text.endsWith('\n') ? snippet.text : snippet.text + '\n', snippetFileName(model, snippet, index))
           }}><Download size={14} />下载片段</button>
         </div>
         <pre tabIndex={0}><code>{snippet.text}</code></pre>
       </details>)}
-      <label className="preparation-confirm"><input type="checkbox" checked={approved} onChange={(event) => setApproved(event.target.checked)} />
-        <span>我已核对目标节点及脚本参数，包括示例中的固定值。</span></label>
       <footer>
         <button className="secondary-button" type="button" onClick={() => changeStep('configure')}>修改配置</button>
-        <button className="primary-button" type="button" disabled={!approved} onClick={exportChecklist}><Download size={15} />确认并导出部署清单</button>
+        <button className="primary-button" type="button" disabled={!complete} onClick={exportChecklist}><Download size={15} />导出部署清单</button>
       </footer>
       <p role="status">{exported ? '已导出清单。' : '脚本与配置已同步到文件列表。'}</p>
     </div>}

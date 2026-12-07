@@ -54,6 +54,8 @@
 
 同状态写入不算迁移。迁移由存储层强制，拒绝时抛出中文错误。
 
+> 契约与内置工具的关注点不同：内置部署工具不再要求人工确认，保存方案后 `start` 直接从 `planning` 进入 `running`，脚本分发和执行也不产生 `awaiting-approval`。上面的状态机、`approval` 事件与 `POST /tasks/:id/approvals` 接口保留给直接调用任务契约的客户端。
+
 ## 事件信封
 
 ```json

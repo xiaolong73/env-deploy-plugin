@@ -134,7 +134,7 @@ export function Scripts({ plan, localScripts, scriptPreparation, initialScriptId
           ))}</code></pre> : <p className="slot-empty">暂无脚本内容</p>}
         </div>
         <footer className="code-footer">
-          <span className="muted">{script?.singleNode ? '预览不会上传或执行。部署须在当前对话完成审批。' : '脚本预览'}</span>
+          <span className="muted">{script?.singleNode ? '预览不会上传或执行。执行由部署工具直接进行。' : '脚本预览'}</span>
           <span>
             <button className="text-button" disabled={!script?.componentId} onClick={() => navigate({ tab: 'logs', filter: { componentId: script?.componentId, source: '模型服务' } })}>服务日志<ArrowRight size={13} /></button>
           </span>

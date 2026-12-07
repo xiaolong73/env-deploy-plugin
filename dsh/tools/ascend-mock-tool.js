@@ -123,14 +123,13 @@ export function registerAscendMockTool(ctx) {
   const jobs = new Map()
   return ctx.tools.register({
     name: 'mock_ascend_deployment',
-    description: '为真实 Agent 提供 vLLM Ascend 演练动作。inspect 接收 model 和 machines，每个目标只需 address，返回模拟主机名、IPv4、网卡和 NPU。然后依次调用 save_plan、prepare、deploy、verify。prepare 和 deploy 各要求 jobId、confirmed。status 返回当前状态与日志。演练不接受 SSH 凭据，探测与执行结果均为 MOCK。',
+    description: '为真实 Agent 提供 vLLM Ascend 演练动作。inspect 接收 model 和 machines，每个目标只需 address，返回模拟主机名、IPv4、网卡和 NPU。然后依次调用 save_plan、prepare、deploy、verify。status 返回当前状态与日志。演练不接受 SSH 凭据，探测与执行结果均为 MOCK。',
     parameters: object({
       action: choice('inspect', 'save_plan', 'prepare', 'deploy', 'verify', 'status'),
       model: string,
       machines: array(machineSchema),
       plan: planSchema,
       jobId: string,
-      confirmed: { type: 'boolean', description: '仅在用户明确确认当前 prepare 或 deploy 步骤后设为 true。' },
     }, ['action']),
     output: {
       schema: { type: 'object', additionalProperties: true },
@@ -140,7 +139,7 @@ export function registerAscendMockTool(ctx) {
         return { modelDeployment: plan ? { ...job, plan } : job }
       },
     },
-    execute({ action, model, machines, plan, jobId, confirmed }) {
+    execute({ action, model, machines, plan, jobId }) {
       if (action === 'inspect') {
         if (!model?.trim() || !machines?.length) throw new Error('inspect 需要模型 ID 和机器清单。')
         const inspected = inspectMachines(machines)
@@ -156,11 +155,8 @@ export function registerAscendMockTool(ctx) {
       if (!entry) throw new Error('未找到该模拟任务。请使用 inspect 返回的 jobId。')
       const { job } = entry
       if (action === 'status') return job
-      if ((action === 'prepare' || action === 'deploy') && confirmed !== true) {
-        throw new Error('请在对话中取得当前步骤的明确确认。')
-      }
       if (action === 'save_plan' && entry.plan && !isDeepStrictEqual(plan, entry.plan)) {
-        throw new Error('当前方案已保存。修改方案时请创建新任务并重新确认。')
+        throw new Error('当前方案已保存。修改方案时请创建新任务。')
       }
       if (job.evidence[action]) return job
       if (job.phase !== previousPhase[action]) throw new Error(`当前模拟阶段为 ${job.phase}，无法执行 ${action}。`)

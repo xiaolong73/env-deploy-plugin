@@ -40,13 +40,11 @@ export interface ResourceCandidates {
 export interface DeploymentResources {
   image: string
   imageAction: '' | 'pull' | 'reuse'
-  imageApproved: boolean
   weightSource: string
   weightAction: '' | 'download' | 'reuse'
   weightRevision: string
   weightFormat: string
   weightPath: string
-  weightApproved: boolean
 }
 
 export function newMachine(id: number, role: MachineRole): DeploymentMachine {
@@ -78,15 +76,14 @@ export function machinesComplete(machines: DeploymentMachine[], disaggregated: b
       && (role === 'support' || (/^[\w .+/-]{1,80}$/.test(npu.trim()) && /^\d{1,3}$/.test(count) && Number(count) >= 1 && Number(count) <= 512)))
 }
 
-export function imageConfirmed(resources: DeploymentResources) {
-  return resources.imageApproved && resources.imageAction !== ''
-    && validImage(resources.image.trim())
+export function imageReady(resources: DeploymentResources) {
+  return resources.imageAction !== '' && validImage(resources.image.trim())
 }
 
-export function weightsConfirmed(resources: DeploymentResources) {
+export function weightsReady(resources: DeploymentResources) {
   const source = resources.weightSource.trim()
   const url = URL.canParse(source) ? new URL(source) : undefined
-  return resources.weightApproved && resources.weightAction !== ''
+  return resources.weightAction !== ''
     && (resources.weightAction === 'reuse' || (url?.protocol === 'https:' && url.pathname !== '/' && !url.username && !url.password && !url.search && !url.hash))
     && /^[\w][\w./-]{0,127}$/.test(resources.weightRevision.trim())
     && /^[\w .+/-]{1,80}$/.test(resources.weightFormat.trim())

@@ -53,7 +53,6 @@ interface ScriptDelivery {
   destination: string
   files: { name: string; bytes: number; sha256?: string }[]
   verifiedAt?: string
-  approval?: string
   error?: string
 }
 
@@ -89,11 +88,10 @@ export interface SessionOperationsData {
   delivery?: ScriptDelivery
   batchDelivery?: BatchDelivery
   latestDeliveryStatus?: ScriptDelivery['status'] | BatchDelivery['status']
-  planApprovalActive?: boolean
   planDeliveryProgress?: PlanDeliveryProgress
   scripts?: { path: string; versions: Script['versions']; singleNode?: import('./model').SingleNodeScriptPreview }[]
   olderScripts?: boolean
-  progress?: 'approving' | 'transferring' | 'denied'
+  progress?: 'transferring'
 }
 
 type ProbeActivity = 'running' | 'failed' | 'interrupted' | 'checked'

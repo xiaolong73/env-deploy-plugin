@@ -47,7 +47,6 @@ export interface RealDeploymentTask extends OfficialSelection {
   finishedAt: string | null
   outcomeEvidence?: string
   planVersion: number
-  approvalState?: 'pending' | 'approved' | 'denied'
   plan?: RealDeploymentPlan
   steps?: Partial<Record<RealDeploymentStep, { status: Status; detail?: string; at?: string }>>
 }
@@ -89,16 +88,6 @@ export function realDeploymentPlan(task: RealDeploymentTask | undefined, preview
   }
 }
 
-export function realDeploymentApproval(task?: RealDeploymentTask, cardActive = false) {
-  if (cardActive) return { status: 'approval', label: '待审批', detail: '请在当前 DSH 对话的审批卡片确认。' } as const
-  if (task?.approvalState === 'approved') return { status: 'success', label: '已批准', detail: '当前方案版本已获批准。' } as const
-  if (task?.approvalState === 'denied') return { status: 'cancelled', label: '未批准', detail: '当前方案版本未获批准。' } as const
-  if (task?.status === 'awaiting-approval' || task?.approvalState === 'pending') {
-    return { status: 'approval', label: '待送审', detail: '方案已保存。请在当前 DSH 对话中让部署助手发起本版方案的审批。' } as const
-  }
-  return { status: 'pending', label: '暂无待审批事项', detail: '当前没有待审批的部署方案。' } as const
-}
-
 export function realDeploymentElapsed(task: RealDeploymentTask, now: number) {
   if (!task.startedAt) return '未开始'
   const start = Date.parse(task.startedAt)
@@ -112,7 +101,7 @@ export function realDeploymentElapsed(task: RealDeploymentTask, now: number) {
 
 export const realDeploymentStatus = {
   planning: ['pending', '任务已创建 · 未开始'],
-  'awaiting-approval': ['approval', '方案待审批'],
+  'awaiting-approval': ['approval', '方案已保存 · 待开始'],
   running: ['running', '部署中'],
   succeeded: ['success', '推理验证通过'],
   failed: ['failed', '部署失败'],

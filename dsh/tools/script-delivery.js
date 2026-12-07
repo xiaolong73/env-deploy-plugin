@@ -46,11 +46,11 @@ function taskBinding(deploymentTasks, owner, taskId, planVersion) {
   if (typeof taskId !== 'string' || !taskId.trim() || !Number.isSafeInteger(planVersion) || planVersion < 1) {
     throw new Error('任务关联需要同时提供 taskId 和正整数 planVersion。')
   }
-  if (typeof deploymentTasks?.assertApproved !== 'function') throw new Error('当前未启用部署任务授权。')
+  if (typeof deploymentTasks?.assertRunning !== 'function') throw new Error('当前未启用部署任务授权。')
   return {
     async assert(groups, signal) {
       signal?.throwIfAborted()
-      const summary = await deploymentTasks.assertApproved(owner, taskId, planVersion, signal)
+      const summary = await deploymentTasks.assertRunning(owner, taskId, planVersion, signal)
       signal?.throwIfAborted()
       const distribution = summary?.plan?.distribution
       if (summary?.id !== taskId || summary.planVersion !== planVersion || !Array.isArray(distribution)) {

@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
-import { buildSingleNodePlan, checkedLaunch, approvalText } from '../domain/single-node-plan.js'
+import { buildSingleNodePlan, checkedLaunch } from '../domain/single-node-plan.js'
 
 const now = () => new Date().toISOString()
 const remoteWarning = '远端可能已有脚本或容器；未停止、删除或自动重跑。'
@@ -95,7 +95,7 @@ export function createSingleNodeDeploymentService({ssh,deadlineMs=20*60_000,poll
     async prepare(args) {
       if (disposed) throw Error('部署服务已停止')
       const plan=buildSingleNodePlan(args,randomUUID()), resolved=await endpoint(plan)
-      return {plan,endpoint:resolved,reason:approvalText(plan,resolved,deadlineMs)}
+      return {plan,endpoint:resolved}
     },
     start(owner,{plan:p,endpoint:approved}) {
       if (!owner || disposed || jobs.has(p.id)) throw Error('作业无效、服务已停止或已启动')

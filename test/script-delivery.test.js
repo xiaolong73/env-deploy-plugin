@@ -180,9 +180,9 @@ test('绑定任务允许已批准清单的子集，校验后直接分发并记�
   const { tool } = batchHarness({
     transfer: (_target, args) => (calls.push('upload'), receipt(args)),
     tasks: {
-      assertApproved(owner, taskId, planVersion, signal) {
+      assertRunning(owner, taskId, planVersion, signal) {
         assert.deepEqual([owner, taskId, planVersion, signal], ['test-session', taskLink.taskId, taskLink.planVersion, controller.signal])
-        calls.push('assertApproved')
+        calls.push('assertRunning')
         return approved
       },
       recordDelivery(owner, record, signal) {
@@ -199,7 +199,7 @@ test('绑定任务允许已批准清单的子集，校验后直接分发并记�
   args.targets.pop()
   args.targets[0].destination += '/'
   const result = await tool.execute(args, { ...session, signal: controller.signal })
-  assert.deepEqual(calls, ['assertApproved', 'upload', 'recordDelivery'])
+  assert.deepEqual(calls, ['assertRunning', 'upload', 'recordDelivery'])
   assert.equal(result.taskId, taskLink.taskId)
   assert.equal(result.planVersion, taskLink.planVersion)
   assert.equal(result.targets[0].files[0].sha256, undefined)
@@ -211,7 +211,7 @@ test('绑定任务允许已批准清单的子集，校验后直接分发并记�
 test('绑定任务时端口取自已确认方案的节点，计划外的端口不连接', async () => {
   const task = approvedTask()
   task.plan.nodes = [{ target: 'ops@alpha', role: 'prefill', port: 2222 }, { target: 'ops@beta', role: 'decode' }]
-  const { tool, events } = batchHarness({ tasks: { assertApproved: () => task, recordDelivery: () => task } })
+  const { tool, events } = batchHarness({ tasks: { assertRunning: () => task, recordDelivery: () => task } })
   const result = await tool.execute({ ...batchInput(), ...taskLink }, session)
   assert.deepEqual(events.map(({ target, port }) => [target, port]), [
     ['ops@alpha', 2222], ['ops@beta', undefined],
@@ -221,7 +221,7 @@ test('绑定任务时端口取自已确认方案的节点，计划外的端口�
 
   const conflicting = batchInput()
   conflicting.targets[0].port = 22
-  const { tool: rejected, events: rejectedEvents } = batchHarness({ tasks: { assertApproved: () => task } })
+  const { tool: rejected, events: rejectedEvents } = batchHarness({ tasks: { assertRunning: () => task } })
   await assert.rejects(rejected.execute({ ...conflicting, ...taskLink }, session), /使用 SSH 端口 2222，与指定的 22 不一致/)
   const undeclared = batchInput()
   undeclared.targets[1].port = 2222
@@ -231,7 +231,7 @@ test('绑定任务时端口取自已确认方案的节点，计划外的端口�
 
 test('任务关联缺失参数、版本不符或清单内容不一致时不上传', async () => {
   const summary = approvedTask()
-  const { tool, events } = batchHarness({ tasks: { assertApproved: () => summary } })
+  const { tool, events } = batchHarness({ tasks: { assertRunning: () => summary } })
   for (const update of [
     (a) => { delete a.taskId },
     (a) => { delete a.planVersion },
@@ -251,19 +251,19 @@ test('任务关联缺失参数、版本不符或清单内容不一致时不上�
   assert.deepEqual(unconfigured.events, [])
 })
 
-test('任务方案未经确认时整批不连接、不记录为已分发', async () => {
+test('任务未开始时整批不连接、不记录为已分发', async () => {
   let recordCalls = 0
   const { tool, events } = batchHarness({
-    tasks: { assertApproved: () => { throw new Error('当前版本部署方案尚未获人工确认。') }, recordDelivery: () => recordCalls++ },
+    tasks: { assertRunning: () => { throw new Error('任务尚未开始。') }, recordDelivery: () => recordCalls++ },
   })
-  await assert.rejects(tool.execute({ ...batchInput(), ...taskLink }, session), /尚未获人工确认/)
+  await assert.rejects(tool.execute({ ...batchInput(), ...taskLink }, session), /任务尚未开始/)
   assert.deepEqual(events, [])
   assert.equal(recordCalls, 0)
 })
 
 test('已绑定单传记录失败不改写上传结论，仍可查询', async () => {
   const { tool } = batchHarness({ tasks: {
-    assertApproved: () => approvedTask(),
+    assertRunning: () => approvedTask(),
     recordDelivery: () => { throw new Error('tracking offline') },
   } })
   const result = await tool.execute({ ...input, ...taskLink, target: 'ops@alpha' }, session)

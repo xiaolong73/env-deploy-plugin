@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { deploymentStages } from '../src/client/deployment-stages.ts'
-import { realDeploymentApproval, realDeploymentPlan } from '../src/client/real-deployment-summary.ts'
+import { realDeploymentPlan } from '../src/client/real-deployment-summary.ts'
 
 const task = { id: 'task-real', model: 'DeepSeek-V4.1-Flash', status: 'planning', planVersion: 0, startedAt: null, finishedAt: null }
 
@@ -68,22 +68,16 @@ test('关联当前方案的实时分发仅覆盖未完成的分发阶段', () =>
   const withoutTask = deploymentStages({ planDeliveryProgress: 'transferring' })
   assert.equal(withoutTask.steps.find(({ id }) => id === 'distribute').status, 'pending')
   for (const status of ['success', 'skipped']) {
-    const view = deploymentStages({ task: { ...running, steps: { distribute: { status } } }, planDeliveryProgress: 'denied' })
+    const view = deploymentStages({ task: { ...running, steps: { distribute: { status } } }, planDeliveryProgress: 'transferring' })
     assert.equal(view.steps.find(({ id }) => id === 'distribute').status, status)
   }
 })
 
-test('待送审与对话审批卡激活不同，新版本不继承旧版本审批', () => {
-  const pending = { ...task, status: 'awaiting-approval', planVersion: 2, approvalState: 'pending', steps: { plan: { status: 'approval' } } }
-  assert.equal(deploymentStages({ task: pending }).current[0].id, 'plan')
-  assert.equal(realDeploymentApproval(pending).label, '待送审')
-  assert.match(realDeploymentApproval(pending, true).detail, /当前 DSH 对话.*审批卡片确认/)
-  const approved = { ...pending, approvalState: 'approved', steps: { inspect: { status: 'success' }, plan: { status: 'success' } } }
-  assert.equal(realDeploymentApproval(approved).label, '已批准')
-  assert.equal(deploymentStages({ task: approved }).current[0].id, 'distribute')
-  assert.equal(deploymentStages({ task: { ...approved, steps: { ...approved.steps, distribute: { status: 'skipped' } } } }).current[0].id, 'prepare')
-  assert.equal(realDeploymentApproval({ ...pending, approvalState: 'denied' }).label, '未批准')
-  assert.equal(realDeploymentApproval({ ...pending, planVersion: 3 }).label, '待送审')
+test('已保存方案推进到分发阶段，跳过分发后推进到资源准备', () => {
+  const saved = { ...task, status: 'planning', planVersion: 2, steps: { plan: { status: 'success' } } }
+  assert.equal(deploymentStages({ task: saved }).current[0].id, 'distribute')
+  const running = { ...saved, status: 'running', steps: { ...saved.steps, distribute: { status: 'skipped' } } }
+  assert.equal(deploymentStages({ task: running }).current[0].id, 'prepare')
 })
 
 test('结束的任务按实际证据保留各阶段状态', () => {

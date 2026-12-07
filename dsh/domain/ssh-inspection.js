@@ -1,11 +1,11 @@
 import { isIP } from 'node:net'
 import { parseNpuSmi } from './npu-status.js'
 import { inferredMachineIps, literalIp } from '../shared/machine-addresses.js'
+import { businessInterface } from '../shared/network-interfaces.js'
 
 const routeQuery = /^ip (?:-([46]) )?route get ([a-fA-F\d:.]+)$/
 const addressQuery = /^ip (?:(-br|-o) )?(?:-4 )?addr(?: show(?: scope global| dev [a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63})?)?$/
 const npuQuery = /^(?:\/usr\/local\/bin\/)?npu-smi info$/
-const interfaceName = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}$/
 
 const statusQueries = new Set([
   'hostname', 'hostname -s', 'hostname -I', 'uname -sm', 'uname -m', 'uname -a',
@@ -72,7 +72,7 @@ function interfaceAddresses(lines, format) {
       ips = address ? [address[1]] : []
     }
     const iface = name?.split('@')[0]
-    if (!interfaceName.test(iface ?? '') || iface === 'lo') continue
+    if (!businessInterface(iface)) continue
     interfaces.push(iface)
     addresses.push(...ips)
   }
@@ -103,7 +103,7 @@ export function inspectedMachineFacts(command, stdout) {
     const device = fields.indexOf('dev')
     const source = fields.indexOf('src')
     const iface = fields[device + 1]
-    if (device !== -1 && source !== -1 && interfaceName.test(iface ?? '') && iface !== 'lo') {
+    if (device !== -1 && source !== -1 && businessInterface(iface)) {
       return networkFields([fields[source + 1]], [iface])
     }
   }

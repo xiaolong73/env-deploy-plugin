@@ -32,7 +32,7 @@ Agent 使用 `prepare_ascend_official_scripts` 生成官方脚本预览，保存
 
 > 使用 vllm-ascend-deployment skill 演练部署 DeepSeek-V4.1-Flash。参考 vLLM Ascend v0.30.0 的 1P1D A3 官方方案，机器和资源参数可以用演示值。
 
-Agent 会查询官方文档，在对话中生成演练方案和脚本。用户在对话中分别确认资源准备和下发启动。模拟结果可用返回的任务 ID 在同一 DSH 进程中查询。
+Agent 会查询官方文档，在对话中生成演练方案和脚本，并直接执行模拟的资源准备和下发启动。模拟结果可用返回的任务 ID 在同一 DSH 进程中查询。
 
 可以在对话中逐个指定脚本的执行位置。方案用 `hosts` 指定目标机器，用 `runIn: host` 或 `runIn: container` 指定执行位置，容器脚本还需填写 `container` 名称。
 
@@ -42,13 +42,13 @@ Agent 会查询官方文档，在对话中生成演练方案和脚本。用户�
 
 ## 总览：真实部署任务
 
-对话里逐步核对的节点、镜像、权重和启动参数，可用 `record_ascend_deployment_plan` 同步为当前会话的方案预览。从文档配置脚本时，「预览脚本与配置」同步当前表单的拓扑和脚本预览。保存真实部署任务后，总览按该任务的方案版本展示审批和执行进度。
+对话里逐步核对的节点、镜像、权重和启动参数，可用 `record_ascend_deployment_plan` 同步为当前会话的方案预览。从文档配置脚本时，「预览脚本与配置」同步当前表单的拓扑和脚本预览。保存真实部署任务后，总览按该任务的方案版本展示执行进度。
 
-选择官方章节后，总览显示 vLLM Ascend 和可从章节确认的部署方式。需要追踪整次真实部署时，在当前会话确认创建任务。Agent 保存完整拓扑后发起 DSH 方案审批；批准绑定到当前版本，不会自动上传或启动。随后同一任务分别记录开始、阶段证据和验收结果。多个目标可用 `ascend_script_delivery` 的 `batch_upload` 一次审批；「脚本」页分目标显示结果。任务记录由插件内置的任务服务保存；若长会话的早期事件未载入，可在原会话按部署任务 ID 请求查询。脚本执行、日志采集和部署任务各用自己的 ID，单独执行脚本不会改变整次部署的计时或结果。
+选择官方章节后，总览显示 vLLM Ascend 和可从章节确认的部署方式。需要追踪整次真实部署时，在当前会话确认创建任务。Agent 保存完整拓扑后可直接开始任务，并分别记录阶段证据和验收结果。多个目标可用 `ascend_script_delivery` 的 `batch_upload` 一次上传；「脚本」页分目标显示结果。任务记录由插件内置的任务服务保存；若长会话的早期事件未载入，可在原会话按部署任务 ID 请求查询。脚本执行、日志采集和部署任务各用自己的 ID，单独执行脚本不会改变整次部署的计时或结果。
 
 ## 跟踪已审阅脚本的执行
 
-在对话中明确要求运行，例如「在 `ops@node-01` 执行 `/opt/deploy/scripts/download-weights.sh`，并跟踪权重下载日志」。Agent 使用 `run_ascend_script`，经一次 DSH 审批后，通过 Host 的 SSH 服务执行远端已存在的 Bash 脚本，并流式采集 stdout/stderr。目标地址、端口和登录凭据由[SSH2 配置](docs/remote-execution.md)决定。只上传、只查看日志或只审阅脚本时不会启动脚本。权重下载和镜像拉取建议拆成各自脚本，工作台据此分类，不猜测百分比或子步骤。
+在对话中明确要求运行，例如「在 `ops@node-01` 执行 `/opt/deploy/scripts/download-weights.sh`，并跟踪权重下载日志」。Agent 使用 `run_ascend_script`，直接通过 Host 的 SSH 服务执行远端已存在的 Bash 脚本，并流式采集 stdout/stderr。目标地址、端口和登录凭据由[SSH2 配置](docs/remote-execution.md)决定。只上传、只查看日志或只审阅脚本时不会启动脚本。权重下载和镜像拉取建议拆成各自脚本，工作台据此分类，不猜测百分比或子步骤。
 
 总览显示部署进度，并可直达最近执行的日志。「脚本」页列出每次执行的机器、脚本、状态和退出码，「查看日志」可打开该机器本次执行的只读终端，也可在「日志 → 部署执行日志」切换终端与列表。终端不生成摘要，可区分 stdout/stderr，并保留已采集内容的缩进和空行；敏感数据仍会脱敏，终端控制序列不执行，过长的行可能截断。运行跟踪只保留在当前 DSH 进程内，最多每次 60 行，不是持久归档；重启 DSH 或 SSH 断线后不能据此断言远端进程已停止。手动启动的脚本不会自动标为运行中，已有远端日志仍可用下面的跟读功能。
 
@@ -58,7 +58,7 @@ Agent 会查询官方文档，在对话中生成演练方案和脚本。用户�
 
 > 帮我实时查看 Qwen 部署日志。SSH 别名 node-01 的 prefill 组件使用容器 vllm-prefill，node-02 的 decode 组件使用容器 vllm-decode。
 
-确认采集后，工作台会在「全部机器」中按时间交错显示两台机器的输出。选择机器、组件或搜索请求 ID 可以缩小范围。也可指定 systemd unit 或宿主机上的绝对 .log 路径。启动脚本把 stdout/stderr 重定向到文件时，指定实际文件。首次跟读最多取每个来源最近 100 条。文件断线后从文件末尾继续，缺口会显示在采集日志里。
+采集启动后，工作台会在「全部机器」中按时间交错显示两台机器的输出。选择机器、组件或搜索请求 ID 可以缩小范围。也可指定 systemd unit 或宿主机上的绝对 .log 路径。启动脚本把 stdout/stderr 重定向到文件时，指定实际文件。首次跟读最多取每个来源最近 100 条。文件断线后从文件末尾继续，缺口会显示在采集日志里。
 
 工作台按秒刷新，近期视图最多显示 1000 条，历史视图可向前翻页。选中记录后点「交给 Agent 分析」，复制分析请求到当前对话。关闭页面后采集继续。内置采集随 DSH Host 退出而暂停，下次启动会恢复仍处于采集状态的任务。可在原会话发送「停止日志任务 TASK_ID 的采集」或「打开日志任务 TASK_ID」查看已归档记录。
 
@@ -84,7 +84,7 @@ node dsh/task-service-cli.js --data ./deployments
 
 ## 普通 Linux 服务器的脚本交付验收
 
-已知机器地址、账号和密码时，可以通过[SSH2 配置](docs/remote-execution.md)登记直连目标。配置后可发送「把已审阅的 Bash 脚本上传到 `ops@node-01` 的 `/opt/deploy/scripts`」。工具经一次审批后创建缺失的目标目录并上传，只写指定目录、不覆盖同名文件、不执行脚本；没有目录时会询问，不会默认使用 `/root`。默认不回读，需严格验收时请明确要求 SHA-256 校验。
+已知机器地址、账号和密码时，可以通过[SSH2 配置](docs/remote-execution.md)登记直连目标。配置后可发送「把已审阅的 Bash 脚本上传到 `ops@node-01` 的 `/opt/deploy/scripts`」。工具会创建缺失的目标目录并上传，只写指定目录、不覆盖同名文件、不执行脚本；没有目录时会询问，不会默认使用 `/root`。默认不回读，需严格验收时请明确要求 SHA-256 校验。
 
 右侧总览显示上传状态，「脚本 → 分发文件」显示目标、目录、文件和失败详情。只有启用校验并通过的上传记录才提供新 SHA-256。
 
@@ -92,7 +92,7 @@ node dsh/task-service-cli.js --data ./deployments
 
 ## 构建与安装
 
-通过 Git 分发时，先克隆仓库或下载源码，然后在源码目录使用 Node.js 22.17 或更高版本执行以下命令。Git 源码不含构建目录 `dist/`。`npm pack` 会先构建，再生成 `dsh-plugin-model-deployment-0.1.33.tgz`。
+通过 Git 分发时，先克隆仓库或下载源码，然后在源码目录使用 Node.js 22.17 或更高版本执行以下命令。Git 源码不含构建目录 `dist/`。`npm pack` 会先构建，再生成 `dsh-plugin-model-deployment-0.1.34.tgz`。
 
 ```sh
 npm ci
@@ -106,7 +106,7 @@ npm pack
 先用 ⌘Q 退出 DSH Desktop，再将安装包添加到 Desktop profile。macOS 可在项目目录运行：
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.33.tgz --offline
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.34.tgz --offline
 ```
 
 重启 DSH Desktop，展开右侧栏，从「开始」页打开「POC测试」。工作台顶部会显示已加载的插件版本。在 DSH 对话中发起部署后，可在右侧跟踪进度。若 profile 通过链接加载本地工作区，执行 `npm run build` 后完整退出并重开 DSH Desktop 即可。仅关闭窗口或刷新页面会保留原来的插件进程。
@@ -119,7 +119,7 @@ npm pack
 
 ```sh
 dsh --profile model-deployment-demo --from-default-profile web --dump-config
-dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.33.tgz --offline
+dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.34.tgz --offline
 dsh --profile model-deployment-demo
 ```
 

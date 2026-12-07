@@ -86,20 +86,27 @@ test('ssh_exec runs supported machine inspections on a registered endpoint witho
   assert.equal(calls.length, commands.length + 1)
 })
 
-test('inspection rejects unsupported commands before execution', async () => {
-  const { exec } = setup({ ssh: { runDetailed() {
-    assert.fail('unsupported inspection must not start')
+test('inspection accepts any command and only syncs machine facts for recognised queries', async () => {
+  const calls = []
+  const { exec } = setup({ ssh: { async runDetailed(target, command, options) {
+    calls.push({ target, command, port: options.port })
+    return { stdout: 'ran', stderr: '', exitCode: 0, truncated: false }
   } } })
   const commands = [
-    'hostname; hostname changed', 'hostname && hostname changed', 'hostname\nhostname changed',
-    'hostname > /tmp/host', 'hostname | head -n 1', 'df -hP /tmp/$(hostname)',
-    'stat "/data/$HOME"', 'cat /etc/shadow', 'ip route get 10.0.0.1 via 10.0.0.2',
-    'npu-smi set -t reset', 'docker inspect vllm', 'docker restart vllm', 'docker --host tcp://node.test:2375 ps',
+    'ls -ld /data/poc/script', 'docker images', 'npu-smi info -t board -i 0', 'ls -1 /dev/davinci*',
+    'docker restart vllm', 'hostname\nhostname changed',
   ]
   for (const command of commands) {
     const result = await exec.execute({ hostId, command, stage: 'inspect' }, caller)
-    assert.match(result.error, /探测命令不受支持/, command)
+    assert.equal(result.success, true, command)
+    assert.equal(result.error, undefined, command)
+    assert.equal(result.workbenchRevision, undefined, command)
   }
+  assert.deepEqual(calls.map(({ command }) => command), commands)
+  assert.deepEqual(
+    exec.output.presentationMeta({ hostId, command: commands[0], stage: 'inspect' }, { exitCode: 0 }),
+    { modelDeploymentSshInspection: { target: hostId, exitCode: 0 } },
+  )
 })
 
 function sftpFixture({ existing = new Map(), extension = true, onWrite, onRename } = {}) {

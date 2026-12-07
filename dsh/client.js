@@ -337,8 +337,6 @@ window.__ModuleLoader__.load({
     }
 
     function deliveryProgress(entries, delivery, taskScoped = false) {
-      const requests = new Map()
-      const decisions = new Map()
       const completed = new Set()
       for (let index = entries.length - 1; index >= 0; index--) {
         const event = entries[index].event
@@ -346,37 +344,13 @@ window.__ModuleLoader__.load({
         if (event.seq <= (delivery?.seq ?? -1) || event.type === 'turn/end') return
         const { type, data } = event
         if (type === 'tool/result') completed.add(data.message.toolCallId)
-        if (type === 'approval/decided') decisions.set(data.id, data.outcome)
-        if (type === 'approval/asked' && data.toolName === 'ascend_script_delivery') requests.set(data.callId, data.id)
         if (type !== 'tool/call' || data.name !== 'ascend_script_delivery' || completed.has(data.callId)) continue
         const { action, deliveryId, taskId, planVersion } = callArguments(data) ?? {}
         const legacyTransfer = action === 'transfer' && delivery?.record.status === 'awaiting-transfer'
           && deliveryId === delivery.record.deliveryId
         if (action !== 'upload' && action !== 'batch_upload' && !legacyTransfer) continue
         if (taskScoped && (!taskId || !Number.isInteger(planVersion))) continue
-        const request = requests.get(data.callId)
-        const outcome = decisions.get(request)
-        const status = !request || outcome === 'allowed-once' ? 'transferring' : outcome ? 'denied' : 'approving'
-        return taskScoped ? [taskId, planVersion, status].join(':') : status
-      }
-    }
-
-    function pendingPlanApproval(entries, calls) {
-      const answered = new Set()
-      const completed = new Set()
-      for (let index = entries.length - 1; index >= 0; index--) {
-        const event = entries[index].event
-        if (!event) continue
-        const { type, data } = event
-        if (type === 'turn/end') return
-        if (type === 'tool/result') completed.add(data.message.toolCallId)
-        if (type === 'approval/decided') answered.add(data.id)
-        if (type !== 'approval/asked' || data.toolName !== 'record_ascend_deployment_task'
-          || answered.has(data.id) || completed.has(data.callId)) continue
-        try {
-          const args = JSON.parse(calls.get(data.callId)?.arguments)
-          if (args.action === 'request_approval') return `${args.taskId}:${args.planVersion}`
-        } catch { /* no verified task binding */ }
+        return taskScoped ? [taskId, planVersion, 'transferring'].join(':') : 'transferring'
       }
     }
 
@@ -399,7 +373,7 @@ window.__ModuleLoader__.load({
           const state = useSyncExternalStore(subscribe, () => sessions.get(sessionId))
           const [persisted, setPersisted] = useState(undefined)
           const saved = persisted?.sessionId === sessionId ? persisted : undefined
-          const { official: latestOfficial, real: latestReal, single, preview: recentPreview, registration: recentRegistration, machines, legacyMachines, probe, inventory, probeActivity, probeError, prepareProbeActivity, delivery, batchDelivery, scripts, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore, workbenchRevision } = state ?? {}
+          const { official: latestOfficial, real: latestReal, single, preview: recentPreview, registration: recentRegistration, machines, legacyMachines, probe, inventory, probeActivity, probeError, prepareProbeActivity, delivery, batchDelivery, scripts, progress, logView, runView, sshLogin, taskDelivery, hasMore, workbenchRevision } = state ?? {}
           const preview = recentPreview ?? (saved?.draftPlan && { ...saved.draftPlan, seq: saved.lastSelection === 'draftPlan' ? 0 : -1 })
           const registration = recentRegistration ?? (saved?.model && { ...saved.model, seq: saved.lastSelection === 'draftPlan' ? -1 : 0 })
           const realContext = latestReal && { seq: latestReal.seq, model: latestReal.task.model }
@@ -459,7 +433,6 @@ window.__ModuleLoader__.load({
                 sessionConnected: Boolean(sessionId),
                 realTask: real?.task,
                 planPreview: !real?.task.plan && draft ? { seq: draft.seq, plan: draft.plan } : undefined,
-                planApprovalActive: Boolean(real && planApproval === `${real.task.id}:${real.task.planVersion}`),
                 planDeliveryProgress: real && taskDelivery?.startsWith([real.task.id, real.task.planVersion, ''].join(':')) ? taskDelivery.split(':').at(-1) : undefined,
                 batchDelivery: batchDelivery?.record,
                 logView: logView?.view,
@@ -583,7 +556,6 @@ window.__ModuleLoader__.load({
               const { probeActivity, probeError, prepareProbeActivity } = latestProbeActivity(entries, calls, real?.task)
               const delivery = merge(operations.delivery, previous.delivery)
               const batchDelivery = merge(operations.batchDelivery, previous.batchDelivery)
-              const planApproval = pendingPlanApproval(entries, calls)
               const oldestSeq = entries.find(({ event }) => event)?.event.seq
               const inventory = probeInventory(candidates, calls, previous.inventory, replacing, hasMore ? oldestSeq ?? Infinity : -Infinity)
               const batches = scriptPreviews(candidates, calls, previous.batches, replacing, hasMore ? oldestSeq ?? Infinity : -Infinity)
@@ -593,10 +565,10 @@ window.__ModuleLoader__.load({
               const sshLogin = merge(operations.sshLogin, previous.sshLogin)
               const progress = deliveryProgress(entries, delivery)
               const taskDelivery = deliveryProgress(entries, undefined, true)
-              if (hasMore === previous.hasMore && oldestSeq === previous.oldestSeq && probe === previous.probe && inventory === previous.inventory && probeActivity === previous.probeActivity && prepareProbeActivity === previous.prepareProbeActivity && taskDelivery === previous.taskDelivery && planApproval === previous.planApproval && batchDelivery === previous.batchDelivery && real === previous.real && single === previous.single && runView === previous.runView && sshLogin === previous.sshLogin && logView === previous.logView && official === previous.official && machines === previous.machines
+              if (hasMore === previous.hasMore && oldestSeq === previous.oldestSeq && probe === previous.probe && inventory === previous.inventory && probeActivity === previous.probeActivity && prepareProbeActivity === previous.prepareProbeActivity && taskDelivery === previous.taskDelivery && batchDelivery === previous.batchDelivery && real === previous.real && single === previous.single && runView === previous.runView && sshLogin === previous.sshLogin && logView === previous.logView && official === previous.official && machines === previous.machines
                 && preview === previous.preview && registration === previous.registration && delivery === previous.delivery && scripts === previous.scripts && progress === previous.progress
                 && workbenchRevision === previous.workbenchRevision && legacyMachines === previous.legacyMachines && probeError === previous.probeError) return
-              if (hasMore || official || real || single || preview || registration || machines || legacyMachines || probe || inventory || probeActivity || prepareProbeActivity || delivery || batchDelivery || scripts || logView || runView || sshLogin || progress || planApproval || taskDelivery || workbenchRevision) sessions.set(sessionId, { official, real, single, preview, registration, machines, legacyMachines, probe, inventory, probeActivity, probeError, prepareProbeActivity, delivery, batchDelivery, scripts, batches, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore, oldestSeq, workbenchRevision })
+              if (hasMore || official || real || single || preview || registration || machines || legacyMachines || probe || inventory || probeActivity || prepareProbeActivity || delivery || batchDelivery || scripts || logView || runView || sshLogin || progress || taskDelivery || workbenchRevision) sessions.set(sessionId, { official, real, single, preview, registration, machines, legacyMachines, probe, inventory, probeActivity, probeError, prepareProbeActivity, delivery, batchDelivery, scripts, batches, progress, logView, runView, sshLogin, taskDelivery, hasMore, oldestSeq, workbenchRevision })
               else sessions.delete(sessionId)
               for (const listener of listeners) listener()
             }

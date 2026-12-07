@@ -97,33 +97,18 @@ export function validateDeploymentPlan(input) {
   return { nodes, links, ...validateSummary(input, true), distribution }
 }
 
-const endpoint = ({ target, port }) => port === undefined ? target : `${target}:${port}`
-
-export function summarizeApproval(task) {
-  const { plan } = task
-  return [`审阅真实部署任务 ${task.id} · ${task.model} · 方案 v${task.planVersion}`,
-    `官方方案：${plan.docsVersion} / ${plan.section}（${plan.deploymentMode || '以节点角色为准'}）`,
-    `节点：${plan.nodes.map((node) => [endpoint(node), node.role, node.devices ? `设备 [${node.devices.join(',')}]` : '设备待核实',
-      node.publicIp && `公网 ${node.publicIp}`, node.privateIp && `内网 ${node.privateIp}`].filter(Boolean).join(' · ')).join('；')}`,
-    plan.links.length ? `链路：${plan.links.map(({ source, target, type, protocol }) => `${source} → ${target} (${type}/${protocol})`).join('；')}` : '未登记节点间链路',
-    `镜像：${plan.image}`, `权重：${plan.weights}`, `启动：${plan.startup}`, `验收：${plan.acceptance}`,
-    ...plan.distribution.map((row) => `分发 ${endpoint(plan.nodes.find((node) => node.target === row.target) ?? row)}:${row.destination} → ${row.files.map(({ name, sha256 }) => `${name} (${sha256.slice(0, 12)}…)`).join('、')}`),
-    plan.distribution.length ? '' : '无需分发脚本', '当前仅审阅方案。任务脚本的分发和执行由各自工具处理。',
-  ].filter(Boolean).join('\n')
-}
-
 /**
- * 绑定审批后的端口：远程操作的端口必须与已确认方案的节点一致。
- * 方案未登记端口时不允许临时指定，否则执行范围会超出用户确认的内容。
+ * 绑定方案登记的端口：远程操作的端口必须与当前方案的节点一致。
+ * 方案未登记端口时不允许临时指定，否则执行范围会超出方案内容。
  */
 export function approvedPort(node, requestedPort) {
   const target = node?.target ?? '未知节点'
   if (node?.port === undefined) {
     if (requestedPort === undefined) return undefined
-    throw new Error(`已确认方案的节点 ${target} 未登记 SSH 端口；请先在方案中标明端口并重新确认。`)
+    throw new Error(`当前方案的节点 ${target} 未登记 SSH 端口；请先在方案中标明端口后重新保存。`)
   }
   if (requestedPort !== undefined && requestedPort !== node.port) {
-    throw new Error(`已确认方案的节点 ${target} 使用 SSH 端口 ${node.port}，与指定的 ${requestedPort} 不一致。`)
+    throw new Error(`当前方案的节点 ${target} 使用 SSH 端口 ${node.port}，与指定的 ${requestedPort} 不一致。`)
   }
   return node.port
 }

@@ -74,7 +74,7 @@ test('并行脚本按机器区分；SSH 断线不会伪造远端退出结果', a
 
 test('关联任务时校验会话、版本和阶段，直接用方案端口运行脚本', async (t) => {
   const tasks = {
-    async assertApproved(owner, taskId, planVersion, _signal, step) {
+    async assertRunning(owner, taskId, planVersion, _signal, step) {
       assert.deepEqual([owner, taskId, planVersion, step], ['alice', 'task-1', 2, 'prepare'])
       return { id: taskId, planVersion, plan: { nodes: [{ target: input.target, role: 'prefill', port: 2222 }] } }
     },
@@ -87,7 +87,7 @@ test('关联任务时校验会话、版本和阶段，直接用方案端口运�
   assert.deepEqual({ stage, taskId, planVersion }, { stage: 'prepare', taskId: 'task-1', planVersion: 2 })
   launches[0].child.emit('close', 0)
   await assert.rejects(tool.execute({ ...input, target: 'ops@node-02', taskId: 'task-1', planVersion: 2, port: 22 }, user), /不在已确认部署节点中/)
-  const undeclared = { assertApproved: async () => ({ id: 'task-1', planVersion: 2, plan: { nodes: [{ target: input.target, role: 'prefill' }] } }) }
+  const undeclared = { assertRunning: async () => ({ id: 'task-1', planVersion: 2, plan: { nodes: [{ target: input.target, role: 'prefill' }] } }) }
   const plain = setup(t, undeclared)
   await assert.rejects(plain.tool.execute({ ...input, taskId: 'task-1', planVersion: 2, port: 2222 }, user), /未登记 SSH 端口/)
   assert.equal(launches.length, 1)

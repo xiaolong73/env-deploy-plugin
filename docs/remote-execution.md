@@ -1,12 +1,12 @@
 # SSH2 连接与远端执行
 
-机器探测、监控、脚本上传、脚本执行和服务日志跟读统一调用 `SshService`，由 `ssh2` 建立连接。DSH Host 通过 Cordis 提供 `modelDeploymentSsh`，内置任务服务也复用这个实例。可选的独立任务服务从同一工厂创建自己的连接池。工具层负责审批，日志层负责重连、断点、归档和脱敏。
+机器探测、监控、脚本上传、脚本执行和服务日志跟读统一调用 `SshService`，由 `ssh2` 建立连接。DSH Host 通过 Cordis 提供 `modelDeploymentSsh`，内置任务服务也复用这个实例。可选的独立任务服务从同一工厂创建自己的连接池。工具层负责参数校验与用例调用，日志层负责重连、断点、归档和脱敏。
 
 ## 单机部署
 
-已接入机器、本地 Docker 镜像和模型权重可走单机路径。Agent 用 `ssh_exec` 核对指定的镜像、权重路径和机器条件。`deploy_ascend_single_node` 的 `preview` 生成脚本预览并同步到「POC测试 → 脚本」。`start` 接收同会话的 `previewId`，经一次 DSH 审批后上传并核对预览的脚本，再检查制品和启动约束。参数变更、预览失效或审批拒绝后如需重提，须重新生成预览。
+已接入机器、本地 Docker 镜像和模型权重可走单机路径。Agent 用 `ssh_exec` 核对指定的镜像、权重路径和机器条件。`deploy_ascend_single_node` 的 `preview` 生成脚本预览并同步到「POC测试 → 脚本」。`start` 接收同会话的 `previewId`，直接上传并核对预览的脚本，再检查制品和启动约束。每个预览只能执行一次；参数变更、预览已消费或执行失败后如需重试，须重新生成预览。
 
-通过任务的 `status`、`logs` 查询所属会话的阶段和推理证据；工作台复用现有执行监控。只通过本机回环端点验收，不等同于公网可访问。冲突、断连、超时和取消不自动重试、不保证撤销已产生的远端效果。具体设备、挂载、启动参数以审批卡为准。超出受支持的硬件或教程参数时明确停止，不静默改用近似配置。
+通过任务的 `status`、`logs` 查询所属会话的阶段和推理证据；工作台复用现有执行监控。只通过本机回环端点验收，不等同于公网可访问。冲突、断连、超时和取消不自动重试、不保证撤销已产生的远端效果。具体设备、挂载、启动参数以预览生成的脚本为准。超出受支持的硬件或教程参数时明确停止，不静默改用近似配置。
 
 ## 从对话同步机器
 
@@ -24,7 +24,7 @@
 
 ## Agent 单次命令与文件上传
 
-两个工具都使用 `list_ascend_ssh_connections` 或 `connect_ascend_ssh` 返回的 `target` 作为 `hostId`，连接由插件管理。`ssh_exec` 和 `ssh_upload` 校验 SSH 目标后直接执行，无需逐次审批。`ssh_exec` 自动识别受支持的只读查询。传入 `stage: inspect` 时，遇到不支持的查询会返回错误供 Agent 更正。
+两个工具都使用 `list_ascend_ssh_connections` 或 `connect_ascend_ssh` 返回的 `target` 作为 `hostId`，连接由插件管理。`ssh_exec` 和 `ssh_upload` 校验 SSH 目标后直接执行，无需逐次审批。`ssh_exec` 自动识别受支持的只读查询并把机器字段同步到工作台。传入 `stage: inspect` 时不校验命令内容，任何命令都会执行。
 
 | 工具 | 输入 | 返回 |
 | --- | --- | --- |
@@ -37,7 +37,7 @@
 
 ## 机器探测与结果同步
 
-Agent 根据请求和部署方案选择检查命令并传 `stage: inspect`，总览显示探测状态。免审批查询包括 `hostname`、`npu-smi info`、`ip -4 route get <IPv4>`、`free -h`、`df -hP`、`ss -H -ltn` 和受支持的 Docker 状态查询。可以用 `&&` 连接多个受支持的查询，在第一个失败项停止。Agent 从输出提取已核实的主机名、IP、网卡和 NPU 信息，再通过 `record_ascend_machines` 同步至「机器」页。已有部署任务的预检和资源准备证据可用任务工具的 `step` 动作记录。
+Agent 根据请求和部署方案选择检查命令并传 `stage: inspect`，总览显示探测状态。命令内容不受限制：`hostname`、`npu-smi info`、`ip -4 route get <IPv4>`、`free -h`、`df -hP`、`ss -H -ltn`、Docker 状态查询等标准只读查询会被识别，额外把主机名、IP、网卡和 NPU 字段同步到工作台；`ls`、`cat`、`npu-smi info -t board -i 0` 这类未被识别的命令照常执行，只是不同步字段。Agent 从输出提取已核实的信息，再通过 `record_ascend_machines` 同步至「机器」页。已有部署任务的预检和资源准备证据可用任务工具的 `step` 动作记录。
 
 单独执行 `hostname`、`npu-smi info`、`ip route get` 或受支持的 `ip addr` 查询时，插件从成功且完整的输出提取主机名、NPU 型号与数量、候选内网 IP 和网卡。先于机器登记取得的结果按 SSH 目标保存，登记后自动合并。Agent 核实业务链路后可通过 `record_ascend_machines` 更新确认值。
 

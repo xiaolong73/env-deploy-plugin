@@ -40,7 +40,7 @@ export function registerScriptRunTool(ctx, tracker, deploymentTasks) {
       signal?.throwIfAborted()
       let effectivePort = port
       if (taskId !== undefined) {
-        const task = await deploymentTasks.assertApproved(agent.session.id, taskId, planVersion, signal, step)
+        const task = await deploymentTasks.assertRunning(agent.session.id, taskId, planVersion, signal, step)
         const node = task.plan.nodes.find((node) => node.target === target)
         if (!node) throw new Error('脚本目标不在已确认部署节点中。')
         effectivePort = approvedPort(node, port)

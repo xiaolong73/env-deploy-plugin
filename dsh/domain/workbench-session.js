@@ -2,6 +2,7 @@ import { deploymentModelId, validateDeploymentPreview } from './deployment-plan.
 import { isWorkbenchTarget } from './ssh-target.js'
 import { validAscendVersion } from '../shared/ascend-versions.js'
 import { literalIp } from '../shared/machine-addresses.js'
+import { businessInterface } from '../shared/network-interfaces.js'
 
 export const WORKBENCH_SCHEMA_VERSION = 1
 export const machineAddressPattern = /^(?:[a-zA-Z0-9][a-zA-Z0-9_.-]*|[a-fA-F0-9]*:[a-fA-F0-9:.]+(?:%[a-zA-Z0-9_.-]+)?)$/
@@ -86,7 +87,8 @@ function mergeMachines(current, updates, observing = false) {
         .filter((value) => literalIp(value) !== publicIp))].slice(0, 32)
     }
     if (observing && patch.networkInterfaces !== undefined) {
-      record.networkInterfaces = [...new Set([...(previous?.networkInterfaces ?? []), ...patch.networkInterfaces])].slice(0, 32)
+      record.networkInterfaces = [...new Set([...(previous?.networkInterfaces ?? []), ...patch.networkInterfaces])]
+        .filter(businessInterface).slice(0, 32)
     }
     if (publicIp && [record.privateIp, ...(record.privateIps ?? [])].some((value) => literalIp(value) === publicIp)) {
       throw new Error('公网 IP 和内网 IP 须分别使用有效且不同的 IPv4 或 IPv6。')

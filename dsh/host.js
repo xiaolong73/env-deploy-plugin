@@ -144,11 +144,9 @@ export async function apply(ctx) {
   ctx.effect(() => registerSshUploadTool(ctx, ssh, inspectLocalUpload))
   ctx.effect(() => registerScriptDeliveryTool(ctx, ssh, deploymentTasks))
   ctx.effect(() => registerScriptRunTool(ctx, scriptRuns, deploymentTasks))
-  ctx.inject(['approval'], (deliveryCtx) => {
-    deliveryCtx.effect(() => registerSingleNodeDeployTool(deliveryCtx, { ssh, jobs }))
-    deliveryCtx.effect(() => registerDeploymentTaskTool(deliveryCtx, deploymentTasks))
-    deliveryCtx.effect(() => registerLogWatchTool(deliveryCtx, taskClient))
-  })
+  ctx.effect(() => registerSingleNodeDeployTool(ctx, { ssh, jobs }))
+  ctx.effect(() => registerDeploymentTaskTool(ctx, deploymentTasks))
+  ctx.effect(() => registerLogWatchTool(ctx, taskClient))
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/official`, auth: 'required', resource: officialResponse }))
   // 监控页按需采样：只读执行，短 TTL 缓存，需要登录会话。
   ctx.effect(() => ctx.webServer.register({

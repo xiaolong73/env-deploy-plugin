@@ -53,14 +53,14 @@ async function operationEndpoint(ssh, args, { agent, signal }) {
 export function registerSshExecTool(ctx, ssh, updateWorkbench) {
   return ctx.tools.register({
     name: 'ssh_exec',
-    description: '直接在已登记的 SSH 机器上执行短时、非交互命令，无需逐次审批。机器探测填写 stage: inspect，使用受支持的只读状态查询。',
+    description: '直接在已登记的 SSH 机器上执行短时、非交互命令，无需逐次审批。机器探测填写 stage: inspect，探测活动会同步到工作台；命令内容不受限制。',
     parameters: {
       type: 'object', required: ['hostId', 'command'], additionalProperties: false,
       properties: {
         hostId,
-        command: { type: 'string', minLength: 1, maxLength: commandBytes, description: '非交互 Shell 命令。探测使用 hostname、npu-smi info、ip -4 route get、free -h、df -hP、ss -ltn 等标准查询。' },
+        command: { type: 'string', minLength: 1, maxLength: commandBytes, description: '非交互 Shell 命令。探测常用 hostname、npu-smi info、ip -4 route get、free -h、df -hP、ss -ltn；识别到的只读状态查询会把机器字段同步到工作台。' },
         timeoutMs: { type: 'integer', minimum: 1000, maximum: maxExecTimeoutMs, description: '连接和执行的超时毫秒数，默认 25000。' },
-        stage: { type: 'string', enum: ['inspect'], description: '机器探测填写 inspect。仅运行受支持的只读查询，并同步探测活动到工作台。' },
+        stage: { type: 'string', enum: ['inspect'], description: '机器探测填写 inspect，把探测活动同步到工作台。不校验命令内容。' },
         ...context,
       },
     },
@@ -97,7 +97,6 @@ export function registerSshExecTool(ctx, ssh, updateWorkbench) {
           throw new Error('SSH 命令超时须为 1000–120000 毫秒。')
         }
         const inspection = readOnlySshInspection(command)
-        if (stage === 'inspect' && !inspection) throw new Error('探测命令不受支持。请拆成标准只读查询，例如 hostname、ip -4 route get 或 npu-smi info。')
         const { target, port, hostname, username } = await operationEndpoint(ssh, args, caller)
         const { stdout, stderr, exitCode, truncated } = await ssh.runDetailed(target, inspection ?? command, {
           port, timeout: timeoutMs, signal: withDeadline(caller.signal, timeoutMs),

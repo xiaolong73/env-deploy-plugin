@@ -7,7 +7,7 @@ export function registerSingleNodeDeployTool(ctx, deps) {
   if (!deps.jobs) ctx.effect(()=>()=>{previews.clear();jobs.dispose()})
   return ctx.tools.register({
     name:toolName,
-    description:'用户明确选择时使用的本地制品单机快速部署。若用户指定官方教程或希望沿用原文脚本，使用 prepare_ascend_official_scripts。preview 展示插件生成的脚本；start 经审批执行同一预览的字节。',
+    description:'用户明确选择时使用的本地制品单机快速部署。若用户指定官方教程或希望沿用原文脚本，使用 prepare_ascend_official_scripts。preview 展示插件生成的脚本；start 直接执行同一预览的字节。',
     parameters:{type:'object',required:['action'],additionalProperties:false,properties:{
       action:{type:'string',enum:['preview','start','status','logs','cancel']},jobId:{type:'string'},
       previewId:{type:'string',description:'start 专用：已生成并展示的脚本预览 ID。不能与部署参数一起提交。'},
@@ -29,7 +29,7 @@ export function registerSingleNodeDeployTool(ctx, deps) {
         :job.createdAt?{modelDeploymentSingleNode:{id:job.jobId,model:job.model,topology:job.topology,run:singleNodeRun(job),
           sampledAt:job.events.at(-1)?.at},...(viewId&&{modelDeploymentRunView:{viewId:`single:${viewId}`}})}:{},
     },
-    async execute({action,...args},{agent,callId,signal}) {
+    async execute({action,...args},{agent,signal}) {
       const owner=agent?.session?.id
       if (!owner) throw Error('请在 DSH 会话中使用部署工具')
       signal?.throwIfAborted()
@@ -51,13 +51,10 @@ export function registerSingleNodeDeployTool(ctx, deps) {
         if (Object.keys(args).length!==1 || typeof previewId!=='string') throw Error('先生成脚本预览；执行只接受 previewId')
         const record=previews.get(previewId)
         if (!record || record.owner!==owner) throw Error('当前会话没有可用的脚本预览，请重新生成')
-        // Consume before awaiting approval: no concurrent or automatic reuse, even after denial.
+        // Consume before starting: no concurrent or automatic reuse, even after a failure.
         previews.delete(previewId)
-        const {prepared}=record
-        const answer=await ctx.approval.request({agent,callId,signal,toolName,reason:prepared.reason})
-        if (answer!=='allowed-once') throw Error('部署未获一次性批准')
         signal?.throwIfAborted()
-        return jobs.start(owner,prepared)
+        return jobs.start(owner,record.prepared)
       }
       if (!['status','logs','cancel'].includes(action) || Object.keys(args).length!==1 || !args.jobId) throw Error('请指定动作及本会话的 jobId')
       return jobs[action](owner,args.jobId)
