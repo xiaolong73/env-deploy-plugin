@@ -8,7 +8,7 @@ const session = { agent: { session: { id: 'test-session' } } }
 const input = { action: 'upload', target: 'ops@host', destination: '/opt/deploy/scripts', files: [{ name: 'start.sh', body: '#!/bin/sh\r\n' }] }
 const digest = createHash('sha256').update('#!/bin/sh\n').digest('hex')
 
-function harness({ approval = 'allowed-once', hash = digest } = {}) {
+function harness({ hash = digest } = {}) {
   const events = []
   const ssh = {
     async upload(target, args) {
@@ -16,40 +16,34 @@ function harness({ approval = 'allowed-once', hash = digest } = {}) {
       return { destination: args.directory, files: [{ name: 'start.sh', sha256: hash }] }
     },
   }
-  const ctx = {
-    tools: { register: (tool) => tool },
-    approval: { request: async ({ reason }) => (events.push(reason), approval) },
-  }
+  const ctx = { tools: { register: (tool) => tool } }
   return { events, tool: registerScriptDeliveryTool(ctx, ssh) }
 }
 
-test('批准一次后只上传到指定目录，默认不要求回读', async () => {
+test('直接上传到指定目录，默认不要求回读', async () => {
   const { tool, events } = harness()
   const result = await tool.execute(input, session)
   assert.equal(result.status, 'uploaded')
   assert.equal(result.destination, input.destination)
-  assert.equal(events.length, 2)
-  assert.match(events[0], /ops@host:\/opt\/deploy\/scripts/)
-  assert.deepEqual(events[1], { target: input.target, directory: input.destination, files: [{ name: 'start.sh', body: '#!/bin/sh\n' }], verify: false })
+  assert.deepEqual(events, [{ target: input.target, directory: input.destination, files: [{ name: 'start.sh', body: '#!/bin/sh\n' }], verify: false }])
   assert.equal(result.files[0].sha256, undefined)
   assert.deepEqual(await tool.execute({ action: 'status', deliveryId: result.deliveryId }, session), result)
 })
 
-test('拒绝审批或目录无效时不会上传', async () => {
-  const { tool, events } = harness({ approval: 'denied' })
+test('取消或目录无效时不会上传', async () => {
+  const { tool, events } = harness()
   for (const destination of [undefined, 'scripts', '/opt/../root', '/opt//scripts', '/']) {
     await assert.rejects(tool.execute({ ...input, destination }, session), /目录/)
   }
+  await assert.rejects(tool.execute(input, { ...session, signal: AbortSignal.abort() }), { name: 'AbortError' })
   assert.deepEqual(events, [])
-  assert.equal((await tool.execute(input, session)).status, 'cancelled')
-  assert.equal(events.length, 1)
 })
 
 test('只有显式请求且回读一致时返回校验值', async () => {
   const { tool, events } = harness()
   const result = await tool.execute({ ...input, verify: true }, session)
   assert.equal(result.status, 'verified')
-  assert.equal(events[1].verify, true)
+  assert.equal(events[0].verify, true)
   assert.equal(result.files[0].sha256, digest)
   const mismatch = await harness({ hash: 'wrong' }).tool.execute({ ...input, verify: true }, session)
   assert.equal(mismatch.status, 'failed')
@@ -70,12 +64,11 @@ const receipt = ({ directory, files }) => ({
 })
 const taskLink = { taskId: 'task-1', planVersion: 2 }
 
-function batchHarness({ approve = () => 'allowed-once', transfer = (_target, args) => receipt(args), tasks } = {}) {
+function batchHarness({ transfer = (_target, args) => receipt(args), tasks } = {}) {
   const events = []
-  const tool = registerScriptDeliveryTool({
-    tools: { register: (tool) => tool },
-    approval: { request: async (args) => (events.push({ kind: 'approval', ...args }), approve(args)) },
-  }, { upload: async (target, args, options) => (events.push({ kind: 'upload', target, ...args, ...options }), transfer(target, args, options)) }, tasks)
+  const ctx = { tools: { register: (tool) => tool } }
+  const tool = registerScriptDeliveryTool(ctx,
+    { upload: async (target, args, options) => (events.push({ target, ...args, ...options }), transfer(target, args, options)) }, tasks)
   return { events, tool }
 }
 
@@ -89,20 +82,16 @@ function approvedTask(args = batchInput()) {
   }
 }
 
-test('批次只审批一次并绑定私有清单，查询对会话隔离且不泄露脚本正文', async () => {
+test('批次按校验时的清单直接上传，查询对会话隔离且不泄露脚本正文', async () => {
   const args = batchInput()
-  const { tool, events } = batchHarness({ approve({ reason }) {
-    assert.match(reason, /ops@alpha:\/opt\/deploy\/scripts/)
-    assert.match(reason, /ops@beta:\/srv\/deploy/)
-    assert.ok(reason.includes(digest))
+  const { tool, events } = batchHarness({ transfer(_target, upload) {
     args.targets[1].target = 'ops@other'
     args.targets[0].destination = '/wrong'
     args.targets[0].files[0].body = 'changed'
-    return 'allowed-once'
+    return receipt(upload)
   } })
   const result = await tool.execute(args, session)
-  assert.deepEqual(events.map((e) => e.kind), ['approval', 'upload', 'upload'])
-  assert.deepEqual(events.slice(1).map(({ target, directory, files, verify }) => ({ target, directory, files, verify })), [
+  assert.deepEqual(events.map(({ target, directory, files, verify }) => ({ target, directory, files, verify })), [
     { target: 'ops@alpha', directory: '/opt/deploy/scripts', files: [{ name: 'start.sh', body: '#!/bin/sh\n' }], verify: false },
     { target: 'ops@beta', directory: '/srv/deploy', files: [{ name: 'verify.sh', body: 'echo 昇腾\n' }], verify: false },
   ])
@@ -121,8 +110,8 @@ test('批次只审批一次并绑定私有清单，查询对会话隔离且不�
   assert.deepEqual(await tool.execute(statusOf(result.deliveryId), session), result)
 })
 
-test('批次全部先校验，拒绝重复目标目录和无效文件；拒绝审批则零上传', async () => {
-  const { tool, events } = batchHarness({ approve: () => 'denied' })
+test('批次全部先校验，重复目标目录或无效文件不触发上传', async () => {
+  const { tool, events } = batchHarness()
   for (const update of [
     (a) => { a.targets[1].target = '-invalid' },
     (a) => { a.targets[1].destination = '/srv/../etc' },
@@ -139,12 +128,6 @@ test('批次全部先校验，拒绝重复目标目录和无效文件；拒绝�
     await assert.rejects(tool.execute(invalid, session))
   }
   assert.equal(events.length, 0)
-  const result = await tool.execute(batchInput(), session)
-  assert.equal(result.status, 'cancelled')
-  assert.equal(result.approval, 'denied')
-  assert.deepEqual(result.targets.map(({ status }) => status), ['cancelled', 'cancelled'])
-  assert.deepEqual(events.map(({ kind }) => kind), ['approval'])
-  assert.deepEqual(await tool.execute(statusOf(result.deliveryId), session), result)
 })
 
 test('按后端实际结果报告逐目标状态，遇回读错误不重试且继续下一目标', async () => {
@@ -159,9 +142,7 @@ test('按后端实际结果报告逐目标状态，遇回读错误不重试且�
   assert.equal(result.targets[0].files[0].sha256, undefined)
   assert.equal(result.targets[1].files[0].sha256, createHash('sha256').update('echo 昇腾\n').digest('hex'))
   assert.ok(result.targets[1].verifiedAt)
-  assert.deepEqual(events.map(({ kind }) => kind), ['approval', 'upload', 'upload'])
-  assert.equal(events[1].verify, true)
-  assert.equal(events[2].verify, true)
+  assert.deepEqual(events.map(({ verify }) => verify), [true, true])
 })
 
 test('后端路径不一致或未报告完整清单不算成功', async () => {
@@ -173,38 +154,30 @@ test('后端路径不一致或未报告完整清单不算成功', async () => {
   assert.deepEqual(result.targets.map(({ status }) => status), ['failed', 'failed'])
   assert.match(result.targets[0].error, /完整的文件写入清单/)
   assert.match(result.targets[1].error, /写入路径/)
-  assert.equal(events.length, 3)
+  assert.equal(events.length, 2)
 })
 
-test('可查询进行中的目标；取消不访问后续目标且保留已确认结果', async () => {
+test('取消不访问后续目标且保留已确认结果', async () => {
   const controller = new AbortController()
-  let deliveryId
-  const { tool, events } = batchHarness({ approve: async ({ reason }) => {
-    deliveryId = reason.match(/（([a-f0-9-]+)）/)[1]
-    assert.equal((await tool.execute(statusOf(deliveryId), session)).status, 'pending')
-    return 'allowed-once'
-  }, transfer: async (_target, args, { signal }) => {
+  const { tool, events } = batchHarness({ transfer: (_target, args, { signal }) => {
     assert.equal(signal, controller.signal)
-    const current = await tool.execute(statusOf(deliveryId), session)
-    assert.equal(current.status, 'uploading')
-    assert.deepEqual(current.targets.map(({ status }) => status), ['uploading', 'pending'])
     controller.abort()
     return receipt(args)
   } })
   const result = await tool.execute(batchInput(), { ...session, signal: controller.signal })
   assert.equal(result.status, 'partial')
   assert.deepEqual(result.targets.map(({ status }) => status), ['uploaded', 'skipped'])
-  assert.equal(events.length, 2)
+  assert.equal(events.length, 1)
+  assert.deepEqual(await tool.execute(statusOf(result.deliveryId), session), result)
 })
 
-test('绑定任务允许已批准清单的子集，使用同一会话、版本和取消信号两次校验，并记录实际结果', async () => {
+test('绑定任务允许已批准清单的子集，校验后直接分发并记录实际结果', async () => {
   const approved = approvedTask()
   approved.plan.distribution[0].files.push({ name: 'other.sh', sha256: digest })
   const controller = new AbortController()
   const calls = []
   const deploymentTask = { ...approved, status: 'distributed' }
   const { tool } = batchHarness({
-    approve: () => (calls.push('approval'), 'allowed-once'),
     transfer: (_target, args) => (calls.push('upload'), receipt(args)),
     tasks: {
       assertApproved(owner, taskId, planVersion, signal) {
@@ -226,7 +199,7 @@ test('绑定任务允许已批准清单的子集，使用同一会话、版本�
   args.targets.pop()
   args.targets[0].destination += '/'
   const result = await tool.execute(args, { ...session, signal: controller.signal })
-  assert.deepEqual(calls, ['assertApproved', 'approval', 'assertApproved', 'upload', 'recordDelivery'])
+  assert.deepEqual(calls, ['assertApproved', 'upload', 'recordDelivery'])
   assert.equal(result.taskId, taskLink.taskId)
   assert.equal(result.planVersion, taskLink.planVersion)
   assert.equal(result.targets[0].files[0].sha256, undefined)
@@ -235,17 +208,16 @@ test('绑定任务允许已批准清单的子集，使用同一会话、版本�
   assert.deepEqual(await tool.execute(statusOf(result.deliveryId), session), result)
 })
 
-test('绑定任务时端口取自已确认方案的节点，计划外的端口不会进入审批', async () => {
+test('绑定任务时端口取自已确认方案的节点，计划外的端口不连接', async () => {
   const task = approvedTask()
   task.plan.nodes = [{ target: 'ops@alpha', role: 'prefill', port: 2222 }, { target: 'ops@beta', role: 'decode' }]
   const { tool, events } = batchHarness({ tasks: { assertApproved: () => task, recordDelivery: () => task } })
   const result = await tool.execute({ ...batchInput(), ...taskLink }, session)
-  assert.deepEqual(events.filter(({ kind }) => kind === 'upload').map(({ target, port }) => [target, port]), [
+  assert.deepEqual(events.map(({ target, port }) => [target, port]), [
     ['ops@alpha', 2222], ['ops@beta', undefined],
   ])
   assert.equal(result.targets[0].port, 2222)
   assert.equal(result.targets[1].port, undefined)
-  assert.match(events.find(({ kind }) => kind === 'approval').reason, /ops@alpha \(SSH 端口 2222\)/)
 
   const conflicting = batchInput()
   conflicting.targets[0].port = 22
@@ -257,7 +229,7 @@ test('绑定任务时端口取自已确认方案的节点，计划外的端口�
   assert.deepEqual(rejectedEvents, [])
 })
 
-test('任务关联缺失参数、版本不符或清单内容不一致时不请求审批', async () => {
+test('任务关联缺失参数、版本不符或清单内容不一致时不上传', async () => {
   const summary = approvedTask()
   const { tool, events } = batchHarness({ tasks: { assertApproved: () => summary } })
   for (const update of [
@@ -279,17 +251,13 @@ test('任务关联缺失参数、版本不符或清单内容不一致时不请�
   assert.deepEqual(unconfigured.events, [])
 })
 
-test('审批后任务授权失效则整批跳过、不连接、不记录为已分发', async () => {
-  const summary = approvedTask()
+test('任务方案未经确认时整批不连接、不记录为已分发', async () => {
   let recordCalls = 0
   const { tool, events } = batchHarness({
-    approve: () => (summary.plan.distribution.pop(), 'allowed-once'),
-    tasks: { assertApproved: () => summary, recordDelivery: () => recordCalls++ },
+    tasks: { assertApproved: () => { throw new Error('当前版本部署方案尚未获人工确认。') }, recordDelivery: () => recordCalls++ },
   })
-  const result = await tool.execute({ ...batchInput(), ...taskLink }, session)
-  assert.equal(result.status, 'failed')
-  assert.deepEqual(result.targets.map(({ status }) => status), ['skipped', 'skipped'])
-  assert.deepEqual(events.map(({ kind }) => kind), ['approval'])
+  await assert.rejects(tool.execute({ ...batchInput(), ...taskLink }, session), /尚未获人工确认/)
+  assert.deepEqual(events, [])
   assert.equal(recordCalls, 0)
 })
 
@@ -352,7 +320,7 @@ test('批量分发沿用 SFTP 独占创建；同名文件保留原样且不重�
   const result = await tool.execute(batchInput(), session)
   assert.equal(result.status, 'partial')
   assert.deepEqual(result.targets.map(({ status }) => status), ['failed', 'uploaded'])
-  assert.deepEqual(events.map(({ kind }) => kind), ['approval', 'upload', 'upload'])
+  assert.deepEqual(events.map(({ target }) => target), ['ops@alpha', 'ops@beta'])
   assert.deepEqual(writes, ['ops@alpha:/opt/deploy/scripts/start.sh', 'ops@beta:/srv/deploy/verify.sh'])
   assert.equal(existing.get(writes[0]), 'original')
   assert.equal(existing.get(writes[1]), 'echo 昇腾\n')

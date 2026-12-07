@@ -39,7 +39,7 @@
 
 Agent 根据请求和部署方案选择检查命令并传 `stage: inspect`，总览显示探测状态。免审批查询包括 `hostname`、`npu-smi info`、`ip -4 route get <IPv4>`、`free -h`、`df -hP`、`ss -H -ltn` 和受支持的 Docker 状态查询。可以用 `&&` 连接多个受支持的查询，在第一个失败项停止。Agent 从输出提取已核实的主机名、IP、网卡和 NPU 信息，再通过 `record_ascend_machines` 同步至「机器」页。已有部署任务的预检和资源准备证据可用任务工具的 `step` 动作记录。
 
-单独执行受支持的 `ip route get` 或 `ip -br -4 addr show scope global` 时，插件从成功且完整的输出提取候选内网 IP 和网卡，按当前会话保存。Agent 核实业务链路后可通过 `record_ascend_machines` 更新确认值。
+单独执行 `hostname`、`npu-smi info`、`ip route get` 或受支持的 `ip addr` 查询时，插件从成功且完整的输出提取主机名、NPU 型号与数量、候选内网 IP 和网卡。先于机器登记取得的结果按 SSH 目标保存，登记后自动合并。Agent 核实业务链路后可通过 `record_ascend_machines` 更新确认值。
 
 ## 已有本机配置的兼容性
 
@@ -66,4 +66,4 @@ Agent 根据请求和部署方案选择检查命令并传 `stage: inspect`，总
 - Cordis 调用方可通过 `ctx.inject(['modelDeploymentSsh'], …)` 获取接口，例如注入后调用 `modelDeploymentSsh.run(target, ['hostname'], { timeout: 5000, signal })`。工作台接入的目标已绑定端口，显式指定其他端口会被拒绝。
 - SSH2 按登录账号、实际地址和端口复用连接并合并并发握手。进行中的命令、日志流或 SFTP 传输会持有连接，空闲后由池回收。
 - 命令取消会停止本地等待并关闭通道。SSH 中断后的远端脚本状态须重新核实，服务不会自动重跑脚本。
-- 脚本交付仍经独立审批，约束写入目录并拒绝覆盖同名文件。需要回读 SHA-256 时显式请求。
+- `ascend_script_delivery` 和 `run_ascend_script` 分别直接分发和运行脚本。绑定部署任务时校验已确认的方案版本和操作范围。分发约束写入目录并保留同名文件，需要回读 SHA-256 时显式请求。

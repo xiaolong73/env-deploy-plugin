@@ -9,6 +9,8 @@ const machineIdPattern = /^m-[a-zA-Z0-9_.:%-]{1,253}$/
 const machineText = /^[a-zA-Z0-9][a-zA-Z0-9_.:%-]*$/
 const roles = ['prefill', 'decode', 'colocated', 'support']
 const machineFields = ['id', 'target', 'address', 'publicIp', 'privateIp', 'privateIps', 'username', 'port', 'hostname', 'networkInterface', 'networkInterfaces', 'role', 'npuModel', 'npuCount', 'npuCards']
+const observedFacts = ['hostname', 'privateIps', 'networkInterfaces', 'npuModel', 'npuCount', 'npuCards']
+const observationFields = ['target', 'address', 'username', 'port', ...observedFacts]
 
 const text = (value, limit, pattern) => typeof value === 'string' && value.length <= limit && pattern.test(value)
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -61,7 +63,7 @@ function matchingUnconnectedMachine(machines, patch) {
   if (matches.length === 1) return matches[0]
 }
 
-function mergeMachines(current, updates, observingNetwork = false) {
+function mergeMachines(current, updates, observing = false) {
   const rows = new Map(Object.entries(current))
   const touched = new Set()
   for (const patch of updates) {
@@ -79,9 +81,11 @@ function mergeMachines(current, updates, observingNetwork = false) {
     touched.add(id)
     const record = { ...previous, ...patch, id, target }
     const publicIp = literalIp(record.publicIp)
-    if (observingNetwork) {
+    if (observing && patch.privateIps !== undefined) {
       record.privateIps = [...new Set([...(previous?.privateIps ?? []), ...patch.privateIps]
         .filter((value) => literalIp(value) !== publicIp))].slice(0, 32)
+    }
+    if (observing && patch.networkInterfaces !== undefined) {
       record.networkInterfaces = [...new Set([...(previous?.networkInterfaces ?? []), ...patch.networkInterfaces])].slice(0, 32)
     }
     if (publicIp && [record.privateIp, ...(record.privateIps ?? [])].some((value) => literalIp(value) === publicIp)) {
@@ -90,6 +94,42 @@ function mergeMachines(current, updates, observingNetwork = false) {
     rows.set(id, record)
   }
   return Object.fromEntries(rows)
+}
+
+function recordMachineObservation(data, evidence) {
+  if (!object(evidence) || !isWorkbenchTarget(evidence.target)
+    || Object.keys(evidence).some((field) => !observationFields.includes(field))
+    || !observedFacts.some((field) => evidence[field] !== undefined)) {
+    throw new Error('机器探测结果需要绑定已登记的 SSH 目标。')
+  }
+  const [observation] = validateMachineUpdates([evidence])
+  const known = Object.values(data.machines ?? {}).find(({ target }) => target === observation.target)
+  if (known) data.machines = mergeMachines(data.machines, [{ ...observation, id: known.id }], true)
+  else data.pendingMachineObservations = mergeMachines(data.pendingMachineObservations ?? {}, [observation], true)
+}
+
+function reconcileMachineObservations(data) {
+  if (!data.pendingMachineObservations) return
+  const pending = { ...data.pendingMachineObservations }
+  const machines = Object.values(data.machines ?? {})
+  const matches = new Map()
+  for (const evidence of Object.values(pending)) {
+    const machine = machines.find(({ target }) => target === evidence.target) ?? matchingUnconnectedMachine(machines, evidence)
+    if (!machine) continue
+    const group = matches.get(machine) ?? []
+    group.push(evidence)
+    matches.set(machine, group)
+  }
+  for (const [machine, evidence] of matches) {
+    if (evidence.length !== 1) continue
+    const [observation] = evidence
+    const currentFacts = Object.fromEntries(['hostname', 'npuModel', 'npuCount', 'npuCards']
+      .filter((field) => machine[field] !== undefined).map((field) => [field, machine[field]]))
+    data.machines = mergeMachines(data.machines, [{ ...observation, ...currentFacts, id: machine.id }], true)
+    delete pending[observation.id]
+  }
+  if (Object.keys(pending).length) data.pendingMachineObservations = pending
+  else delete data.pendingMachineObservations
 }
 
 export function validateWorkbenchModel({ model, tutorial } = {}) {
@@ -114,23 +154,14 @@ export function validateWorkbenchPreview({ model, version, section, plan, retain
 }
 
 export function updateWorkbenchData(current, patch) {
-  if (!object(patch) || !Object.keys(patch).length || Object.keys(patch).some((key) => !['machines', 'model', 'draftPlan', 'networkObservation'].includes(key))) {
+  if (!object(patch) || !Object.keys(patch).length || Object.keys(patch).some((key) => !['machines', 'model', 'draftPlan', 'machineObservation', 'networkObservation'].includes(key))) {
     throw new Error('请提供可更新的机器、模型或部署方案草稿。')
   }
   const data = { ...current }
   if (patch.machines !== undefined) data.machines = mergeMachines(current.machines ?? {}, validateMachineUpdates(patch.machines))
-  if (patch.networkObservation !== undefined) {
-    const evidence = patch.networkObservation
-    if (!object(evidence) || !isWorkbenchTarget(evidence.target) || !Array.isArray(evidence.privateIps) || !Array.isArray(evidence.networkInterfaces)
-      || Object.keys(evidence).some((key) => !['target', 'address', 'username', 'port', 'privateIps', 'networkInterfaces'].includes(key))) {
-      throw new Error('网络探测结果需要绑定已登记的 SSH 目标。')
-    }
-    const [observation] = validateMachineUpdates([evidence])
-    const rows = Object.values(data.machines ?? {})
-    const machine = rows.find(({ target }) => target === observation.target) ?? matchingUnconnectedMachine(rows, observation)
-    if (!machine) throw new Error('请先在当前会话登记此部署目标。')
-    data.machines = mergeMachines(data.machines, [{ ...observation, id: machine.id }], true)
-  }
+  if (patch.networkObservation !== undefined) recordMachineObservation(data, patch.networkObservation)
+  if (patch.machineObservation !== undefined) recordMachineObservation(data, patch.machineObservation)
+  if (patch.machines !== undefined || patch.machineObservation !== undefined || patch.networkObservation !== undefined) reconcileMachineObservations(data)
   if (patch.model !== undefined) {
     const model = validateWorkbenchModel(patch.model)
     data.model = current.model?.model === model.model ? { ...current.model, ...model } : model

@@ -7,11 +7,10 @@ const toolName = 'ascend_script_delivery'
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const errorMessage = (error) => error?.message ?? String(error)
 const groupKey = (target, destination, port) => `${target}\0${port ?? ''}\0${destination}`
-const endpointLabel = ({ target, port }) => port === undefined ? target : `${target} (SSH 端口 ${port})`
 
 const targetParameter = { type: 'string', description: '上传目标的已配置 SSH 别名或 user@host。' }
 const portParameter = { type: 'integer', minimum: 1, maximum: 65535, description: '用户明确指定的 SSH 端口。省略时沿用目标的 SSH 配置。' }
-const destinationParameter = { type: 'string', description: '用户已明确指定的远端绝对目录；缺失时经本次审批创建，不使用 SSH 家目录默认值。' }
+const destinationParameter = { type: 'string', description: '用户已明确指定的远端绝对目录。缺失目录按需创建。' }
 const filesParameter = {
   type: 'array', minItems: 1, maxItems: 32, items: {
     type: 'object', required: ['name', 'body'], additionalProperties: false,
@@ -26,7 +25,7 @@ function bindTarget(input) {
   const directory = uploadDirectory(destination)
   if (!Array.isArray(files) || !files.length || files.length > 32) throw new Error('每组需提供 1–32 个 .sh 脚本。')
   const seen = new Set()
-  // Bind the approval to a private copy of normalized UTF-8 content.
+  // Snapshot the normalized bytes before any asynchronous plan validation or upload.
   const scripts = Array.from(files, (file) => {
     const { name, body } = file ?? {}
     if (typeof name !== 'string' || !uploadFileName.test(name) || seen.has(name.toLowerCase())
@@ -42,14 +41,13 @@ function bindTarget(input) {
 
 const fileMetadata = ({ scripts }) => scripts.map(({ name, bytes }) => ({ name, bytes }))
 
-function approvalBinding(deploymentTasks, owner, taskId, planVersion) {
+function taskBinding(deploymentTasks, owner, taskId, planVersion) {
   if (taskId === undefined && planVersion === undefined) return null
   if (typeof taskId !== 'string' || !taskId.trim() || !Number.isSafeInteger(planVersion) || planVersion < 1) {
     throw new Error('任务关联需要同时提供 taskId 和正整数 planVersion。')
   }
   if (typeof deploymentTasks?.assertApproved !== 'function') throw new Error('当前未启用部署任务授权。')
   return {
-    taskId, planVersion,
     async assert(groups, signal) {
       signal?.throwIfAborted()
       const summary = await deploymentTasks.assertApproved(owner, taskId, planVersion, signal)
@@ -77,7 +75,7 @@ function approvalBinding(deploymentTasks, owner, taskId, planVersion) {
 async function transfer(upload, { target, port, directory, scripts }, verify, signal, requireReceipt = false) {
   try {
     const uploaded = await upload(target, { directory, files: scripts.map(({ name, body }) => ({ name, body })), verify }, { port, signal })
-    if (uploaded?.destination !== directory) throw new Error('后端报告的写入路径与批准的目录不一致')
+    if (uploaded?.destination !== directory) throw new Error('后端报告的写入路径与提交的目录不一致')
     if (requireReceipt && (!Array.isArray(uploaded.files) || uploaded.files.length !== scripts.length
       || !scripts.every(({ name }) => uploaded.files.some((file) => file?.name === name)))) {
       throw new Error('后端没有报告完整的文件写入清单')
@@ -99,7 +97,7 @@ export function registerScriptDeliveryTool(ctx, { upload }, deploymentTasks) {
   const deliveries = new Map()
   return ctx.tools.register({
     name: toolName,
-    description: '经一次 DSH 审批分发部署脚本或用户明确要求交付的 Bash 文件，不执行或覆盖文件。仅查机器、镜像、权重或服务状态时，直接用 ssh_exec。',
+    description: '直接分发部署脚本或用户明确要求交付的 Bash 文件，无需逐次审批。已有同名文件会被保留。绑定任务时按已确认的方案校验目标、路径和脚本哈希。',
     parameters: {
       type: 'object', required: ['action'], additionalProperties: false,
       properties: {
@@ -130,7 +128,7 @@ export function registerScriptDeliveryTool(ctx, { upload }, deploymentTasks) {
       }),
     },
     timeoutMs: 180_000,
-    async execute(args, { agent, signal, callId }) {
+    async execute(args, { agent, signal }) {
       const { action, target, destination, verify = false, files, targets, deliveryId, taskId, planVersion, port } = args
       const sessionId = agent?.session?.id
       if (!sessionId) throw new Error('请在 DSH 会话中发起脚本上传。')
@@ -151,7 +149,7 @@ export function registerScriptDeliveryTool(ctx, { upload }, deploymentTasks) {
       if (new Set(groups.map((group) => groupKey(group.target, group.directory, group.port))).size !== groups.length) {
         throw new Error('批量上传不能重复指定相同的目标和目录。')
       }
-      const binding = approvalBinding(deploymentTasks, sessionId, taskId, planVersion)
+      const binding = taskBinding(deploymentTasks, sessionId, taskId, planVersion)
       signal?.throwIfAborted()
       if (binding) groups = await binding.assert(groups, signal)
       signal?.throwIfAborted()
@@ -197,47 +195,12 @@ export function registerScriptDeliveryTool(ctx, { upload }, deploymentTasks) {
       const skipPending = (status) => {
         for (const entry of record.targets) if (entry.status === 'pending') entry.status = status
       }
-      const reason = batch
-        ? `批量上传（${record.deliveryId}）：\n${groups.map((group) => `${endpointLabel(group)}:${group.directory} — ${group.scripts.map(({ name, bytes, sha256 }) => `${name} (${bytes} 字节，SHA-256 ${sha256})`).join('、')}`).join('\n')}`
-        : `上传 ${record.files.map(({ name }) => name).join('、')} 到 ${endpointLabel(groups[0])}:${record.destination}。`
-      const safeguards = `若目录不存在，将创建该路径中缺失的目录；不覆盖同名文件，不执行脚本。${verify ? '上传后回读校验 SHA-256。' : ''}`
-      if (batch) remember()
-      let approval
-      try {
-        approval = await ctx.approval.request({
-          agent, callId, signal, toolName,
-          reason: `${reason}${batch || binding ? '\n' : ''}${binding ? `部署任务 ${taskId}，方案版本 ${planVersion}。\n` : ''}${safeguards}`,
-        })
-      } catch (error) {
-        if (!batch) throw error
-        skipPending(signal?.aborted ? 'cancelled' : 'skipped')
-        return finish({ status: signal?.aborted ? 'cancelled' : 'failed', error: errorMessage(error) })
-      }
-      if (approval !== 'allowed-once') {
-        if (batch) skipPending('cancelled')
-        return finish({ status: 'cancelled', approval })
-      }
       if (!batch) {
-        signal?.throwIfAborted()
-        if (binding) {
-          try {
-            groups = await binding.assert(groups, signal)
-          } catch (error) {
-            return finish({ status: signal?.aborted ? 'cancelled' : 'failed', error: errorMessage(error) })
-          }
-        }
-        signal?.throwIfAborted()
         return completeTransfer(await transfer(upload, groups[0], verify, signal, Boolean(binding)))
       }
 
-      try {
-        if (binding) groups = await binding.assert(groups, signal)
-        signal?.throwIfAborted()
-      } catch (error) {
-        skipPending('skipped')
-        return finish({ status: signal?.aborted ? 'cancelled' : 'failed', error: errorMessage(error) })
-      }
       record.status = 'uploading'
+      remember()
       let completed = 0
       let attempted = 0
       for (const [i, group] of groups.entries()) {

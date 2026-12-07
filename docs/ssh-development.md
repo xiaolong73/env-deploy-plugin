@@ -6,7 +6,7 @@
 
 1. 在 `dsh/service/` 实现用例，通过参数接收用到的 `run`、`stream`、`upload` 或 `resolveTarget`。这样测试可以注入替身。
 2. 在 `dsh/host.js` 从已有的 `ssh` 实例传入所需方法。若调用方通过 Cordis 获取服务，在 `ctx.inject()` 的回调中访问 `ctx.modelDeploymentSsh`。
-3. 在工具或 HTTP 入口校验请求、权限与目标。`ssh_exec` 和 `ssh_upload` 校验已登记的 SSH 连接、命令或路径后直接执行。部署脚本分发与运行入口各自执行工作流审批。 [SSH 命令与上传](../dsh/tools/ssh-tools.js) · [脚本分发](../dsh/tools/script-delivery.js) · [脚本执行](../dsh/tools/script-run-tool.js)
+3. 在工具或 HTTP 入口校验请求、权限与目标。`ssh_exec` 和 `ssh_upload` 校验已登记的 SSH 连接、命令或路径后直接执行。部署脚本分发和运行按已确认的任务版本校验后直接执行。 [SSH 命令与上传](../dsh/tools/ssh-tools.js) · [脚本分发](../dsh/tools/script-delivery.js) · [脚本执行](../dsh/tools/script-run-tool.js)
 
 下面以读取远端主机名为例。`target`、`port` 和 `signal` 由调用方传入，服务只依赖 `run`。
 

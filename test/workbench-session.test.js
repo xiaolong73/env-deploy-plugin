@@ -141,6 +141,25 @@ test('侧栏恢复已保存的数据，补丁保留旧清单，并忽略切换�
   assert.deepEqual(snapshot.planPreview.plan, plan)
 })
 
+test('登记前保存的探测结果可补齐已选方案节点，独立探测目标不进入部署清单', async () => {
+  const target = 'ssh-0123456789abcdef0123456789abcdef'
+  const address = '192.0.2.5'
+  const snapshot = { sessionId: 'session', schemaVersion: 1, revision: 2, machines: {}, pendingMachineObservations: {
+    [target]: { target, address, npuCount: 16, privateIps: ['10.0.0.5'], networkInterfaces: ['bond0'] },
+  } }
+  const panel = mount(new Map([['session', { entries: [] }]]), async () => ({ ok: true, json: async () => ({ snapshot }) }))
+  panel.render()
+  await new Promise((done) => setImmediate(done))
+  const visible = panel.renderLive()
+  assert.equal(visible.machines, undefined)
+  const inventory = sessionMachines(visible.machines, visible.machineProbes)
+  assert.equal(deploymentMachines([], visible.machines, inventory).length, 0)
+  const [planned] = deploymentMachines([{ target: address, role: 'prefill' }], visible.machines, inventory)
+  assert.equal(planned.npuCount, 16)
+  assert.equal(workbenchMachineIps(planned).privateIp, '10.0.0.5')
+  assert.deepEqual(Array.from(planned.networkInterfaces), ['bond0'])
+})
+
 test('SSH 登录视图只显示状态，连接完成通知机器工作台刷新', () => {
   const entries = []
   const panel = mount(new Map([['session', { entries }]]))
@@ -259,6 +278,18 @@ test('分发进度采用最近一批单机或多机结果', () => {
   entries.push(latest)
   panel.change({ entries, change: { kind: 'append', entries: [latest] } })
   assert.equal(panel.render().latestDeliveryStatus, 'verified')
+})
+
+test('无审批的脚本分发在执行时显示进行中，完成后显示回执', () => {
+  const entries = [call(1, 'ascend_script_delivery', { action: 'batch_upload' })]
+  const panel = mount(new Map([['session', { entries }]]))
+  assert.equal(panel.render().progress, 'transferring')
+  const finished = result(2, { modelDeploymentDelivery: { mode: 'real', deliveryId: 'batch', action: 'batch_upload', status: 'uploaded', targets: [] } },
+    { toolCallId: '1' })
+  entries.push(finished)
+  panel.change({ entries, change: { kind: 'append', entries: [finished] } })
+  assert.equal(panel.renderLive().progress, undefined)
+  assert.equal(panel.renderLive().latestDeliveryStatus, 'uploaded')
 })
 
 test('对话方案逐步同步，回放可恢复，已保存的任务方案优先', () => {

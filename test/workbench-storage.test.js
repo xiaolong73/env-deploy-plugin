@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -64,26 +64,54 @@ test('登记工具将机器和部署草稿按会话增量保存，重开存储�
 
   const route = 'ip -4 route get 10.24.0.1'
   const addresses = 'ip -br -4 addr show scope global'
+  const npuOutput = await readFile(new URL('./fixtures/npu-smi-info-a3.txt', import.meta.url), 'utf8')
   const outputs = new Map([
     [route, { exitCode: 0, stdout: '10.24.0.1 dev bond0 src 10.24.0.10 uid 1000\n    cache\n' }],
     [addresses, { exitCode: 0, stdout: 'lo UNKNOWN 127.0.0.1/8\neth1@if7 UP 172.16.0.10/24 192.0.2.10/24\n' }],
     ['ip route get 10.1.0.1', { exitCode: 2, stdout: '' }],
+    ['hostname', { exitCode: 0, stdout: 'ascend-node-1\n' }],
+    ['npu-smi info', { exitCode: 0, stdout: npuOutput }],
+    ['/usr/local/bin/npu-smi info', { exitCode: 0, stdout: npuOutput, truncated: true }],
+    ['ip addr show', { exitCode: 0, stdout: '1: lo: <LOOPBACK>\n    inet 127.0.0.1/8 scope host lo\n2: eno1@if3: <UP>\n    inet 10.1.0.10/24 scope global eno1\n' }],
   ])
   const exec = registerSshExecTool(ctx, {
     listConnections: () => connected.machines,
     resolveTarget: async () => ({ hostname, user: 'ops', port: 22 }),
     async runDetailed(_target, command) { return { stderr: '', truncated: false, ...outputs.get(command) } },
   }, workbench.update)
-  const unrelated = await exec.execute({ hostId: target, command: route }, { agent: { session: { id: 'other-session' } } })
-  assert.equal(unrelated.success, true)
-  assert.equal(unrelated.workbenchRevision, undefined)
-  assert.equal(await workbench.read('other-session'), null)
+  const earlyCaller = { agent: { session: { id: 'probe-before-registration' } } }
+  for (const command of ['hostname', 'npu-smi info', 'ip addr show', route]) {
+    assert.equal((await exec.execute({ hostId: target, command, stage: 'inspect' }, earlyCaller)).success, true)
+  }
+  const early = await workbench.read(earlyCaller.agent.session.id)
+  assert.equal(early.revision, 4)
+  assert.deepEqual(early.machines, {})
+  const registration = await record.execute({ machines: [{ target: hostname, role: 'decode' }] }, earlyCaller)
+  assert.deepEqual(registration.machines, [{
+    id: `m-${hostname}`, target, address: hostname, username: 'ops', port: 22, role: 'decode', hostname: 'ascend-node-1',
+    npuCards: 8, npuCount: 16, npuModel: 'Ascend910', privateIps: ['10.1.0.10', '10.24.0.10'], networkInterfaces: ['eno1', 'bond0'],
+  }])
+  assert.equal((await workbench.read(earlyCaller.agent.session.id)).pendingMachineObservations, undefined)
+
+  const sharedAddress = '192.0.2.30'
+  const sharedCaller = { agent: { session: { id: 'ambiguous-observations' } } }
+  for (const port of [22, 2222]) {
+    const sharedTarget = workbenchTargetId({ hostname: sharedAddress, port, username: 'ops' })
+    await workbench.update(sharedCaller.agent.session.id, { machineObservation: {
+      target: sharedTarget, address: sharedAddress, port, username: 'ops', npuCount: port === 22 ? 8 : 16,
+    } })
+  }
+  const shared = await record.execute({ machines: [{ target: sharedAddress }] }, sharedCaller)
+  assert.equal(shared.machines[0].npuCount, undefined)
+  const disambiguated = await record.execute({ machines: [{ id: shared.machines[0].id, port: 2222 }] }, sharedCaller)
+  assert.equal(disambiguated.machines[0].npuCount, 16)
   const observed = await exec.execute({ hostId: target, command: route }, caller)
   assert.equal(observed.workbenchRevision, 5)
   assert.equal(exec.output.presentationMeta({ hostId: target, command: route }, observed).modelDeploymentWorkbenchRevision, 5)
   assert.equal((await exec.execute({ hostId: target, command: addresses, stage: 'inspect' }, caller)).workbenchRevision, 6)
   assert.equal((await exec.execute({ hostId: target, command: route }, caller)).workbenchRevision, 6)
   assert.equal((await exec.execute({ hostId: target, command: 'ip route get 10.1.0.1' }, caller)).workbenchRevision, undefined)
+  assert.equal((await exec.execute({ hostId: target, command: '/usr/local/bin/npu-smi info' }, caller)).workbenchRevision, undefined)
 
   const model = { model: 'DeepSeek-Flash', tutorial: { title: '部署手册' } }
   await selectModel.execute(model, caller)

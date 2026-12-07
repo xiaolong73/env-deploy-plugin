@@ -37,6 +37,7 @@ function App({ embedded }: { embedded: boolean }) {
   const [now, setNow] = useState(Date.now)
   const [workbench, setWorkbench] = useState<'deployment' | 'testing'>('deployment')
   const [navigation, setNavigation] = useState<{ destination: Destination; id: number }>({ destination: { tab: 'overview' }, id: 0 })
+  const [monitoringMachineId, setMonitoringMachineId] = useState<string>()
   const [analysis, setAnalysis] = useState<AgentRequest>()
   const [copyStatus, setCopyStatus] = useState('')
   const analysisDialog = useRef<HTMLDialogElement>(null)
@@ -99,6 +100,7 @@ function App({ embedded }: { embedded: boolean }) {
 
   function navigate(destination: Destination) {
     setWorkbench('deployment')
+    if (destination.tab === 'monitoring' && destination.machineId !== undefined) setMonitoringMachineId(destination.machineId)
     setNavigation((current) => ({ destination, id: current.id + 1 }))
   }
 
@@ -142,6 +144,7 @@ function App({ embedded }: { embedded: boolean }) {
               : sessionConnected === undefined ? '正在同步 DSH 会话数据…'
                 : '当前会话暂无部署记录。'}</p>}
           <DeploymentPanel snapshot={displaySnapshot} scriptPreparation={scriptPreparation} destination={navigation.destination} navigationId={navigation.id} navigate={navigate}
+            monitoringMachineId={monitoringMachineId} onMonitoringMachineChange={setMonitoringMachineId}
             askAgent={askAgent} operations={operations} realTask={currentReal} previewPlan={previewPlan} loadSavedConnections={embedded && sessionConnected === true} />
         </div>
         <div className="workbench-view" id="testing-workbench-view" hidden={workbench !== 'testing'}>

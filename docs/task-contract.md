@@ -8,7 +8,7 @@
 
 工具调用通过内部 `PATCH /workbench-sessions/:sessionId` 提交 `patch`。服务在单个事务内合并字段、校验并写入。相同内容返回原版本，携带过期 `expectedRevision` 时返回 409。工作台通过宿主的认证路由 `GET /model-deployment/workbench-session?sessionId=…` 读取 `{ snapshot }`，首次登记前返回 `null`。脚本、运行记录、日志和实时指标沿用各自的数据源。
 
-`ssh_exec` 从受支持的网络查询获得完整结果后，通过 `networkObservation` 补充已登记部署目标的候选 IP 和网卡。已确认的业务 IP 和接口由机器登记工具维护。
+`ssh_exec` 从受支持的单条网络、主机名和 NPU 查询获得完整结果后，通过 `machineObservation` 补充机器字段。首次登记前，结果按 SSH 目标保存在 `pendingMachineObservations`，可以补充已选方案节点。登记机器时按 SSH 身份合并到同一记录。已确认的业务 IP、接口和角色由机器登记工具或方案维护。
 
 ## 版本与兼容
 

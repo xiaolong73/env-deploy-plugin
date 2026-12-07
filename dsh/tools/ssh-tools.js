@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { inspectedNetwork, readOnlySshInspection } from '../domain/ssh-inspection.js'
+import { inspectedMachineFacts, readOnlySshInspection } from '../domain/ssh-inspection.js'
 import { remoteUploadFile } from '../domain/upload-path.js'
 import { registeredSshEndpoint, safeSshOutput } from '../service/ssh-operations.js'
 
@@ -104,15 +104,15 @@ export function registerSshExecTool(ctx, ssh, updateWorkbench) {
         })
         const result = { executionId, success: exitCode === 0, stdout: safeSshOutput(stdout), stderr: safeSshOutput(stderr), exitCode, truncated,
           ...(exitCode === null && { error: 'SSH 命令未返回退出码，请先核对远端状态。' }) }
-        const network = updateWorkbench && inspection && exitCode === 0 && !truncated && inspectedNetwork(inspection, stdout)
-        if (!network) return result
+        const facts = updateWorkbench && inspection && exitCode === 0 && !truncated && inspectedMachineFacts(inspection, stdout)
+        if (!facts) return result
         try {
-          const snapshot = await updateWorkbench(caller.agent.session.id, { networkObservation: {
-            target, address: hostname, username, port, ...network,
+          const snapshot = await updateWorkbench(caller.agent.session.id, { machineObservation: {
+            target, address: hostname, username, port, ...facts,
           } }, caller.signal)
           return { ...result, workbenchRevision: snapshot.revision }
         } catch {
-          return { ...result, workbenchError: 'SSH 查询已完成，网络信息保存失败。请根据结果补录机器字段。' }
+          return { ...result, workbenchError: 'SSH 查询已完成，探测结果保存失败。请根据结果补录机器字段。' }
         }
       } catch (error) {
         return { executionId, success: false, stdout: '', stderr: '', exitCode: null, truncated: false, error: errorMessage(error) }

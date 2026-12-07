@@ -35,14 +35,16 @@ const ageText = (ms: number) => {
   return elapsed < 60000 ? `${Math.round(elapsed / 1000)} 秒前` : `${Math.round(elapsed / 60000)} 分钟前`
 }
 
-export function Monitoring({ machines, initialMachineId, resolvingConnections }: {
+export function Monitoring({ machines, machineId, onMachineChange, resolvingConnections }: {
   machines: MonitoringMachine[]
-  initialMachineId?: string
+  machineId?: string
+  onMachineChange: (id: string) => void
   resolvingConnections: boolean
 }) {
-  const [machineId, setMachineId] = useState(initialMachineId)
   const [now, setNow] = useState(Date.now)
-  const machine = machines.find((item) => item.id === machineId || (machineId && item.aliases?.includes(machineId))) ?? machines[0]
+  const machine = machines.find((item) => item.id === machineId)
+    ?? (machineId ? machines.find((item) => item.aliases?.includes(machineId)) : undefined)
+    ?? machines[0]
   const sshTarget = machine?.target
   const port = machine?.port
   const { sample, error, at, loading: sampling, reload } = useMachineMetrics({
@@ -77,7 +79,7 @@ export function Monitoring({ machines, initialMachineId, resolvingConnections }:
       <h2>机器监控</h2>
       <div className="monitoring-actions">
         <label className="machine-select"><Server size={16} />
-          <select aria-label="选择目标机器" disabled={!machine} value={machine?.id ?? ''} onChange={(event) => setMachineId(event.target.value)}>
+          <select aria-label="选择目标机器" disabled={!machine} value={machine?.id ?? ''} onChange={(event) => onMachineChange(event.target.value)}>
             {!machine && <option value="">暂无机器</option>}
             {machines.map((item) => {
               const label = machineName(item)

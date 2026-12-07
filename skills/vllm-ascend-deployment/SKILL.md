@@ -10,7 +10,7 @@ description: 通过 SSH 直接探测 Ascend 机器、核对 NPU、网卡、磁�
 - **只查机器或资源状态**。执行步骤 1 中与请求有关的检查，汇报结果后结束。
 - **只要方案或脚本**。只要方案时在步骤 2 交付方案预览。需要生成脚本时完成步骤 3，并交付脚本和配置预览。
 - **执行真实部署**。沿步骤 1 至步骤 7 操作。用户明确选择单机快速部署时，走[单机 Docker 快速路径](#用户明确选择的单机-docker-快速路径)。用户只要求演练时，走[演练路径](#演练执行)。
-- SSH 工具未加载、命令审批未获准或连接失败时，报告检查的卡点。
+- SSH 工具未加载、命令执行失败或连接失败时，报告检查的卡点。
 
 ## 登记目标与教程
 
@@ -26,7 +26,7 @@ description: 通过 SSH 直接探测 Ascend 机器、核对 NPU、网卡、磁�
 - **P/D 分离或其他多节点部署**，沿方案中的 Prefill、Decode、Proxy 等业务链路分别从两端查询，记录每条链路的对端 IP、本地 `src` 和 `dev`。核对实际选路是否符合计划使用的业务网段和网卡。使用独立容器网络时，在实际服务环境复核。教程要求独立 NPU 通信网时，再按该章节核对设备侧网口和链路状态。
 - **尚无明确对端或路由查询失败时**，用 `ip -br -4 addr show scope global` 列出各接口的 IPv4。单机且业务网卡或网段明确时，按该配置核实本地地址。有多个合理候选时保留在 `privateIps`，待确定业务对端后再查路由。SSH 登录地址、默认出网网卡和业务内网地址分别记录。
 
-将每条 `ip route get` 或 `ip -br -4 addr show scope global` 单独提交给 `ssh_exec`。查询成功后插件会把识别到的内网候选 IP 和网卡补到已登记的部署目标。明确业务地址后，再用 `record_ascend_machines` 补写确认的 `privateIp` 和 `networkInterface`。
+将每条 `ip route get` 或 `ip -br -4 addr show scope global` 单独提交给 `ssh_exec`。查询成功后插件会保存内网候选 IP 和网卡，机器登记后按 SSH 目标合并。明确业务地址后，用 `record_ascend_machines` 补写确认的 `privateIp` 和 `networkInterface`。
 
 ### 2. 核对宿主机、资源和运行条件
 
@@ -38,7 +38,7 @@ description: 通过 SSH 直接探测 Ascend 机器、核对 NPU、网卡、磁�
 | 挂载、磁盘和权重 | 用 `df -hP <已存在的路径>` 分别检查权重、脚本和日志所在的文件系统，有镜像拉取任务时也核对 Docker 数据目录。目标目录尚未创建时检查最近已存在的父目录。按实际执行账号用 `test -r`、`test -x` 或 `test -w` 核对所需权限。复用权重时用 `stat` 核对指定目录内必需的配置、分词器、索引和权重分片的文件元数据，完整性按已有校验记录或后续验收确认。 |
 | 端口及容器占用 | 对方案中的宿主机 TCP 监听端口用 `ss -H -ltn 'sport = :8000'` 检查实际绑定地址，端口换为计划值。命令失败时保留端口状态为未知。Docker 部署时用 `docker container inspect --format '{{.State.Status}}' <容器名>` 核对计划容器名是否已占用，并检查已有容器的端口映射。多机链路仅对已知且已监听的对端服务做定向连通性验证，尚未启动的服务标为待验证。 |
 
-检查结束后按节点汇报已确认项、冲突和待确认项，并给出能支持结论的简短命令输出。通过 `record_ascend_machines` 同步主机名、已确认的 `privateIp` 和 `networkInterface`、其他候选地址与 NPU 字段。接口或源地址随业务链路变化时，逐条保留证据，待方案确定后再填单一业务地址。已有真实部署任务时，用 `step: inspect` 登记预检结论。只读探测发现的缺项或冲突进入方案审阅。
+将 `hostname` 和 `npu-smi info` 分别提交给 `ssh_exec`，插件会保存能识别的主机名和 NPU 字段。检查结束后按节点汇报已确认项、冲突和待确认项，并通过 `record_ascend_machines` 补写其他已核实字段。接口或源地址随业务链路变化时，逐条保留证据，待方案确定后再填单一业务地址。已有真实部署任务时，用 `step: inspect` 登记预检结论。
 
 ### 选择 SSH 连接
 
@@ -114,7 +114,7 @@ description: 通过 SSH 直接探测 Ascend 机器、核对 NPU、网卡、磁�
   pip install --trusted-host mirrors.huaweicloud.com -i https://mirrors.huaweicloud.com/repository/pypi/simple modelscope
   ```
 
-- 安装后先用 `modelscope --help` 确认可用，再按已确认的模型仓库、版本和目录下载。安装或检查失败时停止下载并报告原因。安装会改变环境，须纳入脚本审阅和执行审批；Agent 不通过通用 Shell 直接安装。专用执行入口不支持实际环境时，保留为待执行步骤。
+- 安装后先用 `modelscope --help` 确认可用，再按已确认的模型仓库、版本和目录下载。安装或检查失败时停止下载并报告原因。安装会改变环境，须写入已审阅的部署脚本；Agent 不通过通用 Shell 直接安装。专用执行入口不支持实际环境时，保留为待执行步骤。
 
 ## 步骤 4 审阅、审批与分发脚本
 
@@ -125,26 +125,26 @@ description: 通过 SSH 直接探测 Ascend 机器、核对 NPU、网卡、磁�
 
 ### 普通 Linux 脚本交付验收
 
-用户明确要求上传脚本时，沿用已确认的 SSH 目标和宿主机绝对目录；缺少任何一项就询问。只上传到指定目录；一次审批涵盖创建该路径中缺失的目录及上传。不用 `/root` 或登录家目录兜底，不覆盖同名文件。按下方「选择 SSH 连接」复用目标。
+用户明确要求上传脚本时，沿用已确认的 SSH 目标和宿主机绝对目录；缺少任何一项就询问。仅上传到指定目录，路径中缺失的目录按需创建。不用 `/root` 或登录家目录兜底，不覆盖同名文件。按下方「选择 SSH 连接」复用目标。
 
 1. 将最终脚本保存到工作区并同步预览，核对文件和实际目标。只生成脚本时不上传。
-2. 以 `action: upload` 调用 `ascend_script_delivery`，提供 `target`、`destination` 和 `files`（每项 `name`、`body`）。用户明确给出非默认 SSH 端口时同时传 `port`；否则沿用目标的连接配置。只在用户明确要求回读校验 SHA-256 时设 `verify: true`。工具会弹一次审批，无须另行请求一次确认。不得另走 SCP、SSH 或其他方式重复写入。
-3. `uploaded` 表示仅上传完成，`verified` 表示上传且回读校验通过，`cancelled` 表示未获批准。`failed` 时部分文件可能已经写入，请先核对脚本页记录及目标目录，不要自动重传或清理。上传不执行脚本。需要查询已返回的记录时用 `status` 和 `deliveryId`。
+2. 以 `action: upload` 调用 `ascend_script_delivery`，提供 `target`、`destination` 和 `files`（每项 `name`、`body`）。用户明确给出非默认 SSH 端口时同时传 `port`；否则沿用目标的连接配置。只在用户明确要求回读校验 SHA-256 时设 `verify: true`。工具直接分发文件。不得另走 SCP、SSH 或其他方式重复写入。
+3. `uploaded` 表示仅上传完成，`verified` 表示上传且回读校验通过，`cancelled` 表示分发已取消。`failed` 时部分文件可能已经写入，请先核对脚本页记录及目标目录，不要自动重传或清理。上传不执行脚本。需要查询已返回的记录时用 `status` 和 `deliveryId`。
 
 ## 步骤 5 准备镜像和权重
 
 1. 确认步骤 4 所需的文件已到位。用当前 `taskId` 和 `planVersion` 调用任务工具的 `step`，填 `step: prepare` 和 `stepStatus: running`。
-2. 逐台核对计划中的 SSH 目标、端口、镜像和权重目录。复用已有制品时，用已登记的 `hostId` 调用 `ssh_exec`，传 `stage: inspect` 做只读检查，可传 `deploymentId` 说明关联任务。需要获取时，经审批调用 `run_ascend_script`，镜像拉取填 `kind: image`，权重下载填 `kind: weights`。若用 ModelScope 下载，按[前置检查](#modelscope-权重下载前置检查)核对实际执行环境。
+2. 逐台核对计划中的 SSH 目标、端口、镜像和权重目录。复用已有制品时，用已登记的 `hostId` 调用 `ssh_exec`，传 `stage: inspect` 做只读检查，可传 `deploymentId` 说明关联任务。需要获取时，调用 `run_ascend_script`，镜像拉取填 `kind: image`，权重下载填 `kind: weights`。若用 ModelScope 下载，按[前置检查](#modelscope-权重下载前置检查)核对实际执行环境。
 3. 对镜像确认 Tag 或 Digest 与计划一致。对权重确认来源或版本、实际路径以及所需文件可读。需要新建容器时先核对宿主机路径和挂载映射，等容器启动后再验证容器内的实际路径。各必需节点的制品就绪后，记录 `stepStatus: success` 和对应证据。存在缺项或失败时记录 `warning` 或 `failed`。
 
 ## 步骤 6 启动服务并查看日志
 
-1. 资源就绪后，按已审阅方案的顺序启动各节点。在宿主机运行已分发脚本时经审批使用 `run_ascend_script`，绑定当前 `taskId`、`planVersion` 和 `stage: start`。P/D 分离按所选教程的启动依赖推进。新建容器后，复核步骤 5 中计划的设备与制品挂载。
+1. 资源就绪后，按已审阅方案的顺序启动各节点。在宿主机运行已分发脚本时使用 `run_ascend_script`，绑定当前 `taskId`、`planVersion` 和 `stage: start`。P/D 分离按所选教程的启动依赖推进。新建容器后，复核步骤 5 中计划的设备与制品挂载。
 2. 用输出、运行日志和计划要求的就绪接口核对实例。确认各必需服务和访问入口就绪后，调用任务工具记录 `step: start` 与 `stepStatus: success`。遇到 SSH 断连、超时或部分节点失败，先核对已有进程、监听端口和容器状态，再决定是否继续。
 
-### 经审批运行脚本并跟踪输出
+### 运行脚本并跟踪输出
 
-用户明确要求运行已审阅的远端 Bash 脚本时，传入 SSH 目标 `target`、远端绝对路径 `path` 和实际用途 `kind`（`weights`、`image` 或 `script`）。非默认 SSH 端口沿用已确认的 `port`。工具经一次 DSH 审批后启动，返回运行 ID 以便在总览、脚本或日志页跟踪。脚本在其所在目录前台运行，通过 stdout/stderr 输出进度。涉及凭据的步骤关闭 `set -x`，日志省略凭据。跟踪中断时先核对远端状态，再处理后续操作。已在容器内或其他入口启动的进程用对应日志核对。
+用户明确要求运行已审阅的远端 Bash 脚本时，传入 SSH 目标 `target`、远端绝对路径 `path` 和实际用途 `kind`（`weights`、`image` 或 `script`）。非默认 SSH 端口沿用已确认的 `port`。工具直接启动脚本并返回运行 ID 以便在总览、脚本或日志页跟踪。脚本在其所在目录前台运行，通过 stdout/stderr 输出进度。涉及凭据的步骤关闭 `set -x`，日志省略凭据。跟踪中断时先核对远端状态，再处理后续操作。已在容器内或其他入口启动的进程用对应日志核对。
 
 ### 在工作台跟踪真实部署日志
 

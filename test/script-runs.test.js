@@ -7,28 +7,26 @@ import { registerScriptRunTool } from '../dsh/tools/script-run-tool.js'
 
 const user = { agent: { session: { id: 'alice' } }, callId: 'call' }
 const input = { target: 'ops@node-01', path: '/opt/model ops/download.sh', kind: 'weights' }
-function setup(t, outcome = 'allowed-once', deploymentTasks) {
+function setup(t, deploymentTasks) {
   const launches = []
-  const approvals = []
   const tracker = createScriptRuns({ launch(target, command, options) {
     const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill() {} })
     launches.push({ target, command, options, child })
     return child
   } })
   t.after(() => tracker.dispose())
-  const ctx = { tools: { register: (tool) => tool }, approval: { request: async ({ reason }) => (approvals.push(reason), outcome) } }
+  const ctx = { tools: { register: (tool) => tool } }
   const tool = registerScriptRunTool(ctx, tracker, deploymentTasks)
   const response = (viewId) => tracker.response(new Request('http://localhost/runs', { headers: viewId ? { 'x-run-view': viewId } : undefined }))
-  return { tool, launches, approvals, response }
+  return { tool, launches, response }
 }
 
-test('脚本必须经审批，拒绝或不安全路径均不打开 SSH', async (t) => {
-  const { tool, launches, approvals } = setup(t, 'denied')
+test('调用取消或脚本路径不合法时不打开 SSH', async (t) => {
+  const { tool, launches } = setup(t)
   for (const path of ['download.sh', '/opt/../download.sh', '//opt/download.sh', '/opt/download.sh; id']) {
     await assert.rejects(tool.execute({ ...input, path }, user), /路径|目录/)
   }
-  assert.equal(approvals.length, 0)
-  await assert.rejects(tool.execute(input, user), /未获批准/)
+  await assert.rejects(tool.execute(input, { ...user, signal: AbortSignal.abort() }), { name: 'AbortError' })
   assert.equal(launches.length, 0)
 })
 
@@ -74,24 +72,26 @@ test('并行脚本按机器区分；SSH 断线不会伪造远端退出结果', a
   assert.notEqual(one.viewId, other.viewId)
 })
 
-test('关联任务时运行端口取自已确认方案的节点，计划外的端口不会进入审批', async (t) => {
+test('关联任务时校验会话、版本和阶段，直接用方案端口运行脚本', async (t) => {
   const tasks = {
-    assertApproved: async () => ({ id: 'task-1', planVersion: 2, plan: { nodes: [{ target: input.target, role: 'prefill', port: 2222 }] } }),
+    async assertApproved(owner, taskId, planVersion, _signal, step) {
+      assert.deepEqual([owner, taskId, planVersion, step], ['alice', 'task-1', 2, 'prepare'])
+      return { id: taskId, planVersion, plan: { nodes: [{ target: input.target, role: 'prefill', port: 2222 }] } }
+    },
   }
-  const { tool, launches, approvals, response } = setup(t, 'allowed-once', tasks)
+  const { tool, launches, response } = setup(t, tasks)
   const run = await tool.execute({ ...input, stage: 'prepare', taskId: 'task-1', planVersion: 2 }, user)
   assert.equal(run.status, 'connecting')
   assert.equal(launches[0].options.port, 2222)
-  assert.match(approvals[0], /SSH 端口 2222/)
   const { runs: [{ stage, taskId, planVersion }] } = await response(run.viewId).json()
   assert.deepEqual({ stage, taskId, planVersion }, { stage: 'prepare', taskId: 'task-1', planVersion: 2 })
   launches[0].child.emit('close', 0)
   await assert.rejects(tool.execute({ ...input, target: 'ops@node-02', taskId: 'task-1', planVersion: 2, port: 22 }, user), /不在已确认部署节点中/)
   const undeclared = { assertApproved: async () => ({ id: 'task-1', planVersion: 2, plan: { nodes: [{ target: input.target, role: 'prefill' }] } }) }
-  const plain = setup(t, 'allowed-once', undeclared)
+  const plain = setup(t, undeclared)
   await assert.rejects(plain.tool.execute({ ...input, taskId: 'task-1', planVersion: 2, port: 2222 }, user), /未登记 SSH 端口/)
-  assert.equal(approvals.length, 1)
-  assert.equal(plain.approvals.length, 0)
+  assert.equal(launches.length, 1)
+  assert.equal(plain.launches.length, 0)
 })
 
 test('重复调用不重复启动同一主机脚本，未收到启动信号不报成功', async (t) => {

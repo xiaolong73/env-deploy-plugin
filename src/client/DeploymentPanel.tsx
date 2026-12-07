@@ -7,8 +7,7 @@ import { Overview } from './Overview'
 import { Scripts } from './Scripts'
 import { emptySnapshot } from './model'
 import { WorkbenchTabs } from './WorkbenchTabs'
-import { Badge } from './ui'
-import { BatchDistribution, DistributionFiles, Machines, PlanDistribution, type SessionOperationsData, type SshConnection } from './SessionOperations'
+import { BatchDistribution, Machines, PlanDistribution, type SessionOperationsData, type SshConnection } from './SessionOperations'
 import { deploymentMachines, monitoringMachines, sessionMachines } from './machine-inventory.js'
 import { useDeploymentRuns } from './use-deployment-runs'
 import type { DeploymentPlanPreview, RealDeploymentTask } from './real-deployment-summary'
@@ -24,13 +23,16 @@ export const tabs = [
 
 const noConnections: SshConnection[] = []
 
-export function DeploymentPanel({ snapshot, scriptPreparation, destination, navigationId, navigate, askAgent, operations, realTask, previewPlan, loadSavedConnections = false }: {
+export function DeploymentPanel({ snapshot, scriptPreparation, destination, navigationId, navigate, askAgent, monitoringMachineId,
+  onMonitoringMachineChange, operations, realTask, previewPlan, loadSavedConnections = false }: {
   snapshot?: Snapshot
   scriptPreparation?: ReactNode
   destination: Destination
   navigationId: number
   navigate: (destination: Destination) => void
   askAgent: (request: AgentRequest) => void
+  monitoringMachineId?: string
+  onMonitoringMachineChange: (id: string) => void
   operations?: SessionOperationsData
   realTask?: RealDeploymentTask
   previewPlan?: DeploymentPlanPreview
@@ -83,9 +85,6 @@ export function DeploymentPanel({ snapshot, scriptPreparation, destination, navi
   const source = planned?.length ? realTask?.plan ? '当前部署' : singleDeployment ? '单机部署' : '方案预览' : '已登记目标'
   const machines = useMemo(() => monitoringMachines(inventory, snapshot?.plan.machines), [inventory, snapshot?.plan.machines])
   const labelMachine = machineLabels([...view.plan.machines, ...connections, ...(operations?.probe ?? []), ...inventory, ...machines])
-  const standalone = operations?.progress === 'approving' ? ['approval', '待审批'] as const
-    : operations?.progress === 'transferring' ? ['running', '上传中'] as const
-    : operations?.progress === 'denied' ? ['cancelled', '未批准'] as const : undefined
   const localScripts = operations?.scripts?.map(({ path, versions, singleNode }) => ({
     id: singleNode ? `single:${singleNode.previewId}` : `local:${path}`,
     name: path.split('/').at(-1) ?? path, versions,
@@ -115,21 +114,9 @@ export function DeploymentPanel({ snapshot, scriptPreparation, destination, navi
               initialScriptId={destination.scriptId} navigate={navigate} runMonitor={executionMonitor} olderScripts={operations?.olderScripts} labelMachine={labelMachine} />
             {realTask?.plan?.distribution?.length ? <PlanDistribution targets={realTask.plan.distribution} labelMachine={labelMachine} /> : null}
             {operations?.batchDelivery && <BatchDistribution batch={operations.batchDelivery} task={realTask} labelMachine={labelMachine} />}
-            <section className="surface" aria-label="单机分发文件">
-              <header className="card-header"><h3>单机分发文件</h3>{standalone && <Badge status={standalone[0]}>{standalone[1]}</Badge>}</header>
-              {operations?.progress === 'approving' && <p className="slot-empty">请在当前 DSH 对话的审批卡片确认单机上传。</p>}
-              {operations?.delivery ? <>
-                <dl className="detail-grid">
-                  <div><dt>上传目标</dt><dd className="mono">{labelMachine(operations.delivery.target)}</dd></div>
-                  <div><dt>{['uploaded', 'verified'].includes(operations.delivery.status) ? '上传目录' : '拟上传目录'}</dt>
-                    <dd className="mono">{operations.delivery.destination}</dd></div>
-                </dl>
-                {operations.delivery.error && <p className="delivery-error">{operations.delivery.error}</p>}
-                <DistributionFiles files={operations.delivery.files} />
-              </> : <p className="slot-empty">暂无上传记录</p>}
-            </section>
           </div>}
-          {destination.tab === 'monitoring' && <Monitoring machines={machines} initialMachineId={destination.machineId} resolvingConnections={resolvingConnections} />}
+          {destination.tab === 'monitoring' && <Monitoring machines={machines} machineId={monitoringMachineId}
+            onMachineChange={onMonitoringMachineChange} resolvingConnections={resolvingConnections} />}
           {destination.tab === 'logs' && <Logs key={operations?.runView}
             liveView={operations?.logView} plan={snapshot?.plan} runMonitor={executionMonitor} initialMode={destination.logMode ?? (destination.filter ? 'service' : undefined)}
             initialFilter={destination.filter} askAgent={askAgent} labelMachine={labelMachine} />}

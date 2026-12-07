@@ -269,6 +269,19 @@ window.__ModuleLoader__.load({
       return [...merged.values()]
     }
 
+    function workbenchProbes(inventory, saved) {
+      const probes = inventory && [...inventory.values()].sort((left, right) => right.seq - left.seq).map(({ machine }) => machine)
+      if (!saved?.pendingMachineObservations) return probes
+      const pending = new Map(Object.values(saved.pendingMachineObservations).map((machine) => [machine.target, machine]))
+      const combined = (probes ?? []).map((machine) => {
+        const observation = pending.get(machine.target)
+        if (!observation) return machine
+        pending.delete(machine.target)
+        return { ...machine, ...observation }
+      })
+      return [...combined, ...[...pending.values()].map((machine) => ({ ...machine, reachable: true }))]
+    }
+
     function probeStage(name, args, task) {
       if (name === 'ssh_exec') return args?.stage === 'inspect' ? 'inspect' : undefined
       if (name === 'ascend_ssh_session') return args?.action === 'run' && args.stage === 'inspect' ? 'inspect' : undefined
@@ -335,19 +348,16 @@ window.__ModuleLoader__.load({
         if (type === 'tool/result') completed.add(data.message.toolCallId)
         if (type === 'approval/decided') decisions.set(data.id, data.outcome)
         if (type === 'approval/asked' && data.toolName === 'ascend_script_delivery') requests.set(data.callId, data.id)
-        if (type !== 'tool/call' || !requests.has(data.callId) || completed.has(data.callId)) continue
-        try {
-          const { action, deliveryId, taskId, planVersion } = JSON.parse(data.arguments)
-          const legacyTransfer = action === 'transfer' && delivery?.record.status === 'awaiting-transfer'
-            && deliveryId === delivery.record.deliveryId
-          if (action !== 'upload' && action !== 'batch_upload' && !legacyTransfer) continue
-          if (taskScoped && (!taskId || !Number.isInteger(planVersion))) continue
-          const outcome = decisions.get(requests.get(data.callId))
-          const status = outcome === 'allowed-once' ? 'transferring' : outcome ? 'denied' : 'approving'
-          return taskScoped ? [taskId, planVersion, status].join(':') : status
-        } catch {
-          // The request cannot be tied to a validated delivery record.
-        }
+        if (type !== 'tool/call' || data.name !== 'ascend_script_delivery' || completed.has(data.callId)) continue
+        const { action, deliveryId, taskId, planVersion } = callArguments(data) ?? {}
+        const legacyTransfer = action === 'transfer' && delivery?.record.status === 'awaiting-transfer'
+          && deliveryId === delivery.record.deliveryId
+        if (action !== 'upload' && action !== 'batch_upload' && !legacyTransfer) continue
+        if (taskScoped && (!taskId || !Number.isInteger(planVersion))) continue
+        const request = requests.get(data.callId)
+        const outcome = decisions.get(request)
+        const status = !request || outcome === 'allowed-once' ? 'transferring' : outcome ? 'denied' : 'approving'
+        return taskScoped ? [taskId, planVersion, status].join(':') : status
       }
     }
 
@@ -459,7 +469,7 @@ window.__ModuleLoader__.load({
                 machines: workbenchMachines(legacyMachines, machines, saved, sshLogin),
                 sshConnectionRevision: sshLogin?.seq,
                 probe: probe?.items,
-                machineProbes: inventory && [...inventory.values()].sort((left, right) => right.seq - left.seq).map(({ machine }) => machine),
+                machineProbes: workbenchProbes(inventory, saved),
                 probeActivity,
                 probeError,
                 prepareProbeActivity: real ? prepareProbeActivity : undefined,
