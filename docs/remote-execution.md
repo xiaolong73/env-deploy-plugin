@@ -2,15 +2,15 @@
 
 机器探测、监控、脚本上传、脚本执行和服务日志跟读统一调用 `SshService`，由 `ssh2` 建立连接。DSH Host 通过 Cordis 提供 `modelDeploymentSsh`，内置任务服务也复用这个实例。可选的独立任务服务从同一工厂创建自己的连接池。工具层负责审批，日志层负责重连、断点、归档和脱敏。
 
-## 单机部署：检查不弹窗，执行确认一次
+## 单机部署
 
-已接入机器、本地 Docker 镜像和模型权重可走单机路径。`probe_ascend_machines` 的可选部署检查直接返回有界的结构化结果，不上传、执行用户提供的脚本或写远端报告。`deploy_ascend_single_node` 的 `preview` 先生成脚本并同步到右侧「模型部署 → 脚本」，不会上传或执行。`start` 只接受同会话的 `previewId`；经一次 DSH 审批后，上传并核对同一份脚本字节再执行。参数变更、预览失效或审批拒绝后如需重提，必须重新生成预览。原有独立上传、脚本运行和日志跟读仍按各自审批规则处理。
+已接入机器、本地 Docker 镜像和模型权重可走单机路径。Agent 用 `ssh_exec` 核对指定的镜像、权重路径和机器条件。`deploy_ascend_single_node` 的 `preview` 生成脚本预览并同步到「POC测试 → 脚本」。`start` 接收同会话的 `previewId`，经一次 DSH 审批后上传并核对预览的脚本，再检查制品和启动约束。参数变更、预览失效或审批拒绝后如需重提，须重新生成预览。
 
 通过任务的 `status`、`logs` 查询所属会话的阶段和推理证据；工作台复用现有执行监控。只通过本机回环端点验收，不等同于公网可访问。冲突、断连、超时和取消不自动重试、不保证撤销已产生的远端效果。具体设备、挂载、启动参数以审批卡为准。超出受支持的硬件或教程参数时明确停止，不静默改用近似配置。
 
 ## 从对话同步机器
 
-在 DSH 对话中提供目标机器的 IP、主机名或 SSH 别名。Agent 提取已有信息并调用 `record_ascend_machines`，将当前会话的目标同步到「模型部署 → 机器」。探测和监控沿用对话指定的 SSH 端口，并使用该地址和端口对应的本机信任记录与凭据。
+在 DSH 对话中提供目标机器的 IP、主机名或 SSH 别名。Agent 提取已有信息并调用 `record_ascend_machines`，将当前会话的目标同步到「POC测试 → 机器」。探测和监控沿用对话指定的 SSH 端口，并使用该地址和端口对应的本机信任记录与凭据。
 
 需要进行远端操作时，Agent 可用 `list_ascend_ssh_connections` 查找本机已保存的连接，后续操作使用对应的 `target`。
 
@@ -18,17 +18,26 @@
 
 读取本机已接入的机器列表或采集监控数据时，工作台沿用 DSH 的登录凭据。
 
-已接入的机器使用接入返回的 `target`。也可用 SSH 别名或 `user@host` 并指定实际端口直连。直连可使用该目标的密码、SSH agent 或本机默认私钥。
+已接入的机器使用接入返回的 `target`。脚本分发、脚本运行、监控和日志还支持已配置的 SSH 别名或 `user@host`，并沿用实际端口和凭据。
 
 独立任务服务要跟读这些机器的日志时，需要读取同一个本机 SSH 配置目录。
 
-## Agent 临时 SSH 会话
+## Agent 单次命令与文件上传
 
-`ascend_ssh_session` 在已经接入的 Linux 机器上，通过现有 SSH2 连接打开一个持久 Bash 通道。`open` 接受登记的 `target`，经一次 DSH 审批后返回当前对话专用的 `sessionId`。同一台机器上的会话与探测、日志和脚本任务共享连接，各自持有独立通道。
+两个工具都使用 `list_ascend_ssh_connections` 或 `connect_ascend_ssh` 返回的 `target` 作为 `hostId`。每次调用走 DSH 审批，插件负责创建、复用和释放连接。可选的 `deploymentId` 和 `instanceId` 会显示在审批中，用于说明操作背景。
 
-`run` 接受 `sessionId`、Bash 命令和可选的 `timeoutMs`。命令串行执行，工作目录、变量和函数保留在该 Bash 中。命令应在前台运行，标准输入为空。工具分别返回 `stdout`、`stderr`、`exitCode` 及 `truncated`。`close` 释放通道。空闲 5 分钟或打开满 30 分钟时自动关闭。超时、取消或断连后，先核对远端状态。
+| 工具 | 输入 | 返回 |
+| --- | --- | --- |
+| `ssh_exec` | `hostId`、`command`，可选 `timeoutMs`（默认 25000 毫秒）和 `stage: inspect` | `executionId`、`success`、`stdout`、`stderr`、`exitCode`、`truncated`，操作失败时可带 `error` |
+| `ssh_upload` | `hostId`、`localPath`、`remotePath` | `executionId`、`success`、`remotePath`、`bytesTransferred`，操作失败时带 `error` |
 
-临时会话用于探测和排查。批量探测继续由 `probe_ascend_machines` 回填工作台。拉取镜像、下载权重、修改配置和启动模型服务继续通过脚本预览、审批、分发与执行。若部署环境要求由远端权限强制区分操作，给临时会话登记专用的低权限 SSH 账号。
+`ssh_exec` 适用于环境检查、进程检查、监听端口查询和短段日志读取。每条命令在独立的非交互通道运行。`success` 表示退出码为 `0`，未收到退出码时 `exitCode` 为 `null`。
+
+`ssh_upload` 的 `localPath` 是 DSH Host 上本地普通文件的绝对路径，`remotePath` 是含文件名的远端 Linux 绝对路径。SFTP 按需创建缺失的目录，传输完成后发布到指定路径，并保留已有的同名文件。`bytesTransferred` 统计 SFTP 已确认写入的字节数，发布失败时也可能大于零。超时、取消或断连后先核对目标路径和远端状态。
+
+## 机器探测与结果同步
+
+Agent 根据请求和部署方案选择检查命令，按机器通过 `ssh_exec` 的 `command` 直接执行。同一台机器的相关检查可在一次调用中提交。传 `stage: inspect` 后，总览显示探测状态。Agent 从命令输出提取已核实的主机名、IP、网卡和 NPU 信息，再通过 `record_ascend_machines` 同步至「机器」页。已有部署任务的预检和资源准备证据可用任务工具的 `step` 动作记录。
 
 ## 已有本机配置的兼容性
 

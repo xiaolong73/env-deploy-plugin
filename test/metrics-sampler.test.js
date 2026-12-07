@@ -5,8 +5,6 @@ import {
   createMetricsSampler, parseDiskUsage, parseMemInfo, parseNpuSmi,
 } from '../dsh/service/metrics-sampler.js'
 import { validateTarget } from '../dsh/domain/ssh-target.js'
-import { parseRouteDev, probeMachine, sshTargetFor } from '../dsh/service/machine-probe.js'
-import { registerMachineProbeTool } from '../dsh/tools/machine-probe-tool.js'
 import { metricsResource } from '../dsh/infrastructure/http/metrics-resource.js'
 
 // 真实采集自一台 8 卡 × 2 芯片的 Ascend910 机器（npu-smi 26.2.rc1）。
@@ -136,21 +134,25 @@ test('sampler shares a fresh sample across machine IDs and never runs on a bad t
   assert.equal(calls, 1)
 })
 
-test('manual refresh bypasses the probe cache and shares concurrent reads', async () => {
+test('manual refresh bypasses the sample cache and shares concurrent reads', async () => {
   let time = 1000
   let calls = 0
   let finish
   const sampler = createMetricsSampler({
-    now: () => time, run: async () => { calls++; return new Promise((resolve) => { finish = resolve }) },
+    now: () => time, run: async () => {
+      calls++
+      if (calls === 1) return fixture
+      return new Promise((resolve) => { finish = resolve })
+    },
   })
-  sampler.rememberProbe('root@node', parseNpuSmi(fixture))
+  await sampler.sample({ target: 'root@node' })
   const cached = await sampler.sample({ target: 'root@node', machineId: 'm1' })
   assert.equal(cached.sampledAt, 1000)
-  assert.equal(calls, 0)
+  assert.equal(calls, 1)
   const resource = metricsResource(sampler)
   const first = resource(new Request('http://127.0.0.1/model-deployment/metrics?target=root%40node&machineId=m2&refresh=1'))
   const second = sampler.sample({ target: 'root@node', machineId: 'm3' })
-  assert.equal(calls, 1)
+  assert.equal(calls, 2)
   time = 2000
   finish(fixture)
   assert.equal((await (await first).json()).sampledAt, 2000)
@@ -187,124 +189,4 @@ test('metrics requests and cached samples distinguish SSH ports for the same tar
   for (const sample of samples) assert.equal((await sample.json()).devices.length, 16)
   await request(2222)
   assert.deepEqual(ports, [22, 2222])
-})
-
-test('probe accepts an explicit login user or a configured SSH2 target', () => {
-  assert.equal(sshTargetFor({ target: 'node-alias' }), 'node-alias')
-  assert.equal(sshTargetFor({ target: '10.0.0.5', username: 'root' }), 'root@10.0.0.5')
-  assert.equal(sshTargetFor({ target: 'root@10.0.0.5' }), 'root@10.0.0.5')
-  assert.throws(() => sshTargetFor({ target: 'a;id', username: 'root' }))
-})
-
-test('probe builds a machine record from read-only commands only', async () => {
-  const run = async (target, [command, ...rest], { port }) => {
-    assert.equal(target, 'root@a3-alias')
-    assert.equal(port, 2222)
-    if (command === 'hostname' && rest.length === 0) return 'a3-node-01' + String.fromCharCode(10)
-    if (command === 'hostname') return '10.0.0.5 192.168.1.9 '
-    if (command === 'npu-smi') return fixture
-    return '24.0.7'
-  }
-  const sampler = createMetricsSampler({ run: () => assert.fail('first monitor read should reuse the probe') })
-  const record = await probeMachine({ target: 'a3-alias', role: 'colocated' }, {
-    run, rememberProbe: sampler.rememberProbe,
-    async resolveTarget(target) {
-      assert.equal(target, 'a3-alias')
-      return { user: 'root', port: 2222, transport: 'ssh2' }
-    },
-  })
-  assert.equal(record.hostname, 'a3-node-01')
-  assert.equal(record.address, '10.0.0.5')
-  assert.equal(record.npuCount, 16)
-  assert.equal(record.npuCards, 8)
-  assert.equal(record.npuModel, 'Ascend910')
-  assert.equal(record.docker, '24.0.7')
-  assert.equal(record.port, 2222)
-  assert.equal(record.ssh, 'root@a3-alias')
-  assert.equal(record.username, 'root')
-  assert.equal(record.reachable, true)
-  const warm = await sampler.sample({ target: record.ssh })
-  assert.equal(warm.devices.length, 16)
-  const warmOnPort = await sampler.sample({ target: record.ssh, port: 2222 })
-  assert.equal(warmOnPort.devices.length, 16)
-})
-
-test('an explicit probe port warms only that port and is passed to every SSH command', async () => {
-  const sampler = createMetricsSampler({ run: async (_target, _command, { port }) => {
-    assert.equal(port, undefined)
-    throw new Error('默认端口没有样本')
-  } })
-  const record = await probeMachine({ target: 'node', username: 'ops', port: 2222 }, {
-    resolveTarget: async (target, { port }) => {
-      assert.equal(target, 'ops@node')
-      assert.equal(port, 2222)
-      return { user: 'ops', port, transport: 'ssh2' }
-    },
-    run: async (target, [command], { port }) => {
-      assert.equal(target, 'ops@node')
-      assert.equal(port, 2222)
-      return command === 'npu-smi' ? fixture : 'node'
-    },
-    rememberProbe: sampler.rememberProbe,
-  })
-  assert.equal(record.port, 2222)
-  assert.equal((await sampler.sample({ target: record.ssh, port: 2222 })).devices.length, 16)
-  assert.match((await sampler.sample({ target: record.ssh })).error, /默认端口没有样本/)
-})
-
-test('probe reports unreachable machines instead of inventing numbers', async () => {
-  const run = async () => { throw new Error('SSH 登录失败') }
-  const record = await probeMachine({ target: '10.0.0.6', username: 'root' }, { run, resolveTarget: async () => ({ port: 2222, transport: 'ssh2' }) })
-  assert.equal(record.reachable, false)
-  assert.match(record.error, /SSH 登录失败/)
-  assert.equal(record.npuCount, undefined)
-})
-test('takes the egress interface from ip route output', () => {
-  assert.equal(parseRouteDev('1.1.1.1 via 10.0.0.1 dev eth0 src 10.0.0.5 uid 0'), 'eth0')
-  assert.equal(parseRouteDev('1.1.1.1 dev bond0 src 192.168.1.9'), 'bond0')
-  assert.equal(parseRouteDev('nothing here'), null)
-})
-
-test('probes NICs without an IPv4 default route and resolves npu-smi outside the SSH PATH', async () => {
-  const record = await probeMachine({ target: 'node' }, {
-    resolveTarget: async () => ({ hostname: '93.184.216.34', port: 22, user: 'ops' }),
-    async runDetailed(_target, command) {
-      if (command[0] === 'npu-smi') return { exitCode: 127, stderr: 'npu-smi: not found' }
-      if (command[0] === '/usr/local/bin/npu-smi') return { exitCode: 0, stdout: fixture }
-      if (command.includes('route')) return { exitCode: 2, stderr: 'Network is unreachable' }
-      if (command.includes('addr')) return { exitCode: 0, stdout: '4: bond0.80@bond0 inet 10.0.0.10/24 scope global bond0.80\n4: bond0.80@bond0 inet6 2001:db8::10/64 scope global\n' }
-      return { exitCode: 0, stdout: '' }
-    },
-  })
-  assert.equal(record.connectionAddress, '93.184.216.34')
-  assert.equal(record.publicIp, '93.184.216.34')
-  assert.equal(record.privateIp, '10.0.0.10')
-  assert.equal(record.networkInterface, 'bond0.80')
-  assert.deepEqual(record.networkInterfaces, ['bond0.80'])
-  assert.equal(record.npuCount, 16)
-  assert.equal(record.npuCards, 8)
-})
-test('machine probe batches at most four targets and reports SSH2', async () => {
-  let running = 0
-  let peak = 0
-  const run = () => assert.fail('mock probe does not execute SSH')
-  const resolveTarget = () => assert.fail('mock probe does not resolve SSH targets')
-  const tool = registerMachineProbeTool({ tools: { register: (definition) => definition } }, {
-    run, resolveTarget,
-    async probe(machine, options) {
-      assert.deepEqual(options, { run, resolveTarget })
-      peak = Math.max(peak, ++running)
-      await Promise.resolve()
-      running--
-      if (machine.target === 'node-1') throw new Error('unreachable')
-      return { ...machine, reachable: true, transport: 'ssh2' }
-    },
-  })
-  const machines = Array.from({ length: 5 }, (_, index) => ({ target: `node-${index}`, username: 'root' }))
-  const result = await tool.execute({ machines })
-  assert.equal(result.backend, 'ssh2')
-  assert.ok(result.machines.every((record) => !Object.hasOwn(record, 'transport')))
-  assert.equal(peak, 4)
-  assert.equal(result.failed, 1)
-  assert.deepEqual(result.machines.map(({ target }) => target), machines.map(({ target }) => target))
 })

@@ -164,10 +164,6 @@ export function createMetricsSampler({ run, ttl = 30000, timeout = 25000, now = 
 
   return {
     sample,
-    rememberProbe(target, parsed, port) {
-      if (!parsed.devices.length) return
-      cache.set(keyOf(target, port), reading(target, parsed, now()))
-    },
     clear() { cache.clear(); pending.clear() },
   }
 }

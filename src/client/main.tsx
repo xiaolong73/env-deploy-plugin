@@ -120,7 +120,7 @@ function App({ embedded }: { embedded: boolean }) {
     {!embedded && <header className="app-bar">
       <div className="brand">
         <span className="brand-icon"><Workflow size={19} strokeWidth={2.25} /></span>
-        <strong>DSH</strong><ChevronRight className="breadcrumb" size={15} /><span>模型部署</span>
+        <strong>DSH</strong><ChevronRight className="breadcrumb" size={15} /><span>POC测试</span>
       </div>
       {version}
     </header>}

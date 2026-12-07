@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm'
 import { registerDeploymentPreviewTool } from '../dsh/tools/deployment-preview.js'
 import { registerMachineInfoTool } from '../dsh/tools/machine-info.js'
 import { monitoringMachines, sessionMachines, workbenchMachineIps } from '../src/client/machine-inventory.js'
-import { registerSshSessionTool } from '../dsh/tools/ssh-session-tool.js'
+import { registerSshExecTool } from '../dsh/tools/ssh-tools.js'
 
 const client = readFileSync(new URL('../dsh/client.js', import.meta.url), 'utf8')
 
@@ -352,7 +352,7 @@ test('相同地址的不同 SSH 账号或端口仍分别采样', () => {
   assert.equal(entries[0].id, 'prefill')
 })
 
-test('持久在线 SSH 预检与绑定到当前方案的资源检查即时更新工作台', () => {
+test('单次 SSH 探测与历史资源检查即时更新工作台', () => {
   const official = { model: 'DeepSeek-Flash', version: 'v0.30.0', section: 'a3' }
   const task = { ...official, id: 'pd-task', revision: 3, planVersion: 2, status: 'running', createdAt: '2026-12-05T01:00:00Z' }
   const panel = mount(new Map([['session', { entries: [] }]]))
@@ -362,11 +362,14 @@ test('持久在线 SSH 预检与绑定到当前方案的资源检查即时更新
     panel.change({ entries, change: { kind: 'append', entries: [entry] } })
     return panel.renderLive()
   }
-  const terminalTool = registerSshSessionTool({ tools: { register: (tool) => tool } }, {})
-  const inspection = { action: 'run', sessionId: 'shell', command: 'npu-smi info', stage: 'inspect' }
+  const terminalTool = registerSshExecTool({ tools: { register: (tool) => tool } }, {})
+  const inspection = { hostId: 'ssh-1234567890abcdef1234567890abcdef', command: 'npu-smi info', stage: 'inspect' }
   assert.equal(add(call(1, terminalTool.name, inspection)).probeActivity, 'running')
   const meta = terminalTool.output.presentationMeta(inspection, { exitCode: 0 })
-  assert.equal(add(result(2, meta, { toolCallId: '1' })).probeActivity, 'checked')
+  const inspected = add(result(2, meta, { toolCallId: '1' }))
+  assert.equal(inspected.probeActivity, 'checked')
+  assert.equal(inspected.probe[0].target, inspection.hostId)
+  assert.equal(inspected.probe[0].reachable, true)
 
   add(result(3, { modelDeploymentRealTask: task }))
   const inspect = add(call(4, 'probe_ascend_machines', { machines: [{ target: 'prefill' }] }))
@@ -379,8 +382,39 @@ test('持久在线 SSH 预检与绑定到当前方案的资源检查即时更新
   assert.equal(checked.prepareProbeActivity, 'checked')
   const finished = add(result(7, { modelDeploymentProbe: { mode: 'probe', machines: [{ target: 'prefill', reachable: true }] } }, { toolCallId: '4' }))
   assert.equal(finished.probeActivity, undefined)
-  assert.deepEqual(Array.from(finished.machineProbes, ({ target }) => target), ['prefill', 'decode'])
+  assert.deepEqual(Array.from(finished.machineProbes, ({ target }) => target), ['prefill', 'decode', inspection.hostId])
   assert.equal(add(call(8, 'probe_ascend_machines', { taskId: task.id, planVersion: 1 })).prepareProbeActivity, 'checked')
+})
+
+test('SSH 探测失败不登记机器，结构化登记保留已核实的硬件和网卡', () => {
+  const hostId = 'ssh-1234567890abcdef1234567890abcdef'
+  const terminal = registerSshExecTool({ tools: { register: (tool) => tool } }, {})
+  const registration = registerMachineInfoTool({ tools: { register: (tool) => tool } })
+  const inspect = { hostId, command: 'npu-smi info', stage: 'inspect' }
+  const failed = result(2, terminal.output.presentationMeta(inspect, { exitCode: null }), { toolCallId: '1' })
+  const panel = mount(new Map([['session', { entries: [call(1, terminal.name, inspect), failed] }]]))
+  assert.equal(panel.renderLive().probeActivity, 'failed')
+  assert.equal(panel.renderLive().machineProbes, undefined)
+  const retried = call(3, terminal.name, inspect)
+  const checked = result(4, undefined, { toolCallId: '3', content: [{ type: 'text', text: '{"exitCode":0}' }] })
+  const machine = { target: hostId, networkInterfaces: ['eth0', 'eth1'], privateIps: ['10.0.0.2'], npuCards: 8, npuCount: 16 }
+  const records = registration.execute({ machines: [machine] }, { agent: { session: { id: 'session' } } })
+  const recorded = result(5, registration.output.presentationMeta({}, records))
+  const older = result(0, { modelDeploymentProbe: { mode: 'probe', machines: [
+    { target: hostId, username: 'ops', port: 22, reachable: true, npuCount: 32 },
+  ] } })
+  const entries = [retried, checked, recorded]
+  panel.change({ entries, change: { kind: 'append', entries } })
+  panel.change({ entries: [older, ...entries], change: { kind: 'prepend', entries: [older] } })
+  const live = panel.renderLive()
+  assert.equal(live.probeActivity, 'checked')
+  assert.equal(live.machineProbes.length, 1)
+  const [actual] = sessionMachines(live.machines, live.machineProbes)
+  assert.equal(actual.probeStatus, 'reachable')
+  assert.equal(actual.npuCards, 8)
+  assert.equal(actual.npuCount, 16)
+  assert.deepEqual(actual.networkInterfaces, ['eth0', 'eth1'])
+  assert.deepEqual(actual.privateIps, ['10.0.0.2'])
 })
 
 test('只新增较早的机器探测证据也会刷新已打开的总览', () => {

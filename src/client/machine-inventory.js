@@ -123,10 +123,10 @@ function withProbe(machine, detected) {
     address: machineIp(machine.address) ?? machineIp(machine.target) ?? machineIp(detected.address) ?? machine.address ?? detected.address,
     publicIp: machine.publicIp ?? detected.publicIp,
     privateIp: machine.privateIp ?? detected.privateIp,
-    privateIps: detected.privateIps,
+    privateIps: detected.privateIps ?? machine.privateIps,
     username: machine.username ?? detected.username, port: machine.port ?? detected.port,
-    networkInterface: machine.networkInterface ?? detected.networkInterface, networkInterfaces: detected.networkInterfaces,
-    npuModel: detected.npuModel ?? machine.npuModel, npuCount: detected.npuCount ?? machine.npuCount, npuCards: detected.npuCards,
+    networkInterface: machine.networkInterface ?? detected.networkInterface, networkInterfaces: detected.networkInterfaces ?? machine.networkInterfaces,
+    npuModel: detected.npuModel ?? machine.npuModel, npuCount: detected.npuCount ?? machine.npuCount, npuCards: detected.npuCards ?? machine.npuCards,
     probeStatus: detected.reachable ? 'reachable' : 'unreachable',
   }
 }

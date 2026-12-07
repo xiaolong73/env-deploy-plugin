@@ -13,7 +13,7 @@ description: 分析 vLLM Ascend 部署、启动和推理验证中的故障日志
 
 工作台注明「真实日志任务」时，使用 `get_deployment_logs` 传入同一 `taskId`。先查选中记录附近的输出，再按 `machineId` 或 `requestId` 补查对端。用 `before`、`after` 和 `limit` 控制范围，记录 ID 是游标。区分「日志采集」的 SSH 中断与模型进程的失败。用户要求从服务器开始采集时，使用部署 Skill 的真实日志流程。
 
-需要只读核查真实机器时，优先调用 `probe_ascend_machines`；超出固定检查范围的命令在已登记目标上用 `ascend_ssh_session` 直接执行。检查过程无需生成或上传巡检脚本。SSH 工具不可用时，说明哪些证据缺失。
+需要只读核查真实机器时，根据故障证据选择命令并调用 `ssh_exec`，将已登记连接的 `target` 作为 `hostId`。读取日志时限定行数或时间范围，需要同步探测活动时传 `stage: inspect`。SSH 工具不可用时，说明哪些证据缺失。
 
 ## 判断故障点
 

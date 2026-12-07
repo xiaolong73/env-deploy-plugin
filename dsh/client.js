@@ -6,8 +6,8 @@ window.__ModuleLoader__.load({
     const kind = 'model-deployment'
     const id = 'dsh-plugin-model-deployment'
     const labels = {
-      zh: { title: '模型部署', description: '查看目标机器、脚本交付、部署拓扑、NPU 监控和日志' },
-      en: { title: 'Model deployment', description: 'View target machines, script delivery, deployment topology, NPU metrics, and logs' },
+      zh: { title: 'POC测试', description: '查看目标机器、脚本交付、部署拓扑、NPU 监控和日志' },
+      en: { title: 'POC Testing', description: 'View target machines, script delivery, deployment topology, NPU metrics, and logs' },
     }
     const loginTools = ['connect_ascend_ssh', 'connect_ascend_ssh_password']
 
@@ -172,6 +172,25 @@ window.__ModuleLoader__.load({
       return latest
     }
 
+    function sshInspection(data, calls) {
+      const inspection = data.meta?.modelDeploymentSshInspection
+      if (inspection) return inspection
+      const call = calls.get(data.message.toolCallId)
+      if (call?.name !== 'ssh_exec') return
+      const args = callArguments(call)
+      if (args?.stage !== 'inspect') return
+      const result = toolPayload(data, calls, 'ssh_exec', 'modelDeploymentSshInspection')
+      return { target: args.hostId, exitCode: result?.exitCode }
+    }
+
+    function probeResult(data, calls) {
+      const inspection = sshInspection(data, calls)
+      if (typeof inspection?.target === 'string' && Number.isInteger(inspection.exitCode)) {
+        return { mode: 'probe', machines: [{ target: inspection.target, reachable: true, checks: [{ exitCode: inspection.exitCode }] }] }
+      }
+      return toolPayload(data, calls, 'probe_ascend_machines', 'modelDeploymentProbe')
+    }
+
     function probeInventory(entries, calls, previous, replacing, oldestSeq) {
       const inventory = new Map(previous)
       if (replacing) {
@@ -180,11 +199,12 @@ window.__ModuleLoader__.load({
       let changed = inventory.size !== previous?.size && Boolean(previous)
       for (const { event } of entries) {
         if (event?.type !== 'tool/result' || event.data.message.isError) continue
-        const probe = toolPayload(event.data, calls, 'probe_ascend_machines', 'modelDeploymentProbe')
+        const probe = probeResult(event.data, calls)
         if (probe?.mode !== 'probe' || !Array.isArray(probe.machines)) continue
         for (const machine of probe.machines) {
           if (typeof machine?.target !== 'string') continue
-          const key = JSON.stringify([machine.target, machine.username, machine.port])
+          // Enrolled targets already bind the address, username and port.
+          const key = /^ssh-[a-f0-9]{32}$/.test(machine.target) ? machine.target : JSON.stringify([machine.target, machine.username, machine.port])
           if ((inventory.get(key)?.seq ?? -1) >= event.seq) continue
           inventory.set(key, { seq: event.seq, machine })
           changed = true
@@ -214,7 +234,7 @@ window.__ModuleLoader__.load({
         if (!machines && machineList?.source === 'user' && machineList.machines?.length) {
           machines = { seq: event.seq, startedAt: event.time, items: machineList.machines }
         }
-        const detected = !probe && toolPayload(event.data, calls, 'probe_ascend_machines', 'modelDeploymentProbe')
+        const detected = !probe && probeResult(event.data, calls)
         if (detected?.mode === 'probe' && Array.isArray(detected.machines)
           && detected.machines.every((machine) => typeof machine?.target === 'string')) {
           probe = { seq: event.seq, items: detected.machines }
@@ -234,6 +254,7 @@ window.__ModuleLoader__.load({
     }
 
     function probeStage(name, args, task) {
+      if (name === 'ssh_exec') return args?.stage === 'inspect' ? 'inspect' : undefined
       if (name === 'ascend_ssh_session') return args?.action === 'run' && args.stage === 'inspect' ? 'inspect' : undefined
       if (name !== 'probe_ascend_machines') return
       if (args?.taskId === undefined && args?.planVersion === undefined) return 'inspect'
@@ -266,12 +287,15 @@ window.__ModuleLoader__.load({
           completed.add(message.toolCallId)
           const call = calls.get(message.toolCallId)
           const probe = meta?.modelDeploymentProbe
-          const shell = meta?.modelDeploymentSshInspection
-          const name = call?.name ?? message.toolName ?? (probe ? 'probe_ascend_machines' : shell ? 'ascend_ssh_session' : undefined)
-          const stage = probeStage(name, callArguments(call) ?? probe ?? (shell && { action: 'run', stage: 'inspect' }), task)
+          const inspection = sshInspection(data, calls)
+          const inspectionTool = inspection?.target ? 'ssh_exec' : 'ascend_ssh_session'
+          const name = call?.name ?? message.toolName ?? (probe ? 'probe_ascend_machines' : inspection ? inspectionTool : undefined)
+          const stage = probeStage(name, callArguments(call) ?? probe ?? (inspection && { action: 'run', stage: 'inspect' }), task)
           if (!stage || recent.has(stage)) continue
-          const failed = message.isError || (stage === 'prepare' && probe?.failed > 0) || (shell && shell.exitCode !== 0)
-          recent.set(stage, failed ? 'failed' : stage === 'prepare' || name === 'ascend_ssh_session' ? 'checked' : undefined)
+          const failed = message.isError || (stage === 'prepare' && probe?.failed > 0)
+            || (name === 'ssh_exec' && !Number.isInteger(inspection?.exitCode))
+            || (name === 'ascend_ssh_session' && inspection && inspection.exitCode !== 0)
+          recent.set(stage, failed ? 'failed' : stage === 'prepare' || name === inspectionTool ? 'checked' : undefined)
         }
         if (ended && (running.has('inspect') || recent.has('inspect'))
           && (!task || running.has('prepare') || recent.has('prepare'))) break

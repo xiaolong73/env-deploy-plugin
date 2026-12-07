@@ -42,7 +42,7 @@ export function registerSingleNodeDeployTool(ctx, deps) {
         // The preview result is read-only and replayable in the workbench; execution grants are not.
         if (previews.size>=128) previews.delete(previews.keys().next().value)
         previews.set(previewId,{owner,prepared})
-        return {previewId,target,model,endpoint,scriptPath,sha256,status:'preview',location:'模型部署 → 脚本',
+        return {previewId,target,model,endpoint,scriptPath,sha256,status:'preview',location:'POC测试 → 脚本',
           topology:singleNodeTopology(prepared.plan,prepared.endpoint),
           scriptPreview:{previewId,endpoint,scriptPath,sha256,body}}
       }

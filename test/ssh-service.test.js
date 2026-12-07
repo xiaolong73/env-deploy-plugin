@@ -15,7 +15,7 @@ import { ownerResource } from '../dsh/infrastructure/http/workbench-access.js'
 import { registerSshLoginTool } from '../dsh/tools/ssh-login-tool.js'
 import { metricsResource } from '../dsh/infrastructure/http/metrics-resource.js'
 import { createMetricsSampler } from '../dsh/service/metrics-sampler.js'
-import { probeMachine } from '../dsh/service/machine-probe.js'
+import { registerSshExecTool } from '../dsh/tools/ssh-tools.js'
 import { createScriptRuns } from '../dsh/service/script-runs.js'
 import { validateSources } from '../dsh/service/log-watch.js'
 import { registerMachineConnectionsTool } from '../dsh/tools/machine-info.js'
@@ -256,7 +256,8 @@ test('one workbench enrollment persists and shares an exact SSH target across di
   assert.match((await logs(mismatched))[0].message, /与对话指定的端口 22 不一致/)
   const invalidPort = await assert.rejects(script.execute({ target: machine.target, path: '/opt/run.sh', kind: 'script', port: 0 }, context), /SSH 端口/)
   const run = await script.execute({ target: machine.target, path: '/opt/run.sh', kind: 'script' }, context)
-  const probe = probeMachine({ target: machine.target }, reopened)
+  const exec = registerSshExecTool(ctx, reopened)
+  const probe = exec.execute({ hostId: machine.target, command: 'hostname', stage: 'inspect' }, context)
   const sample = metrics(new Request(`http://localhost/metrics?target=${machine.target}`))
   await pause()
   assert.equal(newClients.length, 1)
@@ -276,7 +277,9 @@ test('one workbench enrollment persists and shares an exact SSH target across di
     })
   }
   newClients[0].ready()
-  assert.equal((await probe).port, 51022)
+  const inspected = await probe
+  assert.equal(inspected.stdout, 'fixture-node\n')
+  assert.equal(inspected.exitCode, 0)
   assert.equal((await (await sample).json()).devices.length, 16)
   const page = await tracker.response(new Request('http://localhost/runs', { headers: { 'x-run-view': run.viewId } })).json()
   assert.equal(page.runs[0].status, 'succeeded')

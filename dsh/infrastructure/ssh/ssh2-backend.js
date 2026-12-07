@@ -1,9 +1,8 @@
 /** ssh2 adapter: configure connections and delegate channel operations. */
 import { execCommand, execStream } from './ssh2-exec-channel.js'
-import { uploadFiles } from './ssh2-sftp.js'
+import { uploadFiles, uploadLocalFile } from './ssh2-sftp.js'
 import { createConnectionPool } from './ssh-connection-pool.js'
 import { createSsh2ConnectionConfig } from './ssh2-connection-config.js'
-import { openShellChannel } from './ssh2-shell-channel.js'
 import { waitFor } from './ssh2-operation.js'
 
 /** 动态加载 ssh2，让未配置远端目标时仍可使用工作台预览。 */
@@ -77,11 +76,8 @@ export function createSsh2Backend({
       return execCommand(acquire(target), command, options)
     },
     stream(target, command) { return execStream(acquire(target), command) },
-    openShell(target, options) {
-      options?.signal?.throwIfAborted()
-      return openShellChannel(acquire(target), options)
-    },
     upload(target, request, options) { return uploadFiles(() => acquire(target), request, options) },
+    uploadLocalFile(target, request, options) { return uploadLocalFile(() => acquire(target), request, options) },
     dispose: pool.dispose,
     stats: pool.stats,
   }
