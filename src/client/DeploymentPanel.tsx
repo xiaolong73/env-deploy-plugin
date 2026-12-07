@@ -9,7 +9,7 @@ import { emptySnapshot } from './model'
 import { WorkbenchTabs } from './WorkbenchTabs'
 import { Badge } from './ui'
 import { BatchDistribution, DistributionFiles, Machines, PlanDistribution, type SessionOperationsData, type SshConnection } from './SessionOperations'
-import { monitoringMachines, sessionMachines } from './machine-inventory.js'
+import { deploymentMachines, monitoringMachines, sessionMachines } from './machine-inventory.js'
 import { useDeploymentRuns } from './use-deployment-runs'
 import type { DeploymentPlanPreview, RealDeploymentTask } from './real-deployment-summary'
 import { machineLabels } from './machine-name.js'
@@ -73,12 +73,16 @@ export function DeploymentPanel({ snapshot, scriptPreparation, destination, navi
     void loadConnections()
     return () => controller.abort()
   }, [loadSavedConnections, revision])
-  const registered = useMemo(() => {
-    return sessionMachines(operations?.machines, operations?.machineProbes ?? operations?.probe, loadSavedConnections ? connections : [])
-  }, [operations?.machines, operations?.machineProbes, operations?.probe, connections, loadSavedConnections])
-  const viewOperations = operations || registered.length ? { ...operations, machines: registered.length ? registered : undefined } : undefined
-  const machines = useMemo(() => monitoringMachines(registered, snapshot?.plan.machines), [registered, snapshot?.plan.machines])
-  const labelMachine = machineLabels([...view.plan.machines, ...connections, ...(operations?.probe ?? []), ...registered, ...machines])
+  const availableConnections = loadSavedConnections ? connections : noConnections
+  const inventory = useMemo(() => sessionMachines(operations?.machines, operations?.machineProbes ?? operations?.probe, availableConnections),
+    [operations?.machines, operations?.machineProbes, operations?.probe, availableConnections])
+  const planned = realTask?.plan?.nodes ?? singleDeployment?.topology.nodes ?? previewPlan?.nodes
+  const targets = useMemo(() => deploymentMachines(planned, operations?.machines, inventory, availableConnections),
+    [planned, operations?.machines, inventory, availableConnections])
+  const viewOperations = operations || targets.length ? { ...operations, machines: targets } : undefined
+  const source = planned?.length ? realTask?.plan ? '当前部署' : singleDeployment ? '单机部署' : '方案预览' : '已登记目标'
+  const machines = useMemo(() => monitoringMachines(inventory, snapshot?.plan.machines), [inventory, snapshot?.plan.machines])
+  const labelMachine = machineLabels([...view.plan.machines, ...connections, ...(operations?.probe ?? []), ...inventory, ...machines])
   const standalone = operations?.progress === 'approving' ? ['approval', '待审批'] as const
     : operations?.progress === 'transferring' ? ['running', '上传中'] as const
     : operations?.progress === 'denied' ? ['cancelled', '未批准'] as const : undefined
@@ -105,7 +109,7 @@ export function DeploymentPanel({ snapshot, scriptPreparation, destination, navi
             hasPlanPreview={Boolean(previewPlan)} runMonitor={runMonitor} labelMachine={labelMachine} />
         </div>
         <Fragment key={navigationId}>
-          {destination.tab === 'machines' && <Machines operations={viewOperations} snapshot={snapshot} realPlan={Boolean(realTask?.plan)} preview={Boolean(previewPlan)} />}
+          {destination.tab === 'machines' && <Machines targets={targets} source={source} />}
           {destination.tab === 'scripts' && <div className="tab-content">
             <Scripts plan={view.plan} localScripts={localScripts} scriptPreparation={scriptPreparation}
               initialScriptId={destination.scriptId} navigate={navigate} runMonitor={executionMonitor} olderScripts={operations?.olderScripts} labelMachine={labelMachine} />

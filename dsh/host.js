@@ -140,9 +140,9 @@ export async function apply(ctx) {
   const jobs = createSingleNodeDeploymentService({ ssh })
   ctx.effect(() => () => jobs.dispose())
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/runs`, auth: 'required', resource: deploymentRunsResource(scriptRuns, jobs) }))
+  ctx.effect(() => registerSshExecTool(ctx, ssh, workbench.update))
+  ctx.effect(() => registerSshUploadTool(ctx, ssh, inspectLocalUpload))
   ctx.inject(['approval'], (deliveryCtx) => {
-    deliveryCtx.effect(() => registerSshExecTool(deliveryCtx, ssh))
-    deliveryCtx.effect(() => registerSshUploadTool(deliveryCtx, ssh, inspectLocalUpload))
     deliveryCtx.effect(() => registerSingleNodeDeployTool(deliveryCtx, { ssh, jobs }))
     deliveryCtx.effect(() => registerDeploymentTaskTool(deliveryCtx, deploymentTasks))
     deliveryCtx.effect(() => registerLogWatchTool(deliveryCtx, taskClient))

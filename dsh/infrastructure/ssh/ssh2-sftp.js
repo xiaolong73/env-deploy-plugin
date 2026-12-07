@@ -105,6 +105,24 @@ function sftpRequest(sftp, signal, method, ...args) {
   return waitFor(pending, signal)
 }
 
+async function publishLocalFile(sftp, temporary, remotePath, signal) {
+  if (typeof sftp.ext_openssh_rename === 'function') {
+    try {
+      await sftpRequest(sftp, signal, 'ext_openssh_rename', temporary, remotePath)
+      return
+    } catch (error) {
+      if (Number(error.code) !== 8 && error.message !== 'Server does not support this extended request') throw error
+    }
+  }
+  // SFTP v3 rename can publish to a new path without removing an existing destination.
+  try {
+    await sftpRequest(sftp, signal, 'rename', temporary, remotePath)
+  } catch (error) {
+    signal?.throwIfAborted()
+    throw new Error(`远端 SFTP 不支持原子覆盖，文件发布失败：${error.message}`, { cause: error })
+  }
+}
+
 async function transferLocalFile(sftp, file, identity, remotePath, directory, signal) {
   const temporary = `${directory === '/' ? '' : directory}/.dsh-upload-${randomUUID()}`
   let opened = false
@@ -127,8 +145,7 @@ async function transferLocalFile(sftp, file, identity, remotePath, directory, si
     await sftpRequest(sftp, signal, 'close', handle)
     handle = undefined
     assertUnchangedSource(identity, await file.stat({ bigint: true }))
-    // SFTP v3 rename fails if the destination exists. OpenSSH's extended rename overwrites it.
-    await sftpRequest(sftp, signal, 'rename', temporary, remotePath)
+    await publishLocalFile(sftp, temporary, remotePath, signal)
     return bytesTransferred
   } catch (error) {
     if (opened) {

@@ -61,7 +61,7 @@ function matchingUnconnectedMachine(machines, patch) {
   if (matches.length === 1) return matches[0]
 }
 
-function mergeMachines(current, updates) {
+function mergeMachines(current, updates, observingNetwork = false) {
   const rows = new Map(Object.entries(current))
   const touched = new Set()
   for (const patch of updates) {
@@ -79,6 +79,11 @@ function mergeMachines(current, updates) {
     touched.add(id)
     const record = { ...previous, ...patch, id, target }
     const publicIp = literalIp(record.publicIp)
+    if (observingNetwork) {
+      record.privateIps = [...new Set([...(previous?.privateIps ?? []), ...patch.privateIps]
+        .filter((value) => literalIp(value) !== publicIp))].slice(0, 32)
+      record.networkInterfaces = [...new Set([...(previous?.networkInterfaces ?? []), ...patch.networkInterfaces])].slice(0, 32)
+    }
     if (publicIp && [record.privateIp, ...(record.privateIps ?? [])].some((value) => literalIp(value) === publicIp)) {
       throw new Error('公网 IP 和内网 IP 须分别使用有效且不同的 IPv4 或 IPv6。')
     }
@@ -109,11 +114,23 @@ export function validateWorkbenchPreview({ model, version, section, plan, retain
 }
 
 export function updateWorkbenchData(current, patch) {
-  if (!object(patch) || !Object.keys(patch).length || Object.keys(patch).some((key) => !['machines', 'model', 'draftPlan'].includes(key))) {
+  if (!object(patch) || !Object.keys(patch).length || Object.keys(patch).some((key) => !['machines', 'model', 'draftPlan', 'networkObservation'].includes(key))) {
     throw new Error('请提供可更新的机器、模型或部署方案草稿。')
   }
   const data = { ...current }
   if (patch.machines !== undefined) data.machines = mergeMachines(current.machines ?? {}, validateMachineUpdates(patch.machines))
+  if (patch.networkObservation !== undefined) {
+    const evidence = patch.networkObservation
+    if (!object(evidence) || !isWorkbenchTarget(evidence.target) || !Array.isArray(evidence.privateIps) || !Array.isArray(evidence.networkInterfaces)
+      || Object.keys(evidence).some((key) => !['target', 'address', 'username', 'port', 'privateIps', 'networkInterfaces'].includes(key))) {
+      throw new Error('网络探测结果需要绑定已登记的 SSH 目标。')
+    }
+    const [observation] = validateMachineUpdates([evidence])
+    const rows = Object.values(data.machines ?? {})
+    const machine = rows.find(({ target }) => target === observation.target) ?? matchingUnconnectedMachine(rows, observation)
+    if (!machine) throw new Error('请先在当前会话登记此部署目标。')
+    data.machines = mergeMachines(data.machines, [{ ...observation, id: machine.id }], true)
+  }
   if (patch.model !== undefined) {
     const model = validateWorkbenchModel(patch.model)
     data.model = current.model?.model === model.model ? { ...current.model, ...model } : model

@@ -2,8 +2,8 @@ import { constants } from 'node:fs'
 import { open, realpath, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 
-export function assertUnchangedSource(approved, current) {
-  if (!current.isFile() || ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].some((key) => current[key] !== approved[key])) {
+export function assertUnchangedSource(inspected, current) {
+  if (!current.isFile() || ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].some((key) => current[key] !== inspected[key])) {
     throw new Error('本地源文件已变更，请核对后重新提交上传。')
   }
 }

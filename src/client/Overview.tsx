@@ -44,8 +44,7 @@ export function Overview({ snapshot, hasOfficialSelection, navigate, operations,
   const singlePreview = scripts.find(({ singleNode }) => singleNode?.previewId === singleDeployment?.id)?.singleNode
   const scriptId = singlePreview && `single:${singlePreview.previewId}`
   const scriptCount = scripts.length + plan.scripts.length
-  const targets = single ? [single.target] : plan.machines.length
-    ? plan.machines.map(({ id }) => id) : operations?.machines?.map(({ target }) => target) ?? []
+  const targets = operations?.machines?.map(({ target }) => target) ?? []
   const targetLabel = targets.length > 1 ? `${targets.length} 台` : targets[0] && labelMachine(targets[0])
   const model = single?.model || plan.model || single?.path || '暂无部署任务'
   const stats = [
@@ -90,7 +89,7 @@ export function Overview({ snapshot, hasOfficialSelection, navigate, operations,
         </div>
         <div>
           <dt>机器探测</dt>
-          <dd><Badge status={inspectionStatus}><span className="overview-value" title={inspectionLabel}>{inspectionLabel}</span></Badge></dd>
+          <dd><Badge status={inspectionStatus}><span className="overview-value" title={operations?.probeError ?? inspectionLabel}>{inspectionLabel}</span></Badge></dd>
         </div>
         <div>
           <dt>部署脚本</dt>

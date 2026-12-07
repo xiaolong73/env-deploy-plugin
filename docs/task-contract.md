@@ -8,6 +8,8 @@
 
 工具调用通过内部 `PATCH /workbench-sessions/:sessionId` 提交 `patch`。服务在单个事务内合并字段、校验并写入。相同内容返回原版本，携带过期 `expectedRevision` 时返回 409。工作台通过宿主的认证路由 `GET /model-deployment/workbench-session?sessionId=…` 读取 `{ snapshot }`，首次登记前返回 `null`。脚本、运行记录、日志和实时指标沿用各自的数据源。
 
+`ssh_exec` 从受支持的网络查询获得完整结果后，通过 `networkObservation` 补充已登记部署目标的候选 IP 和网卡。已确认的业务 IP 和接口由机器登记工具维护。
+
 ## 版本与兼容
 
 - `TASK_CONTRACT_VERSION = 1`。任务快照和每个事件都带该字段。

@@ -4,7 +4,7 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { registerDeploymentPreviewTool } from '../dsh/tools/deployment-preview.js'
 import { registerMachineInfoTool } from '../dsh/tools/machine-info.js'
-import { monitoringMachines, sessionMachines, workbenchMachineIps } from '../src/client/machine-inventory.js'
+import { deploymentMachines, monitoringMachines, sessionMachines, workbenchMachineIps } from '../src/client/machine-inventory.js'
 import { registerSshExecTool } from '../dsh/tools/ssh-tools.js'
 
 const client = readFileSync(new URL('../dsh/client.js', import.meta.url), 'utf8')
@@ -396,6 +396,38 @@ test('相同地址的不同 SSH 账号或端口仍分别采样', () => {
   assert.equal(entries[0].id, 'prefill')
 })
 
+test('当前部署清单按方案节点限定范围，合并旧别名、SSH 连接与探测数据', () => {
+  const target = 'ssh-0123456789abcdef0123456789abcdef'
+  const connection = { id: target, target, address: '192.0.2.10', username: 'ops', port: 2222 }
+  const legacy = { id: 'm-prefill-node', target: 'prefill-node', npuModel: 'Ascend910' }
+  const enrolled = { ...connection, id: legacy.id, privateIps: ['10.0.0.10'], networkInterfaces: ['bond0'] }
+  const unrelated = { target: 'previous-task-node', address: '192.0.2.20' }
+  const probes = [{ target, reachable: true, npuCount: 8 }, { target: 'probe-only', reachable: true }]
+  const registered = [legacy, enrolled, unrelated]
+  const inventory = sessionMachines(registered, probes, [connection])
+  const plan = [{ target: 'prefill-node', role: 'prefill', privateIp: '10.0.0.10' }, { target, role: 'decode' }]
+
+  const targets = deploymentMachines(plan, registered, inventory, [connection])
+  assert.equal(targets.length, 1)
+  assert.equal(targets[0].target, target)
+  assert.equal(targets[0].id, legacy.id)
+  assert.equal(targets[0].privateIp, '10.0.0.10')
+  assert.deepEqual(targets[0].networkInterfaces, ['bond0'])
+  assert.equal(targets[0].npuModel, 'Ascend910')
+  assert.equal(targets[0].npuCount, 8)
+  assert.deepEqual(targets[0].roles, ['prefill', 'decode'])
+  assert.deepEqual(deploymentMachines([], [legacy, enrolled], inventory, [connection]).map((row) => row.target), [target])
+  assert.deepEqual(deploymentMachines([], [], inventory, [connection]), [])
+})
+
+test('方案的未探测节点仍显示，同地址的不同部署端点分别保留', () => {
+  const address = '192.0.2.10'
+  const nodes = [{ target: `root@${address}`, port: 2222, role: 'prefill' }, { target: `ops@${address}`, port: 22, role: 'decode' },
+    { target: 'not-connected-yet', role: 'support' }]
+  const targets = deploymentMachines(nodes)
+  assert.deepEqual(targets.map(({ target, port, role }) => [target, port, role]), nodes.map(({ target, port, role }) => [target, port, role]))
+})
+
 test('单次 SSH 探测与历史资源检查即时更新工作台', () => {
   const official = { model: 'DeepSeek-Flash', version: 'v0.30.0', section: 'a3' }
   const task = { ...official, id: 'pd-task', revision: 3, planVersion: 2, status: 'running', createdAt: '2026-12-05T01:00:00Z' }
@@ -430,14 +462,25 @@ test('单次 SSH 探测与历史资源检查即时更新工作台', () => {
   assert.equal(add(call(8, 'probe_ascend_machines', { taskId: task.id, planVersion: 1 })).prepareProbeActivity, 'checked')
 })
 
+test('自动识别的只读查询完成后也更新探测状态和工作台版本', () => {
+  const args = { hostId: 'ssh-1234567890abcdef1234567890abcdef', command: 'ip -4 route get 10.0.0.2' }
+  const terminal = registerSshExecTool({ tools: { register: (tool) => tool } }, {})
+  const meta = terminal.output.presentationMeta(args, { exitCode: 0, workbenchRevision: 3 })
+  const panel = mount(new Map([['session', { entries: [call(1, terminal.name, args), result(2, meta, { toolCallId: '1' })] }]]))
+  assert.equal(panel.renderLive().probeActivity, 'checked')
+  assert.equal(panel.renderLive().revision, 3)
+})
+
 test('SSH 探测失败不登记机器，结构化登记保留已核实的硬件和网卡', () => {
   const hostId = 'ssh-1234567890abcdef1234567890abcdef'
   const terminal = registerSshExecTool({ tools: { register: (tool) => tool } }, {})
   const registration = registerMachineInfoTool({ tools: { register: (tool) => tool } })
   const inspect = { hostId, command: 'npu-smi info', stage: 'inspect' }
-  const failed = result(2, terminal.output.presentationMeta(inspect, { exitCode: null }), { toolCallId: '1' })
+  const error = 'SSH 操作超时，请先核对远端状态。'
+  const failed = result(2, terminal.output.presentationMeta(inspect, { exitCode: null, error }), { toolCallId: '1' })
   const panel = mount(new Map([['session', { entries: [call(1, terminal.name, inspect), failed] }]]))
   assert.equal(panel.renderLive().probeActivity, 'failed')
+  assert.equal(panel.renderLive().probeError, error)
   assert.equal(panel.renderLive().machineProbes, undefined)
   const retried = call(3, terminal.name, inspect)
   const checked = result(4, undefined, { toolCallId: '3', content: [{ type: 'text', text: '{"exitCode":0}' }] })
@@ -452,6 +495,7 @@ test('SSH 探测失败不登记机器，结构化登记保留已核实的硬件�
   panel.change({ entries: [older, ...entries], change: { kind: 'prepend', entries: [older] } })
   const live = panel.renderLive()
   assert.equal(live.probeActivity, 'checked')
+  assert.equal(live.probeError, undefined)
   assert.equal(live.machineProbes.length, 1)
   const [actual] = sessionMachines(live.machines, live.machineProbes)
   assert.equal(actual.probeStatus, 'reachable')
@@ -500,6 +544,7 @@ test('登记保留双 IP，只有一个候选时才推断内网地址', () => {
   const candidates = workbenchMachineIps({ target: 'node', address: '10.0.0.1', privateIps: ['10.0.0.1', '10.1.0.1'] })
   assert.equal(candidates.privateIp, undefined)
   assert.deepEqual(candidates.privateIps, ['10.0.0.1', '10.1.0.1'])
+  assert.equal(workbenchMachineIps({ target: 'node', address: '10.2.0.1', privateIps: ['10.3.0.1'] }).privateIp, '10.3.0.1')
 })
 
 test('补充 P/D 资源参数和截断历史时保留同一方案的节点与链路', () => {

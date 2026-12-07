@@ -24,7 +24,7 @@
 
 ## Agent 单次命令与文件上传
 
-两个工具都使用 `list_ascend_ssh_connections` 或 `connect_ascend_ssh` 返回的 `target` 作为 `hostId`，连接由插件管理。`ssh_exec` 使用 `stage: inspect` 且命令是受支持的只读查询时直接执行。常规 Shell 命令和 `ssh_upload` 走 DSH 审批，可选的 `deploymentId` 和 `instanceId` 会在审批中说明操作背景。
+两个工具都使用 `list_ascend_ssh_connections` 或 `connect_ascend_ssh` 返回的 `target` 作为 `hostId`，连接由插件管理。`ssh_exec` 和 `ssh_upload` 校验 SSH 目标后直接执行，无需逐次审批。`ssh_exec` 自动识别受支持的只读查询。传入 `stage: inspect` 时，遇到不支持的查询会返回错误供 Agent 更正。
 
 | 工具 | 输入 | 返回 |
 | --- | --- | --- |
@@ -33,11 +33,13 @@
 
 `ssh_exec` 适用于环境检查、进程检查、监听端口查询和短段日志读取。每条命令在独立的非交互通道运行。`success` 表示退出码为 `0`，未收到退出码时 `exitCode` 为 `null`。
 
-`ssh_upload` 的 `localPath` 是 DSH Host 上本地普通文件的绝对路径，`remotePath` 是含文件名的远端 Linux 绝对路径。SFTP 按需创建缺失的目录，传输完成后发布到指定路径，并保留已有的同名文件。`bytesTransferred` 统计 SFTP 已确认写入的字节数，发布失败时也可能大于零。超时、取消或断连后先核对目标路径和远端状态。
+`ssh_upload` 的 `localPath` 是 DSH Host 上本地普通文件的绝对路径，`remotePath` 是含文件名的远端 Linux 绝对路径。SFTP 按需创建缺失的目录。上传先写入同目录的临时文件，传输完成后用 OpenSSH 的 `posix-rename@openssh.com` 扩展原子替换目标文件。没有该扩展的服务器仍可上传到新路径。`bytesTransferred` 统计 SFTP 已确认写入的字节数，发布失败时也可能大于零。超时、取消或断连后先核对目标路径和远端状态。
 
 ## 机器探测与结果同步
 
 Agent 根据请求和部署方案选择检查命令并传 `stage: inspect`，总览显示探测状态。免审批查询包括 `hostname`、`npu-smi info`、`ip -4 route get <IPv4>`、`free -h`、`df -hP`、`ss -H -ltn` 和受支持的 Docker 状态查询。可以用 `&&` 连接多个受支持的查询，在第一个失败项停止。Agent 从输出提取已核实的主机名、IP、网卡和 NPU 信息，再通过 `record_ascend_machines` 同步至「机器」页。已有部署任务的预检和资源准备证据可用任务工具的 `step` 动作记录。
+
+单独执行受支持的 `ip route get` 或 `ip -br -4 addr show scope global` 时，插件从成功且完整的输出提取候选内网 IP 和网卡，按当前会话保存。Agent 核实业务链路后可通过 `record_ascend_machines` 更新确认值。
 
 ## 已有本机配置的兼容性
 

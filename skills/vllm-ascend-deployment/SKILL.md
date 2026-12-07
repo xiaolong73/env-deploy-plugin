@@ -24,7 +24,9 @@ description: 通过 SSH 直接探测 Ascend 机器、核对 NPU、网卡、磁�
 
 - **有明确对端时**，在本机运行 `ip -4 route get <对端业务私网 IPv4>`。从结果读取 `src` 作为本机访问该对端时的源 IP，并读取 `dev` 作为出接口。例如 `10.20.0.12 dev bond0 src 10.20.0.11` 表示访问 `10.20.0.12` 会使用本机 `bond0` 上的 `10.20.0.11`。再用 `ip -br -4 addr show dev bond0` 核对该地址确实配置在该网卡上。路由查询只确认内核选路，链路连通性仍待实测。[Linux `ip-route` 手册](https://www.man7.org/linux/man-pages/man8/ip-route.8.html)
 - **P/D 分离或其他多节点部署**，沿方案中的 Prefill、Decode、Proxy 等业务链路分别从两端查询，记录每条链路的对端 IP、本地 `src` 和 `dev`。核对实际选路是否符合计划使用的业务网段和网卡。使用独立容器网络时，在实际服务环境复核。教程要求独立 NPU 通信网时，再按该章节核对设备侧网口和链路状态。
-- **尚无明确对端时**，先用 `ip -br -4 addr show scope global` 列出各接口的 IPv4。单机且业务网卡或网段明确时，按该配置核实本地地址。有多个合理候选时保留在 `privateIps`，待确定业务对端后再查路由。SSH 登录地址、默认出网网卡和业务内网地址分别记录。
+- **尚无明确对端或路由查询失败时**，用 `ip -br -4 addr show scope global` 列出各接口的 IPv4。单机且业务网卡或网段明确时，按该配置核实本地地址。有多个合理候选时保留在 `privateIps`，待确定业务对端后再查路由。SSH 登录地址、默认出网网卡和业务内网地址分别记录。
+
+将每条 `ip route get` 或 `ip -br -4 addr show scope global` 单独提交给 `ssh_exec`。查询成功后插件会把识别到的内网候选 IP 和网卡补到已登记的部署目标。明确业务地址后，再用 `record_ascend_machines` 补写确认的 `privateIp` 和 `networkInterface`。
 
 ### 2. 核对宿主机、资源和运行条件
 
@@ -47,8 +49,8 @@ description: 通过 SSH 直接探测 Ascend 机器、核对 NPU、网卡、磁�
 
 ### 运行 SSH 检查命令
 
-1. 从 `list_ascend_ssh_connections` 或 `connect_ascend_ssh` 获取已登记的 `target`，作为 `ssh_exec` 的 `hostId`。P/D 节点各自使用对应的目标。机器状态查询传 `stage: inspect`，支持的只读命令无需审批，工作台会显示探测活动。
-2. 用单条查询保留每项的输出和退出码，也可用 `&&` 合并需要按顺序成功的只读查询。例如 `hostname && free -h && npu-smi info`。查进程用 `ps -eo pid,ppid,comm,stat`，查端口用 `ss -H -ltn`。带管道、重定向或自定义 Shell 逻辑的命令会进入审批。读取日志时限定行数或时间范围，根据 `exitCode`、`stdout`、`stderr` 核对结果，`truncated` 为真时缩小查询范围。
+1. 从 `list_ascend_ssh_connections` 或 `connect_ascend_ssh` 获取已登记的 `target`，作为 `ssh_exec` 的 `hostId`。P/D 节点各自使用对应的目标。`ssh_exec` 直接执行，机器状态查询传 `stage: inspect` 同步探测活动到工作台。
+2. 优先分别查询，避免某项失败中断其他检查。查进程用 `ps -eo pid,ppid,comm,stat`，查端口用 `ss -H -ltn`。收到「探测命令不受支持」时，改用本节列出的单条命令，继续传 `stage: inspect`。在 Agent 内提取输出字段，不给探测命令加管道、重定向或自定义 Shell 逻辑。根据 `exitCode`、`stdout`、`stderr` 核对结果，`truncated` 为真时缩小查询范围。
 3. 用 `record_ascend_machines` 将核实的主机名、IP、网卡和 NPU 字段同步到「机器」页。用机器 `id` 定位已有记录。已有真实部署任务时，可用 `step: inspect` 登记预检证据。镜像拉取、权重下载、配置修改和启动通过已审阅的部署脚本执行。
 
 ### 同步目标机器到工作台
@@ -119,7 +121,7 @@ description: 通过 SSH 直接探测 Ascend 机器、核对 NPU、网卡、磁�
 1. 展示最终方案、全量脚本及配置预览、目标目录和文件清单。把「脚本」页最终 Bash 正文对应的 LF 归一化 SHA-256、文件名及各主机的绝对目标目录写入 `distribution`，目标使用已核实的 SSH 标识与端口。在审阅中列出依赖的配置和其他文件。没有 Bash 文件需要分发时，`distribution` 传空数组。
 2. 用户要求执行或跟踪整次真实部署且已选官方章节时，用 `record_ascend_deployment_task` 的 `create` 登记 `model`、`version` 和 `section`。完整方案可随 `create` 提交，也可随后用 `save_plan` 保存。把步骤 1 已核实的预检结论记录到当前方案版本。用当前 `taskId` 和 `planVersion` 调用 `request_approval`。只在该版本获批后继续。审批拒绝时结束该次提交。执行前如果目标、脚本、资源或路径变化，先更新方案并重新审阅。只做单项交付时，按本节的独立上传流程处理。
 3. 确认进入真实部署执行后，用相同的 `taskId` 与 `planVersion` 调用 `start` 开始计时。需要分发时，用 `ascend_script_delivery` 的 `batch_upload` 提交 `targets`、`taskId` 和 `planVersion`。按目标与目录合并脚本，检查每台的分发回执。部分失败时先核实远端文件，再按用户确认的剩余范围处理。
-4. 先向每台目标宿主机分发文件，再核对交付结果。使用 `ascend_script_delivery` 时，读取 `uploaded` 或 `verified` 记录的 `destination` 和文件清单。确认 `destination` 对应 Docker 守护进程所在宿主机上的实际绝对路径，再将该路径用于挂载源。该工具只接收 `.sh` 文件。对审批范围内的 Python 或配置文件，可用 `ssh_upload` 按已确认的目标和绝对文件路径逐个上传。依赖文件全部到位后才进入后续步骤。
+4. 先向每台目标宿主机分发文件，再核对交付结果。使用 `ascend_script_delivery` 时，读取 `uploaded` 或 `verified` 记录的 `destination` 和文件清单。确认 `destination` 对应 Docker 守护进程所在宿主机上的实际绝对路径，再将该路径用于挂载源。该工具只接收 `.sh` 文件。方案中列出的 Python 或配置文件可用 `ssh_upload` 按确定的目标和绝对文件路径逐个直接上传，已有同路径文件会在传输完成后被替换。依赖文件全部到位后才进入后续步骤。
 
 ### 普通 Linux 脚本交付验收
 

@@ -22,7 +22,7 @@ type StageState = Pick<Phase, 'status' | 'detail'>
 function inspection(task: RealDeploymentTask | undefined, operations?: SessionOperationsData): StageState | undefined {
   if (operations?.probeActivity === 'running') return { status: 'running', detail: '正在通过 SSH 检查目标环境。' }
   if (operations?.probeActivity === 'failed' || operations?.probeActivity === 'interrupted') {
-    return { status: 'warning', detail: '本次探测未完成，请在对话中查看工具结果。' }
+    return { status: 'warning', detail: operations.probeError ?? '本次探测未完成，请在对话中查看工具结果。' }
   }
   const targets = task?.plan?.nodes ?? operations?.machines
   const probe = operations?.machineProbes ?? operations?.probe ?? []

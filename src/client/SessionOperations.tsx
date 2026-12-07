@@ -1,13 +1,13 @@
 import { Server } from 'lucide-react'
 import { isWorkbenchTarget } from '../../dsh/domain/ssh-target.js'
 import { machineRoleLabels } from './deployment-preparation'
-import type { Script, Snapshot, Status } from './model'
-import type { DeploymentPlanPreview, RealDeploymentPlan, RealDeploymentTask } from './real-deployment-summary'
+import type { Script, Status } from './model'
+import type { DeploymentPlanPreview, DeploymentRole, RealDeploymentPlan, RealDeploymentTask } from './real-deployment-summary'
 import type { DeploymentRun } from './use-deployment-runs'
 import { Badge } from './ui'
 import type { PlanDeliveryProgress } from './deployment-stages'
-import { machineIp, type MachineLabel } from './machine-name.js'
-import { matchingMachine, workbenchMachineIps } from './machine-inventory.js'
+import type { MachineLabel } from './machine-name.js'
+import { workbenchMachineIps } from './machine-inventory.js'
 
 export interface TargetMachine {
   id?: string
@@ -21,7 +21,8 @@ export interface TargetMachine {
   hostname?: string
   networkInterface?: string
   networkInterfaces?: string[]
-  role?: 'prefill' | 'decode' | 'colocated' | 'support'
+  role?: DeploymentRole
+  roles?: DeploymentRole[]
   npuModel?: string
   npuCount?: number
   npuCards?: number
@@ -82,6 +83,7 @@ export interface SessionOperationsData {
   probe?: ProbedMachine[]
   machineProbes?: ProbedMachine[]
   probeActivity?: ProbeActivity
+  probeError?: string
   prepareProbeActivity?: ProbeActivity
   tutorial?: { title: string; url?: string }
   delivery?: ScriptDelivery
@@ -96,79 +98,41 @@ export interface SessionOperationsData {
 
 type ProbeActivity = 'running' | 'failed' | 'interrupted' | 'checked'
 
-function MachineList({ targets, source, titleId }: {
-  targets: TargetMachine[]; source: string; titleId: string
-}) {
-  return <section className="surface" aria-labelledby={titleId}>
-    <header className="card-header">
-      <div className="card-title"><Server size={18} aria-hidden="true" /><h2 id={titleId}>目标机器</h2></div>
-      <span className="version-chip">{targets.length ? `${targets.length} 台 · ${source}` : '暂无记录'}</span>
-    </header>
-    {!targets.length && <p className="slot-empty">当前会话的目标机器将从对话同步到这里。</p>}
-    <ul className="operation-content operation-machines">
-      {targets.map((machine, index) => {
-        const { publicIp, privateIp, privateIps } = workbenchMachineIps(machine)
-        const heading = machine.hostname && machine.hostname !== machine.target ? machine.hostname : publicIp ?? privateIp ?? `机器 ${index + 1}`
-        return <li key={`${machine.target}-${index}`}>
-        <div className="card-title"><h3 className="mono">{heading}</h3>
-          {isWorkbenchTarget(machine.target) && <Badge status="success">已接入</Badge>}</div>
-        <dl className="detail-grid">
-          <div><dt>公网 IP</dt><dd className="mono">{publicIp ?? '未登记'}</dd></div>
-          <div><dt>内网 IP</dt><dd className="mono">{privateIp ?? (privateIps.length > 1 ? `${privateIps.join('、')}（待确认）` : unknownProbeField(machine))}</dd></div>
-          <div><dt>SSH 用户名</dt><dd className="mono">{machine.username ?? '—'}</dd></div>
-          <div><dt>SSH 端口</dt><dd className="mono">{machine.port ?? '—'}</dd></div>
-          {machine.role && <div><dt>节点角色</dt><dd>{machineRoleLabels[machine.role]}</dd></div>}
-          <div><dt>网卡</dt><dd className="mono">{[...new Set([machine.networkInterface, ...(machine.networkInterfaces ?? [])].filter(Boolean))].join('、') || unknownProbeField(machine)}</dd></div>
-          <div><dt>NPU</dt><dd>{[machine.npuModel, machine.npuCards !== undefined ? `${machine.npuCards} 张卡` : undefined,
-            machine.npuCount !== undefined ? `${machine.npuCount} 个设备` : undefined].filter(Boolean).join(' · ') || unknownProbeField(machine)}</dd></div>
-        </dl>
-      </li>})}
-    </ul>
-  </section>
+export function Machines({ targets, source }: { targets: TargetMachine[]; source: string }) {
+  return <div className="tab-content">
+    <section className="surface" aria-labelledby="target-machines-title">
+      <header className="card-header">
+        <div className="card-title"><Server size={18} aria-hidden="true" /><h2 id="target-machines-title">目标机器</h2></div>
+        <span className="version-chip">{targets.length ? `${targets.length} 台 · ${source}` : '暂无记录'}</span>
+      </header>
+      {!targets.length && <p className="slot-empty">在对话中登记部署目标后，机器信息会显示在这里。</p>}
+      <ul className="operation-content operation-machines">
+        {targets.map((machine, index) => {
+          const { publicIp, privateIp, privateIps } = workbenchMachineIps(machine)
+          const heading = machine.hostname && machine.hostname !== machine.target ? machine.hostname : publicIp ?? privateIp ?? `机器 ${index + 1}`
+          const roles = machine.roles ?? (machine.role ? [machine.role] : [])
+          return <li key={JSON.stringify([machine.target, machine.username, machine.port])}>
+            <div className="card-title"><h3 className="mono">{heading}</h3>
+              {isWorkbenchTarget(machine.target) && <Badge status="success">已接入</Badge>}</div>
+            <dl className="detail-grid">
+              <div><dt>公网 IP</dt><dd className="mono">{publicIp ?? '未登记'}</dd></div>
+              <div><dt>内网 IP</dt><dd className="mono">{privateIp ?? (privateIps.length > 1 ? `${privateIps.join('、')}（待确认）` : unknownProbeField(machine))}</dd></div>
+              <div><dt>SSH 用户名</dt><dd className="mono">{machine.username ?? '—'}</dd></div>
+              <div><dt>SSH 端口</dt><dd className="mono">{machine.port ?? '—'}</dd></div>
+              {roles.length > 0 && <div><dt>节点角色</dt><dd>{roles.map((role) => machineRoleLabels[role]).join('、')}</dd></div>}
+              <div><dt>网卡</dt><dd className="mono">{[...new Set([machine.networkInterface, ...(machine.networkInterfaces ?? [])].filter(Boolean))].join('、') || unknownProbeField(machine)}</dd></div>
+              <div><dt>NPU</dt><dd>{[machine.npuModel, machine.npuCards !== undefined ? `${machine.npuCards} 张卡` : undefined,
+                machine.npuCount !== undefined ? `${machine.npuCount} 个设备` : undefined].filter(Boolean).join(' · ') || unknownProbeField(machine)}</dd></div>
+            </dl>
+          </li>
+        })}
+      </ul>
+    </section>
+  </div>
 }
 
 function unknownProbeField(machine: TargetMachine) {
   return machine.probeStatus === 'unreachable' ? 'SSH 探测失败' : machine.probeStatus === 'reachable' ? '未采集到' : '待探测'
-}
-
-export function Machines({ operations, snapshot, realPlan, preview }: {
-  operations?: SessionOperationsData; snapshot?: Snapshot; realPlan: boolean; preview?: boolean
-}) {
-  const registered: TargetMachine[] = operations?.machines
-    ?? (operations?.delivery ? [{ target: operations.delivery.target }] : [])
-  const planned: TargetMachine[] = (snapshot?.plan.machines ?? []).map(({ id, target, hostname, ip, publicIp, privateIp, npuType, npuCount, npuCountKnown, networkInterface, port, role }) => ({
-    target: target ?? id, hostname, address: ip || undefined, publicIp, privateIp, npuModel: npuType === '未知' ? undefined : npuType,
-    npuCount: npuCountKnown === false ? undefined : npuCount, networkInterface, port, role,
-  }))
-
-  const used = new Set<TargetMachine>()
-  const merged = registered.map((machine) => {
-      const match = matchingMachine(machine, planned)
-      if (!match) return machine
-      used.add(match)
-      return {
-        ...match,
-        ...machine,
-        hostname: machine.hostname ?? match.hostname,
-        address: machineIp(machine.address) ?? machineIp(match.address) ?? machine.address ?? match.address,
-        publicIp: machine.publicIp ?? match.publicIp,
-        privateIp: match.privateIp ?? machine.privateIp,
-        npuModel: machine.npuModel ?? match.npuModel,
-        npuCount: machine.npuCount ?? match.npuCount,
-        networkInterface: machine.networkInterface ?? match.networkInterface,
-        port: machine.port ?? match.port,
-        role: machine.role ?? match.role,
-      }
-  })
-  const targets = [...merged, ...planned.filter((machine) => !used.has(machine))]
-
-  const source = registered.length
-    ? (operations?.machines ? '当前会话' : '交付记录')
-    : (realPlan ? '已保存任务方案' : preview ? '方案预览' : '当前会话')
-
-  return <div className="tab-content">
-    <MachineList targets={targets} source={source} titleId="target-machines-title" />
-  </div>
 }
 
 export function DistributionFiles({ files }: { files: { name: string; bytes?: number; sha256?: string }[] }) {

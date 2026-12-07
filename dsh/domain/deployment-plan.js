@@ -108,7 +108,7 @@ export function summarizeApproval(task) {
     plan.links.length ? `链路：${plan.links.map(({ source, target, type, protocol }) => `${source} → ${target} (${type}/${protocol})`).join('；')}` : '未登记节点间链路',
     `镜像：${plan.image}`, `权重：${plan.weights}`, `启动：${plan.startup}`, `验收：${plan.acceptance}`,
     ...plan.distribution.map((row) => `分发 ${endpoint(plan.nodes.find((node) => node.target === row.target) ?? row)}:${row.destination} → ${row.files.map(({ name, sha256 }) => `${name} (${sha256.slice(0, 12)}…)`).join('、')}`),
-    plan.distribution.length ? '' : '无需分发脚本', '本次只确认方案，不上传、不执行；后续远程写入和启动仍须各自审批。',
+    plan.distribution.length ? '' : '无需分发脚本', '当前仅审阅方案。任务脚本的分发和执行由各自工具处理。',
   ].filter(Boolean).join('\n')
 }
 

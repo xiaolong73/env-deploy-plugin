@@ -180,7 +180,7 @@ window.__ModuleLoader__.load({
       const args = callArguments(call)
       if (args?.stage !== 'inspect') return
       const result = toolPayload(data, calls, 'ssh_exec', 'modelDeploymentSshInspection')
-      return { target: args.hostId, exitCode: result?.exitCode }
+      return { target: args.hostId, exitCode: result?.exitCode, error: result?.error }
     }
 
     function probeResult(data, calls) {
@@ -284,6 +284,7 @@ window.__ModuleLoader__.load({
 
     function latestProbeActivity(entries, calls, task) {
       let ended = false
+      let probeError
       const completed = new Set()
       const recent = new Map()
       const running = new Set()
@@ -306,18 +307,20 @@ window.__ModuleLoader__.load({
           const inspection = sshInspection(data, calls)
           const inspectionTool = inspection?.target ? 'ssh_exec' : 'ascend_ssh_session'
           const name = call?.name ?? message.toolName ?? (probe ? 'probe_ascend_machines' : inspection ? inspectionTool : undefined)
-          const stage = probeStage(name, callArguments(call) ?? probe ?? (inspection && { action: 'run', stage: 'inspect' }), task)
+          const stage = inspection ? 'inspect' : probeStage(name, callArguments(call) ?? probe, task)
           if (!stage || recent.has(stage)) continue
           const failed = message.isError || (stage === 'prepare' && probe?.failed > 0)
             || (name === 'ssh_exec' && !Number.isInteger(inspection?.exitCode))
             || (name === 'ascend_ssh_session' && inspection && inspection.exitCode !== 0)
+          if (stage === 'inspect' && failed && typeof inspection?.error === 'string') probeError = inspection.error
           recent.set(stage, failed ? 'failed' : stage === 'prepare' || name === inspectionTool ? 'checked' : undefined)
         }
         if (ended && (running.has('inspect') || recent.has('inspect'))
           && (!task || running.has('prepare') || recent.has('prepare'))) break
       }
       const activity = (stage) => running.has(stage) ? 'running' : recent.get(stage)
-      return { probeActivity: activity('inspect'), prepareProbeActivity: activity('prepare') }
+      const probeActivity = activity('inspect')
+      return { probeActivity, probeError: probeActivity === 'failed' ? probeError : undefined, prepareProbeActivity: activity('prepare') }
     }
 
     function deliveryProgress(entries, delivery, taskScoped = false) {
@@ -386,7 +389,7 @@ window.__ModuleLoader__.load({
           const state = useSyncExternalStore(subscribe, () => sessions.get(sessionId))
           const [persisted, setPersisted] = useState(undefined)
           const saved = persisted?.sessionId === sessionId ? persisted : undefined
-          const { official: latestOfficial, real: latestReal, single, preview: recentPreview, registration: recentRegistration, machines, legacyMachines, probe, inventory, probeActivity, prepareProbeActivity, delivery, batchDelivery, scripts, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore, workbenchRevision } = state ?? {}
+          const { official: latestOfficial, real: latestReal, single, preview: recentPreview, registration: recentRegistration, machines, legacyMachines, probe, inventory, probeActivity, probeError, prepareProbeActivity, delivery, batchDelivery, scripts, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore, workbenchRevision } = state ?? {}
           const preview = recentPreview ?? (saved?.draftPlan && { ...saved.draftPlan, seq: saved.lastSelection === 'draftPlan' ? 0 : -1 })
           const registration = recentRegistration ?? (saved?.model && { ...saved.model, seq: saved.lastSelection === 'draftPlan' ? -1 : 0 })
           const realContext = latestReal && { seq: latestReal.seq, model: latestReal.task.model }
@@ -458,6 +461,7 @@ window.__ModuleLoader__.load({
                 probe: probe?.items,
                 machineProbes: inventory && [...inventory.values()].sort((left, right) => right.seq - left.seq).map(({ machine }) => machine),
                 probeActivity,
+                probeError,
                 prepareProbeActivity: real ? prepareProbeActivity : undefined,
                 delivery: delivery?.record,
                 latestDeliveryStatus: (batchDelivery && (!delivery || batchDelivery.seq > delivery.seq)
@@ -566,7 +570,7 @@ window.__ModuleLoader__.load({
               const legacyMachines = merge(operations.legacyMachines, previous.legacyMachines)
               const workbenchRevision = Math.max(operations.workbenchRevision ?? 0, previous.workbenchRevision ?? 0)
               const probe = merge(operations.probe, previous.probe)
-              const { probeActivity, prepareProbeActivity } = latestProbeActivity(entries, calls, real?.task)
+              const { probeActivity, probeError, prepareProbeActivity } = latestProbeActivity(entries, calls, real?.task)
               const delivery = merge(operations.delivery, previous.delivery)
               const batchDelivery = merge(operations.batchDelivery, previous.batchDelivery)
               const planApproval = pendingPlanApproval(entries, calls)
@@ -581,8 +585,8 @@ window.__ModuleLoader__.load({
               const taskDelivery = deliveryProgress(entries, undefined, true)
               if (hasMore === previous.hasMore && oldestSeq === previous.oldestSeq && probe === previous.probe && inventory === previous.inventory && probeActivity === previous.probeActivity && prepareProbeActivity === previous.prepareProbeActivity && taskDelivery === previous.taskDelivery && planApproval === previous.planApproval && batchDelivery === previous.batchDelivery && real === previous.real && single === previous.single && runView === previous.runView && sshLogin === previous.sshLogin && logView === previous.logView && official === previous.official && machines === previous.machines
                 && preview === previous.preview && registration === previous.registration && delivery === previous.delivery && scripts === previous.scripts && progress === previous.progress
-                && workbenchRevision === previous.workbenchRevision && legacyMachines === previous.legacyMachines) return
-              if (hasMore || official || real || single || preview || registration || machines || legacyMachines || probe || inventory || probeActivity || prepareProbeActivity || delivery || batchDelivery || scripts || logView || runView || sshLogin || progress || planApproval || taskDelivery || workbenchRevision) sessions.set(sessionId, { official, real, single, preview, registration, machines, legacyMachines, probe, inventory, probeActivity, prepareProbeActivity, delivery, batchDelivery, scripts, batches, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore, oldestSeq, workbenchRevision })
+                && workbenchRevision === previous.workbenchRevision && legacyMachines === previous.legacyMachines && probeError === previous.probeError) return
+              if (hasMore || official || real || single || preview || registration || machines || legacyMachines || probe || inventory || probeActivity || prepareProbeActivity || delivery || batchDelivery || scripts || logView || runView || sshLogin || progress || planApproval || taskDelivery || workbenchRevision) sessions.set(sessionId, { official, real, single, preview, registration, machines, legacyMachines, probe, inventory, probeActivity, probeError, prepareProbeActivity, delivery, batchDelivery, scripts, batches, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore, oldestSeq, workbenchRevision })
               else sessions.delete(sessionId)
               for (const listener of listeners) listener()
             }
