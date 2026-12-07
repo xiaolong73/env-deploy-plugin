@@ -94,6 +94,31 @@ test('结束的任务按实际证据保留各阶段状态', () => {
   assert.deepEqual(failed.current, [])
 })
 
+test('未执行成功的探测命令不算检查失败', () => {
+  const nodes = [{ target: 'node', port: 2222, role: 'colocated' }]
+  const running = { ...task, status: 'running', planVersion: 1, plan: { nodes, links: [] },
+    steps: { plan: { status: 'success' }, distribute: { status: 'success' } } }
+  const machine = { target: 'node', port: 2222, reachable: true, npuCount: 8, docker: '28.5.0',
+    checks: [{ command: 'hostname', exitCode: 0 }, { command: 'df -hP /', exitCode: null }] }
+  assert.equal(deploymentStages({ task: running, operations: { probe: [machine] } }).steps[0].status, 'success')
+  assert.equal(deploymentStages({ task: running, operations: { probe: [{ ...machine,
+    checks: [{ command: 'hostname', exitCode: 0 }, { command: 'df -hP /', exitCode: 2 }] }] } }).steps[0].status, 'warning')
+})
+
+test('结束的任务仍展示已采集的环境探测证据', () => {
+  const succeeded = { ...task, status: 'succeeded', planVersion: 1, plan: {
+    nodes: [{ target: 'node', port: 2222, role: 'colocated' }], links: [],
+  }, steps: {
+    plan: { status: 'success' }, distribute: { status: 'success' }, prepare: { status: 'success' },
+    start: { status: 'success' }, verify: { status: 'success' },
+  } }
+  const view = deploymentStages({ task: succeeded, operations: { probe: [{ target: 'node', reachable: true, port: 2222 }] } })
+  assert.equal(view.ended, true)
+  assert.equal(view.steps[0].status, 'success')
+  assert.match(view.steps[0].detail, /已采集 1 台的 SSH 探测结果/)
+  assert.equal(view.steps.filter(({ status }) => status === 'success').length, 6)
+})
+
 test('没有独立任务时跟随真实探测和分发记录，不把脚本退出视为验收', () => {
   const operations = { machines: [{ target: 'node', port: 2222 }] }
   const probing = deploymentStages({ operations: { ...operations, probeActivity: 'running' } })

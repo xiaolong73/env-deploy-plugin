@@ -31,7 +31,7 @@ function inspection(task: RealDeploymentTask | undefined, operations?: SessionOp
   if (!matched.some(Boolean)) return operations?.probeActivity === 'checked'
     ? { status: 'pending', detail: 'SSH 检查已返回，等待同步环境探测结果。' } : undefined
   const partial = reachable.length < matched.length || reachable.some((machine) =>
-    machine?.checks?.some(({ exitCode }) => exitCode !== 0) || machine?.docker === 'unavailable' || machine?.npuCount === 0)
+    machine?.checks?.some(({ exitCode }) => typeof exitCode === 'number' && exitCode !== 0) || machine?.docker === 'unavailable' || machine?.npuCount === 0)
   return partial ? { status: 'warning', detail: `已采集 ${reachable.length}/${matched.length} 台，部分结果待核对。` }
     : { status: 'success', detail: `已采集 ${reachable.length} 台的 SSH 探测结果。` }
 }
@@ -97,7 +97,8 @@ export function deploymentStages({ phases = [], task, single, runs = [], operati
 }) {
   if (single?.deploymentStage) return singleNodeStages(single)
   const ended = Boolean(task && ['succeeded', 'failed', 'cancelled'].includes(task.status))
-  const inspected = !ended && inspection(task, operations)
+  // 结束的任务也要展示已采集的环境证据：探测结果属于事实记录，不是实时活动。
+  const inspected = inspection(task, operations)
   const eligibleRuns = ended ? [] : runs.filter((run) => run.kind !== 'deployment' &&
     (task ? task.id === run.taskId && task.planVersion === run.planVersion : run.taskId === undefined))
   const observedStages = new Set<RealDeploymentStep>()

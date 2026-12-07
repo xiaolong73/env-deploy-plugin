@@ -24,7 +24,8 @@ export function createDeploymentTaskService({ request, lookup, now = () => new D
     }
     return {
       id, model, status, createdAt, revision: version, framework: plan.framework, deploymentMode: plan.deploymentMode,
-      version: plan.docsVersion, section: plan.section, source: plan.source, planVersion: task.planVersion, approvalState: state,
+      version: plan.docsVersion, section: plan.section, source: plan.source, planVersion: task.planVersion,
+      ...(state && { approvalState: state }),
       ...(plan.nodes && { plan: { nodes: plan.nodes, links: plan.links, image: plan.image, weights: plan.weights,
         startup: plan.startup, acceptance: plan.acceptance, distribution: plan.distribution } }),
       steps, startedAt: runtime.startedAt ?? null, finishedAt: runtime.finishedAt ?? null,

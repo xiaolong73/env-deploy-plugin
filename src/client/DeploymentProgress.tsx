@@ -22,12 +22,9 @@ export function DeploymentProgress({ task, single, runs, operations, planDeliver
   const tracked = Boolean(task || single?.deploymentStage)
   const outcome = single ? single.stageEvidence ?? single.lastLog?.message : task?.outcomeEvidence
   const stage = ended ? '任务已结束' : current.length
-    ? `${current.some((step) => step.status === 'running' || step.status === 'approval') ? '当前阶段' : '当前关注阶段'}：${current.map((step) => step.id === 'distribute' ? '部署方案 · 脚本分发' : step.name).join('、')}`
+    ? `${current.some((step) => step.status === 'running' || step.status === 'approval') ? '当前阶段' : '当前关注阶段'}：${current.map((step) => step.name).join('、')}`
     : '已记录各阶段的处理结果。'
   const detail = noticeError ? notice : (ended && outcome) || notice
-  const distribution = steps.find(({ id }) => id === 'distribute')
-  const visibleSteps = steps.filter(({ id }) => id !== 'distribute')
-  const distributing = current.some(({ id }) => id === 'distribute')
 
   return <section className="surface progress-card" aria-labelledby="progress-title">
     <header className="card-header">
@@ -41,15 +38,12 @@ export function DeploymentProgress({ task, single, runs, operations, planDeliver
         <p className={noticeError ? 'overview-value run-notice-error' : 'overview-value'} title={detail}>{detail}</p>
       </div>
       <ol className="phase-list">
-        {visibleSteps.map(({ id, name, status, detail }, index) => <li key={id} aria-current={current.some((step) => step.id === id) || (id === 'plan' && distributing) ? 'step' : undefined} className={`phase phase-${status}`}>
+        {steps.map(({ id, name, status, detail }, index) => <li key={id} aria-current={current.some((step) => step.id === id) ? 'step' : undefined} className={`phase phase-${status}`}>
           <StatusIcon status={status} />
           <span>{index + 1}. {name}
             <small title={detail ?? statusText[status]}>
               {detail ?? statusText[status]}
             </small>
-            {id === 'plan' && distribution && <small title={distribution.detail ?? statusText[distribution.status]}>
-              {distribution.name} · {distribution.detail ?? statusText[distribution.status]}
-            </small>}
           </span>
         </li>)}
       </ol>
