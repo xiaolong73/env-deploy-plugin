@@ -47,6 +47,7 @@ test('ssh_exec uses an enrolled endpoint and preserves separate, redacted output
     assert.equal(options.signal.aborted, false)
     return { stdout: 'LISTEN', stderr: 'token=fixture-secret', exitCode: 1, truncated: true }
   } } })
+  assert.deepEqual(exec.output.schema.properties.exitCode, { oneOf: [{ type: 'integer' }, { type: 'null' }] })
   const { executionId, ...result } = await exec.execute({ hostId, command, timeoutMs: 5000, deploymentId: 'deploy-1' }, caller)
   assert.match(executionId, /^[a-f0-9-]{36}$/)
   assert.deepEqual(result, { success: false, stdout: 'LISTEN', stderr: 'token=[REDACTED]', exitCode: 1, truncated: true })
@@ -117,6 +118,7 @@ test('ssh_upload sends binary bytes in chunks and reports the exact completed tr
     assert.equal(options.port, 2222)
     return fake.upload(request, options)
   } } })
+  assert.equal(Object.hasOwn(upload.output.schema.properties.bytesTransferred, 'minimum'), false)
   const { executionId, ...result } = await upload.execute({ hostId, localPath, remotePath, instanceId: 'instance-1' }, caller)
   assert.match(executionId, /^[a-f0-9-]{36}$/)
   assert.deepEqual(result, { success: true, remotePath, bytesTransferred: data.length })

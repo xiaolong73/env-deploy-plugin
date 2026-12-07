@@ -81,8 +81,15 @@ export function registerSshExecTool(ctx, ssh) {
       schema: {
         type: 'object', additionalProperties: false,
         required: ['executionId', 'success', 'stdout', 'stderr', 'exitCode', 'truncated'],
-        properties: { ...resultFields, stdout: textField, stderr: textField, exitCode: { type: ['integer', 'null'] },
-          truncated: { type: 'boolean' }, ...errorField },
+        properties: {
+          ...resultFields,
+          stdout: textField,
+          stderr: textField,
+          // DSH accepts oneOf for nullable fields in tool output schemas.
+          exitCode: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
+          truncated: { type: 'boolean' },
+          ...errorField,
+        },
       },
       render,
       presentationMeta: ({ hostId, stage }, { exitCode }) => stage === 'inspect'
@@ -131,7 +138,7 @@ export function registerSshUploadTool(ctx, ssh, inspectLocalUpload) {
       schema: {
         type: 'object', additionalProperties: false,
         required: ['executionId', 'success', 'remotePath', 'bytesTransferred'],
-        properties: { ...resultFields, remotePath: textField, bytesTransferred: { type: 'integer', minimum: 0 }, ...errorField },
+        properties: { ...resultFields, remotePath: textField, bytesTransferred: { type: 'integer', description: 'SFTP 已确认写入的字节数。' }, ...errorField },
       },
       render,
     },
