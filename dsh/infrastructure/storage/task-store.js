@@ -7,12 +7,20 @@ import {
   APPROVAL_STEPS, assertTransition, EVENT_TYPES, isTaskId,
   STEP_IDS, STEP_STATUSES, TASK_CONTRACT_VERSION, TASK_MODES, TASK_STATUSES,
 } from '../../domain/contract.js'
+import { updateWorkbenchData, validateWorkbenchSessionId, WORKBENCH_SCHEMA_VERSION } from '../../domain/workbench-session.js'
 
 const scriptName = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
 const logName = /^[A-Za-z0-9][A-Za-z0-9_.-]*\.log$/
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 const schema = `
+CREATE TABLE IF NOT EXISTS workbench_sessions (
+  session_id TEXT PRIMARY KEY,
+  schema_version INTEGER NOT NULL,
+  revision INTEGER NOT NULL,
+  snapshot_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY,
   mode TEXT NOT NULL,
@@ -183,6 +191,10 @@ export function openTaskStore({ directory, clock = () => new Date() }) {
   const now = () => clock().toISOString()
   let closed = false
   const statements = {
+    getWorkbench: db.prepare('SELECT * FROM workbench_sessions WHERE session_id = ?'),
+    putWorkbench: db.prepare(`INSERT INTO workbench_sessions (session_id, schema_version, revision, snapshot_json, updated_at)
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET revision = excluded.revision,
+      snapshot_json = excluded.snapshot_json, updated_at = excluded.updated_at`),
     insertTask: db.prepare(`INSERT INTO tasks (id, mode, model, status, approval, plan_version, plan_json, runtime_json, step_statuses_json, version, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`),
     getTask: db.prepare('SELECT * FROM tasks WHERE id = ?'),
@@ -243,6 +255,36 @@ export function openTaskStore({ directory, clock = () => new Date() }) {
   const store = {
     directory,
     taskDirectory: (id) => join(deployments, id),
+
+    getWorkbench(sessionId) {
+      validateWorkbenchSessionId(sessionId)
+      const row = statements.getWorkbench.get(sessionId)
+      if (!row) return null
+      if (row.schema_version !== WORKBENCH_SCHEMA_VERSION) throw new Error('工作台快照的格式版本不受支持。')
+      return { ...JSON.parse(row.snapshot_json), schemaVersion: row.schema_version, sessionId,
+        revision: row.revision, updatedAt: row.updated_at }
+    },
+
+    updateWorkbench(sessionId, patch, expectedRevision) {
+      validateWorkbenchSessionId(sessionId)
+      if (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0)) {
+        throw new Error('工作台快照版本须为非负整数。')
+      }
+      return transaction(() => {
+        const row = statements.getWorkbench.get(sessionId)
+        if (row && row.schema_version !== WORKBENCH_SCHEMA_VERSION) throw new Error('工作台快照的格式版本不受支持。')
+        const revision = row?.revision ?? 0
+        if (expectedRevision !== undefined && expectedRevision !== revision) {
+          throw Object.assign(new Error('工作台已被其他写入方更新，请重新读取。'), { statusCode: 409 })
+        }
+        const data = updateWorkbenchData(row ? JSON.parse(row.snapshot_json) : { machines: {} }, patch)
+        const serialized = JSON.stringify(data)
+        if (row?.snapshot_json === serialized) return store.getWorkbench(sessionId)
+        const updatedAt = now()
+        statements.putWorkbench.run(sessionId, WORKBENCH_SCHEMA_VERSION, revision + 1, serialized, updatedAt)
+        return { ...data, schemaVersion: WORKBENCH_SCHEMA_VERSION, sessionId, revision: revision + 1, updatedAt }
+      })
+    },
 
     createTask({ id = `task-${randomUUID()}`, mode, model, status = 'planning', plan = null, runtime = null, stepStatuses = {}, planVersion, logWatch } = {}) {
       if (typeof id !== 'string' || !isTaskId(id)) throw new Error('任务 ID 需为小写字母、数字或中划线，最长 64 个字符。')

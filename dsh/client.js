@@ -215,13 +215,15 @@ window.__ModuleLoader__.load({
 
     function latestOperations(entries, calls) {
       let machines
+      let legacyMachines
+      let workbenchRevision
       let delivery
       let batchDelivery
       let probe
       let logView
       let runView
       let sshLogin
-      for (let index = entries.length - 1; index >= 0 && (!machines || !delivery || !batchDelivery || !probe || !logView || !runView || !sshLogin); index--) {
+      for (let index = entries.length - 1; index >= 0; index--) {
         const event = entries[index].event
         if (event?.type !== 'tool/result' || event.data.message.isError) continue
         const run = event.data.meta?.modelDeploymentRunView
@@ -230,9 +232,13 @@ window.__ModuleLoader__.load({
         if (!runView && typeof run?.viewId === 'string') runView = { seq: event.seq, viewId: run.viewId }
         const view = !logView && toolPayload(event.data, calls, 'watch_deployment_logs', 'modelDeploymentLogView')
         if (view?.taskId && view.viewKey && Array.isArray(view.sources)) logView = { seq: event.seq, view }
-        const machineList = !machines && toolPayload(event.data, calls, 'record_ascend_machines', 'modelDeploymentMachines')
-        if (!machines && machineList?.source === 'user' && machineList.machines?.length) {
-          machines = { seq: event.seq, startedAt: event.time, items: machineList.machines }
+        const machineList = toolPayload(event.data, calls, 'record_ascend_machines', 'modelDeploymentMachines')
+        const revision = event.data.meta?.modelDeploymentWorkbenchRevision ?? machineList?.workbenchRevision
+        if (Number.isInteger(revision)) workbenchRevision = Math.max(workbenchRevision ?? 0, revision)
+        if (machineList?.source === 'user' && machineList.machines?.length) {
+          const record = { seq: event.seq, items: machineList.machines, revision }
+          if (revision === undefined) legacyMachines ??= record
+          else if ((machines?.revision ?? 0) < revision) machines = record
         }
         const detected = !probe && probeResult(event.data, calls)
         if (detected?.mode === 'probe' && Array.isArray(detected.machines)
@@ -250,7 +256,17 @@ window.__ModuleLoader__.load({
           }
         }
       }
-      return { machines, delivery, batchDelivery, probe, logView, runView, sshLogin }
+      return { machines, legacyMachines, workbenchRevision, delivery, batchDelivery, probe, logView, runView, sshLogin }
+    }
+
+    function workbenchMachines(legacy, machines, saved, sshLogin) {
+      const current = saved && saved.revision >= (machines?.revision ?? 0) ? Object.values(saved.machines) : machines?.items
+      if (!legacy) return current?.length ? current : sshLogin?.items
+      if (!current?.length) return legacy.items
+      const key = (machine) => machine.id ?? `m-${machine.target.toLowerCase()}`
+      const merged = new Map(legacy.items.map((machine) => [key(machine), machine]))
+      for (const machine of current) merged.set(key(machine), { ...merged.get(key(machine)), ...machine })
+      return [...merged.values()]
     }
 
     function probeStage(name, args, task) {
@@ -368,7 +384,11 @@ window.__ModuleLoader__.load({
           // The sidebar body slot injects tabInfo, not a top-level sessionId.
           const sessionId = useSyncExternalStore(subscribeCurrent, currentSessionId)
           const state = useSyncExternalStore(subscribe, () => sessions.get(sessionId))
-          const { official: latestOfficial, real: latestReal, single, preview, registration, machines, probe, inventory, probeActivity, prepareProbeActivity, delivery, batchDelivery, scripts, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore } = state ?? {}
+          const [persisted, setPersisted] = useState(undefined)
+          const saved = persisted?.sessionId === sessionId ? persisted : undefined
+          const { official: latestOfficial, real: latestReal, single, preview: recentPreview, registration: recentRegistration, machines, legacyMachines, probe, inventory, probeActivity, prepareProbeActivity, delivery, batchDelivery, scripts, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore, workbenchRevision } = state ?? {}
+          const preview = recentPreview ?? (saved?.draftPlan && { ...saved.draftPlan, seq: saved.lastSelection === 'draftPlan' ? 0 : -1 })
+          const registration = recentRegistration ?? (saved?.model && { ...saved.model, seq: saved.lastSelection === 'draftPlan' ? -1 : 0 })
           const realContext = latestReal && { seq: latestReal.seq, model: latestReal.task.model }
           const context = [realContext, preview, latestOfficial, registration, single]
             .filter((item) => item?.model).sort((left, right) => right.seq - left.seq)[0]
@@ -399,11 +419,30 @@ window.__ModuleLoader__.load({
             return () => { cancelled = true; clearTimeout(timer) }
           }, [])
           useEffect(() => {
+            if (!sessionId) return
+            const controller = new AbortController()
+            const url = new URL('model-deployment/workbench-session', document.baseURI)
+            url.searchParams.set('sessionId', sessionId)
+            fetch(url, { signal: controller.signal, cache: 'no-store' })
+              .then((response) => response.ok ? response.json() : undefined)
+              .then((data) => {
+                const snapshot = data?.snapshot
+                if (controller.signal.aborted || !snapshot || snapshot.sessionId !== sessionId || snapshot.schemaVersion !== 1
+                  || !Number.isInteger(snapshot.revision) || snapshot.revision < (workbenchRevision ?? 1) || !snapshot.machines) return
+                setPersisted(snapshot)
+              })
+              .catch(() => {})
+            return () => controller.abort()
+          }, [sessionId, workbenchRevision])
+          useEffect(() => {
             const origin = window.location.origin
             const send = () => {
               const target = frame.current?.contentWindow
               target?.postMessage({
                 type: 'model-deployment:session',
+                schemaVersion: 1,
+                sessionId,
+                revision: Math.max(saved?.revision ?? 0, workbenchRevision ?? 0),
                 sessionConnected: Boolean(sessionId),
                 realTask: real?.task,
                 planPreview: !real?.task.plan && draft ? { seq: draft.seq, plan: draft.plan } : undefined,
@@ -414,7 +453,7 @@ window.__ModuleLoader__.load({
                 runView: runView?.viewId,
                 singleDeployment: activeSingle,
                 official, model, tutorial: registration?.model === model ? registration?.tutorial : undefined,
-                machines: machines?.items ?? sshLogin?.items,
+                machines: workbenchMachines(legacyMachines, machines, saved, sshLogin),
                 sshConnectionRevision: sshLogin?.seq,
                 probe: probe?.items,
                 machineProbes: inventory && [...inventory.values()].sort((left, right) => right.seq - left.seq).map(({ machine }) => machine),
@@ -450,7 +489,7 @@ window.__ModuleLoader__.load({
               sendSession.current = undefined
               window.removeEventListener('message', onReady)
             }
-          }, [sessionId, state])
+          }, [sessionId, state, saved])
 
           if (!ready) {
             return createElement('div', { style: { padding: '14px', fontSize: '12px', opacity: 0.65 } }, '正在加载部署工作台…')
@@ -523,7 +562,9 @@ window.__ModuleLoader__.load({
               const preview = latestPreview(candidates, calls, previous.preview, replacing || change?.kind === 'prepend', hasMore, firstSeq)
               const official = merge(latestOfficialSelection(candidates, calls), previous.official)
               const registration = merge(latestModelRegistration(candidates, calls), previous.registration)
-              const machines = merge(operations.machines, previous.machines)
+              const machines = (operations.machines?.revision ?? 0) > (previous.machines?.revision ?? 0) ? operations.machines : previous.machines
+              const legacyMachines = merge(operations.legacyMachines, previous.legacyMachines)
+              const workbenchRevision = Math.max(operations.workbenchRevision ?? 0, previous.workbenchRevision ?? 0)
               const probe = merge(operations.probe, previous.probe)
               const { probeActivity, prepareProbeActivity } = latestProbeActivity(entries, calls, real?.task)
               const delivery = merge(operations.delivery, previous.delivery)
@@ -539,8 +580,9 @@ window.__ModuleLoader__.load({
               const progress = deliveryProgress(entries, delivery)
               const taskDelivery = deliveryProgress(entries, undefined, true)
               if (hasMore === previous.hasMore && oldestSeq === previous.oldestSeq && probe === previous.probe && inventory === previous.inventory && probeActivity === previous.probeActivity && prepareProbeActivity === previous.prepareProbeActivity && taskDelivery === previous.taskDelivery && planApproval === previous.planApproval && batchDelivery === previous.batchDelivery && real === previous.real && single === previous.single && runView === previous.runView && sshLogin === previous.sshLogin && logView === previous.logView && official === previous.official && machines === previous.machines
-                && preview === previous.preview && registration === previous.registration && delivery === previous.delivery && scripts === previous.scripts && progress === previous.progress) return
-              if (hasMore || official || real || single || preview || registration || machines || probe || inventory || probeActivity || prepareProbeActivity || delivery || batchDelivery || scripts || logView || runView || sshLogin || progress || planApproval || taskDelivery) sessions.set(sessionId, { official, real, single, preview, registration, machines, probe, inventory, probeActivity, prepareProbeActivity, delivery, batchDelivery, scripts, batches, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore, oldestSeq })
+                && preview === previous.preview && registration === previous.registration && delivery === previous.delivery && scripts === previous.scripts && progress === previous.progress
+                && workbenchRevision === previous.workbenchRevision && legacyMachines === previous.legacyMachines) return
+              if (hasMore || official || real || single || preview || registration || machines || legacyMachines || probe || inventory || probeActivity || prepareProbeActivity || delivery || batchDelivery || scripts || logView || runView || sshLogin || progress || planApproval || taskDelivery || workbenchRevision) sessions.set(sessionId, { official, real, single, preview, registration, machines, legacyMachines, probe, inventory, probeActivity, prepareProbeActivity, delivery, batchDelivery, scripts, batches, progress, logView, runView, sshLogin, planApproval, taskDelivery, hasMore, oldestSeq, workbenchRevision })
               else sessions.delete(sessionId)
               for (const listener of listeners) listener()
             }

@@ -1,4 +1,5 @@
 import { deploymentModelId } from '../domain/deployment-plan.js'
+import { validateWorkbenchModel } from '../domain/workbench-session.js'
 
 const tutorialSchema = {
   type: 'object', required: ['title'], additionalProperties: false,
@@ -8,7 +9,7 @@ const tutorialSchema = {
   },
 }
 
-export function registerModelInfoTool(ctx) {
+export function registerModelInfoTool(ctx, updateWorkbench) {
   return ctx.tools.register({
     name: 'record_ascend_model',
     description: '在当前会话的部署总览登记目标模型和用户提供的教程来源。登记只保存已知输入。补充或更换教程时，传相同的模型 ID 和最新教程。',
@@ -20,21 +21,19 @@ export function registerModelInfoTool(ctx) {
       },
     },
     output: {
-      schema: { type: 'object', required: ['model'], properties: { model: { type: 'string' }, tutorial: tutorialSchema } },
+      schema: { type: 'object', required: ['model'], properties: {
+        model: { type: 'string' }, tutorial: tutorialSchema, workbenchRevision: { type: 'integer' },
+      } },
       render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }],
-      presentationMeta: (_args, result) => ({ modelDeploymentModel: result }),
+      presentationMeta: (_args, result) => ({ modelDeploymentModel: result,
+        ...(result.workbenchRevision !== undefined && { modelDeploymentWorkbenchRevision: result.workbenchRevision }) }),
     },
-    execute({ model, tutorial }, { agent }) {
+    execute(args, { agent, signal }) {
       if (!agent?.session?.id) throw new Error('请在 DSH 会话中登记待部署模型。')
-      if (typeof model !== 'string' || !deploymentModelId.test(model)) throw new Error('请提供有效的目标模型 ID。')
-      if (tutorial === undefined) return { model }
-      const title = typeof tutorial?.title === 'string' ? tutorial.title.trim() : ''
-      if (!title || title.length > 160 || /[\x00-\x1f\x7f]/.test(title)) throw new Error('请提供教程的简短标题。')
-      if (tutorial.url === undefined) return { model, tutorial: { title } }
-      const url = typeof tutorial.url === 'string' && tutorial.url.length <= 2048 && /^https?:\/\//i.test(tutorial.url) &&
-        !/[\x00-\x20\x7f]/.test(tutorial.url) ? URL.parse(tutorial.url) : null
-      if (!url || url.username || url.password) throw new Error('请提供不含凭据的 HTTP 或 HTTPS 教程链接。')
-      return { model, tutorial: { title, url: url.href } }
+      const model = validateWorkbenchModel(args)
+      return updateWorkbench ? updateWorkbench(agent.session.id, { model }, signal).then((snapshot) => ({
+        ...snapshot.model, workbenchRevision: snapshot.revision,
+      })) : model
     },
   })
 }

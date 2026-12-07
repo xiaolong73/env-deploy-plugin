@@ -16,6 +16,8 @@ import { deploymentRunsResource } from './infrastructure/http/single-node-run-vi
 import { registerMachineConnectionsTool, registerMachineInfoTool } from './tools/machine-info.js'
 import { registerModelInfoTool } from './tools/model-info.js'
 import { createDeploymentTaskService } from './service/deployment-task.js'
+import { createWorkbenchService } from './service/workbench-session.js'
+import { workbenchSessionResource } from './infrastructure/http/workbench-session-resource.js'
 import { createLocalTaskClient, requestTaskService } from './infrastructure/http/task-client.js'
 import { createTaskRuntime } from './infrastructure/http/task-service.js'
 import { registerDeploymentTaskTool } from './tools/deployment-task-tool.js'
@@ -116,18 +118,19 @@ export async function apply(ctx) {
   ctx.effect(() => () => ssh.dispose())
   const { dispose: _dispose, listConnections, registerConnection, ...sshOperations } = ssh
   ctx.provide('modelDeploymentSsh', Object.freeze(sshOperations))
-  ctx.effect(() => registerSshLoginTool(ctx, registerConnection))
   const metrics = createMetricsSampler({ run: ssh.run })
   ctx.effect(() => () => metrics.clear())
   registerAscendTool(ctx, lookupDeployment)
   ctx.effect(() => registerOfficialScriptTool(ctx, lookupDeployment))
   const taskClient = await setupTaskClient(ctx, ssh.stream)
+  const workbench = createWorkbenchService(taskClient)
   const deploymentTasks = createDeploymentTaskService({ request: taskClient, lookup: lookupDeployment })
-  ctx.effect(() => registerModelInfoTool(ctx))
-  ctx.effect(() => registerDeploymentPreviewTool(ctx))
+  ctx.effect(() => registerSshLoginTool(ctx, registerConnection, workbench.update))
+  ctx.effect(() => registerModelInfoTool(ctx, workbench.update))
+  ctx.effect(() => registerDeploymentPreviewTool(ctx, workbench.update))
   ctx.effect(() => registerAscendMockTool(ctx))
   ctx.effect(() => registerAscendLogTool(ctx))
-  ctx.effect(() => registerMachineInfoTool(ctx))
+  ctx.effect(() => registerMachineInfoTool(ctx, workbench.update))
   ctx.effect(() => registerMachineConnectionsTool(ctx, listConnections))
   ctx.effect(() => registerScriptPreviewTool(ctx))
   ctx.effect(() => registerRealLogQuery(ctx, taskClient))
@@ -155,6 +158,10 @@ export async function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: `${route}/ssh-connections`, auth: 'required',
     resource: ownerResource(ctx.connection, sshConnectionsResource(listConnections)),
+  }))
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: `${route}/workbench-session`, auth: 'required',
+    resource: ownerResource(ctx.connection, workbenchSessionResource(workbench.read)),
   }))
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',

@@ -66,6 +66,15 @@ export function createTaskRuntime({ store, stream }) {
       const url = new URL(request.url ?? '/', 'http://localhost')
       if (url.pathname === '/health') return json(200, { ok: true, contractVersion: TASK_CONTRACT_VERSION })
       const segments = url.pathname.split('/').filter(Boolean)
+      if (segments[0] === 'workbench-sessions' && segments.length === 2) {
+        const sessionId = decodeURIComponent(segments[1])
+        if (request.method === 'GET') return json(200, { snapshot: store.getWorkbench(sessionId) })
+        if (request.method === 'PATCH') {
+          const { patch, expectedRevision } = await readBody()
+          return json(200, { snapshot: store.updateWorkbench(sessionId, patch, expectedRevision) })
+        }
+        return json(405, { error: '请使用 GET 或 PATCH。' })
+      }
       if (url.pathname === '/log-watches' && request.method === 'POST') {
         const { model, owner, sources: input } = await readBody()
         if (typeof owner !== 'string' || !owner.trim()) throw new Error('日志任务需要会话 ID。')
@@ -179,9 +188,10 @@ export function createTaskService({ store, token = process.env.DSH_DEPLOY_TOKEN,
     const url = new URL(request.url ?? '/', 'http://localhost')
     if (url.pathname !== '/health') {
       if (!authorized(request, token)) return json(401, { error: '缺少有效的访问令牌。' })
-      const [, , action] = url.pathname.split('/').filter(Boolean)
-      const logEndpoint = url.pathname === '/log-watches' || ['log-view', 'stop-log-watch'].includes(action) || (action === 'logs' && request.method === 'GET')
-      if (logEndpoint && !token) {
+      const [resource, , action] = url.pathname.split('/').filter(Boolean)
+      const privateEndpoint = resource === 'workbench-sessions' || url.pathname === '/log-watches'
+        || ['log-view', 'stop-log-watch'].includes(action) || (action === 'logs' && request.method === 'GET')
+      if (privateEndpoint && !token) {
         const hostname = new URL(`http://${request.headers.host}`).hostname.replace(/^\[|\]$/g, '')
         if ((hostname !== 'localhost' && !(isIP(hostname) && loopback(hostname))) || request.headers.origin) {
           return json(403, { error: '请通过本机任务服务或配置访问令牌。' })

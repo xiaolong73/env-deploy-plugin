@@ -2,6 +2,12 @@
 
 本文件冻结部署服务、Agent 工具和工作台共用的任务数据形状。实现位于 `dsh/domain/contract.js`、`dsh/infrastructure/storage/task-store.js` 和 `dsh/infrastructure/http/task-service.js`，测试位于 `test/`。
 
+## 工作台会话快照
+
+`workbench_sessions` 在任务服务的 SQLite 中按 DSH `sessionId` 保存 JSON。快照包含 `schemaVersion`、`revision`、`updatedAt`，以及按稳定 ID 索引的 `machines`、可选的 `model` 和 `draftPlan`。`lastSelection` 用于会话重开时恢复上次登记的模型或方案。
+
+工具调用通过内部 `PATCH /workbench-sessions/:sessionId` 提交 `patch`。服务在单个事务内合并字段、校验并写入。相同内容返回原版本，携带过期 `expectedRevision` 时返回 409。工作台通过宿主的认证路由 `GET /model-deployment/workbench-session?sessionId=…` 读取 `{ snapshot }`，首次登记前返回 `null`。脚本、运行记录、日志和实时指标沿用各自的数据源。
+
 ## 版本与兼容
 
 - `TASK_CONTRACT_VERSION = 1`。任务快照和每个事件都带该字段。

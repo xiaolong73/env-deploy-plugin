@@ -1,7 +1,7 @@
-import { deploymentModelId, deploymentPreviewSchema, validateDeploymentPreview } from '../domain/deployment-plan.js'
-import { validAscendVersion } from '../shared/ascend-versions.js'
+import { deploymentModelId, deploymentPreviewSchema } from '../domain/deployment-plan.js'
+import { validateWorkbenchPreview } from '../domain/workbench-session.js'
 
-export function registerDeploymentPreviewTool(ctx) {
+export function registerDeploymentPreviewTool(ctx, updateWorkbench) {
   return ctx.tools.register({
     name: 'record_ascend_deployment_plan',
     description: '把对话中已整理的部署方案同步到总览。每次填写当前已知参数。只更新镜像、权重等摘要时可省略 nodes 以保留同一方案的拓扑；变更拓扑时同时提交完整节点及链路。仅供审阅。',
@@ -17,15 +17,16 @@ export function registerDeploymentPreviewTool(ctx) {
     output: {
       schema: { type: 'object', additionalProperties: true },
       render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }],
-      presentationMeta: (_args, result) => ({ modelDeploymentPreview: result }),
+      presentationMeta: (_args, result) => ({ modelDeploymentPreview: result,
+        ...(result.workbenchRevision !== undefined && { modelDeploymentWorkbenchRevision: result.workbenchRevision }) }),
     },
-    execute({ model, version, section, plan }, { agent }) {
+    execute(args, { agent, signal }) {
       if (!agent?.session?.id) throw new Error('请在 DSH 会话中登记方案预览。')
-      if (typeof model !== 'string' || !deploymentModelId.test(model) || typeof version !== 'string' || !validAscendVersion(version)
-        || typeof section !== 'string' || !section.trim() || section.length > 253 || /[\x00-\x1f\x7f]/.test(section)) {
-        throw new Error('请提供有效的模型 ID、官方文档版本和所选章节 ID。')
-      }
-      return { model, version, section: section.trim(), plan: validateDeploymentPreview(plan), ...(plan.nodes === undefined && { retainTopology: true }) }
+      const draftPlan = validateWorkbenchPreview(args)
+      return updateWorkbench ? updateWorkbench(agent.session.id, { draftPlan }, signal).then((snapshot) => ({
+        ...snapshot.draftPlan, workbenchRevision: snapshot.revision,
+        ...(draftPlan.retainTopology && { retainTopology: true }),
+      })) : draftPlan
     },
   })
 }

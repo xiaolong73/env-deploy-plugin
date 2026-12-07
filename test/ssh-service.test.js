@@ -87,7 +87,7 @@ test('SSH 登录工具仅接受单台机器的结构化参数并隐藏结果中�
   })
   assert.equal(tool.name, 'connect_ascend_ssh')
   assert.equal(tool.parameters.additionalProperties, false)
-  assert.deepEqual(Object.keys(tool.parameters.properties), ['hostname', 'port', 'username', 'password', 'privateKey'])
+  assert.deepEqual(Object.keys(tool.parameters.properties), ['machineId', 'hostname', 'port', 'username', 'password', 'privateKey'])
   const ready = await tool.execute({ hostname, username, password }, caller)
   assert.deepEqual(ready, { status: 'ready', machines: [machine], failed: [] })
   assert.ok(!JSON.stringify(tool.output.presentationMeta(null, ready)).includes(password))

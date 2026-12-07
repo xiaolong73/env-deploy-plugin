@@ -13,7 +13,7 @@ const slotProps = { t: (label) => label, hooks: { tabInfo() {} } }
 const result = (seq, meta, message = {}) => ({ event: { seq, type: 'tool/result', data: { message, meta } } })
 const call = (seq, name, args, callId = String(seq)) => ({ event: { seq, type: 'tool/call', data: { name, callId, arguments: JSON.stringify(args) } } })
 
-function mount(repos) {
+function mount(repos, fetch = async () => ({ ok: false })) {
   let selected = repos.keys().next().value
   let registration
   let loginView
@@ -23,8 +23,10 @@ function mount(repos) {
   let onMessage
   let effectIndex = 0
   let refIndex = 0
+  let stateIndex = 0
   const effects = []
   const refs = []
+  const states = []
   const output = []
   const frame = { postMessage: (data) => output.push(data) }
   const window = { location: { origin: 'http://localhost' }, addEventListener: (_name, fn) => { onMessage = fn }, removeEventListener() {},
@@ -42,12 +44,16 @@ function mount(repos) {
         const index = refIndex++
         return refs[index] ??= { current: value === null ? { contentWindow: frame } : value }
       },
-      useState: (value) => [typeof value === 'boolean' ? true : value, () => {}],
+      useState: (value) => {
+        const index = stateIndex++
+        if (!(index in states)) states[index] = typeof value === 'boolean' ? true : value
+        return [states[index], (next) => { states[index] = next }]
+      },
       useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
     })) } },
   }
   runInNewContext(client, { window, document: { baseURI: 'http://localhost/' }, URL,
-    fetch: async () => ({ ok: false }), AbortController, setTimeout, clearTimeout })
+    fetch, AbortController, setTimeout, clearTimeout })
   const current = { getSnapshot: () => ({ key: selected }), subscribe: (fn) => { onSelect = fn; return () => {} } }
   plugin.apply({ effect: (setup) => setup(), locale: { register() {}, bind: () => (key) => key },
     sidebarRightTabs: { register() {} }, slots: { inject: (_name, cb) => cb(), register: ({ name }, component) => {
@@ -63,7 +69,7 @@ function mount(repos) {
       onEvent()
     } } } }) },
   })
-  const render = () => { effectIndex = 0; refIndex = 0; return registration(slotProps) }
+  const render = () => { effectIndex = 0; refIndex = 0; stateIndex = 0; return registration(slotProps) }
   return {
     select(key) { selected = key; onSelect() },
     change(snapshot) { repos.set(selected, snapshot); onEvent() },
@@ -95,6 +101,44 @@ test('侧栏不依赖不存在的 sessionId 属性，并向工作台发送当前
   panel.select(undefined)
   assert.equal(panel.render().sessionConnected, false)
   assert.equal(panel.render().model, undefined)
+})
+
+test('侧栏恢复已保存的数据，补丁保留旧清单，并忽略切换会话前的响应', async () => {
+  const legacy = result(1, { modelDeploymentMachines: { source: 'user', machines: [{ target: 'a' }, { target: 'b' }] } })
+  const requests = []
+  const panel = mount(new Map([['first', { entries: [legacy] }], ['second', { entries: [] }]]), (url, options) => {
+    if (!url.pathname.endsWith('/workbench-session')) return Promise.resolve({ ok: false })
+    return new Promise((resolve) => requests.push({ id: url.searchParams.get('sessionId'), signal: options.signal, resolve }))
+  })
+  const finish = async ({ id, resolve }, snapshot) => {
+    resolve({ ok: true, json: async () => ({ snapshot: { sessionId: id, schemaVersion: 1, ...snapshot } }) })
+    await new Promise((done) => setImmediate(done))
+  }
+
+  assert.equal(panel.render().machines.length, 2)
+  await finish(requests[0], { revision: 1, machines: { 'm-a': { id: 'm-a', target: 'a', npuCount: 8 } } })
+  assert.deepEqual(Array.from(panel.renderLive().machines, ({ target, npuCount }) => [target, npuCount]), [['a', 8], ['b', undefined]])
+
+  const login = result(2, { modelDeploymentWorkbenchRevision: 2 })
+  panel.change({ entries: [legacy, login], change: { kind: 'append', entries: [login] } })
+  assert.equal(panel.renderLive().revision, 2)
+  panel.select('second')
+  assert.equal(panel.renderLive().machines, undefined)
+  assert.equal(requests[1].signal.aborted, true)
+  await finish(requests[1], { revision: 2, machines: { 'm-z': { target: 'z' } } })
+  assert.equal(panel.renderLive().machines, undefined)
+
+  const tutorial = { title: '本地教程' }
+  const plan = { nodes: [{ target: 'c', role: 'colocated' }], links: [] }
+  await finish(requests[2], { revision: 4, machines: { 'm-c': { target: 'c' } }, model: { model: 'Qwen', tutorial },
+    draftPlan: { model: 'Qwen', version: 'v0.30.0', section: 'a3', plan }, lastSelection: 'draftPlan' })
+  const snapshot = panel.renderLive()
+  assert.equal(snapshot.sessionId, 'second')
+  assert.equal(snapshot.revision, 4)
+  assert.equal(snapshot.machines[0].target, 'c')
+  assert.equal(snapshot.model, 'Qwen')
+  assert.deepEqual(snapshot.tutorial, tutorial)
+  assert.deepEqual(snapshot.planPreview.plan, plan)
 })
 
 test('SSH 登录视图只显示状态，连接完成通知机器工作台刷新', () => {
