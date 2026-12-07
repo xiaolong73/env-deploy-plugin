@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { readOnlySshInspection } from '../domain/ssh-inspection.js'
 import { remoteUploadFile } from '../domain/upload-path.js'
 import { registeredSshEndpoint, safeSshOutput } from '../service/ssh-operations.js'
 
@@ -43,11 +44,18 @@ function withDeadline(signal, ms) {
   return signal ? AbortSignal.any([signal, deadline]) : deadline
 }
 
-async function approveOperation(ctx, ssh, toolName, args, { agent, callId, signal }, reason, preflight) {
+async function operationEndpoint(ssh, args, { agent, signal }) {
   if (!agent?.session?.id) throw new Error('请在 DSH 对话中使用 SSH 工具。')
   signal?.throwIfAborted()
   const correlation = approvalContext(args)
-  const { target, hostname, username, port } = await registeredSshEndpoint(ssh, args.hostId)
+  const endpoint = await registeredSshEndpoint(ssh, args.hostId)
+  signal?.throwIfAborted()
+  return { ...endpoint, correlation }
+}
+
+async function approveOperation(ctx, ssh, toolName, args, caller, reason, preflight) {
+  const { agent, callId, signal } = caller
+  const { target, hostname, username, port, correlation } = await operationEndpoint(ssh, args, caller)
   const prepared = await preflight?.()
   signal?.throwIfAborted()
   const answer = await ctx.approval.request({ agent, callId, signal, toolName,
@@ -66,12 +74,12 @@ export function registerSshExecTool(ctx, ssh) {
   const name = 'ssh_exec'
   return ctx.tools.register({
     name,
-    description: '在已登记的 SSH 机器上执行一条短时、非交互命令，适合检查环境、进程、监听端口和查询短段日志。经一次 DSH 审批。连接由插件管理。正式部署脚本使用专用部署工具。',
+    description: '在已登记的 SSH 机器上执行短时、非交互命令。填写 stage: inspect 时，受支持的只读机器状态查询直接执行，其他命令走 DSH 审批。连接由插件管理。',
     parameters: {
       type: 'object', required: ['hostId', 'command'], additionalProperties: false,
       properties: {
         hostId,
-        command: { type: 'string', minLength: 1, maxLength: commandBytes, description: '交给远端登录 Shell 的命令，可包含管道或多行检查。' },
+        command: { type: 'string', minLength: 1, maxLength: commandBytes, description: '免审批探测可用 hostname、npu-smi info、ip -4 route get、free -h、df -hP、ss -ltn 等标准查询，或用 && 连接多个受支持的查询。' },
         timeoutMs: { type: 'integer', minimum: 1000, maximum: maxExecTimeoutMs, description: '连接和执行的超时毫秒数，默认 25000。' },
         stage: { type: 'string', enum: ['inspect'], description: '用于机器探测时填写 inspect，将探测活动同步到工作台。' },
         ...context,
@@ -106,9 +114,12 @@ export function registerSshExecTool(ctx, ssh) {
         if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > maxExecTimeoutMs) {
           throw new Error('SSH 命令超时须为 1000–120000 毫秒。')
         }
-        const { target, port } = await approveOperation(ctx, ssh, name, args, caller, (endpoint) =>
-          `在 ${endpoint} 执行非交互命令 ${JSON.stringify(safeSshOutput(command))}。超时 ${timeoutMs} 毫秒。`)
-        const { stdout, stderr, exitCode, truncated } = await ssh.runDetailed(target, command, {
+        const inspection = stage === 'inspect' ? readOnlySshInspection(command) : null
+        const { target, port } = inspection
+          ? await operationEndpoint(ssh, args, caller)
+          : await approveOperation(ctx, ssh, name, args, caller, (endpoint) =>
+            `在 ${endpoint} 执行非交互命令 ${JSON.stringify(safeSshOutput(command))}。超时 ${timeoutMs} 毫秒。`)
+        const { stdout, stderr, exitCode, truncated } = await ssh.runDetailed(target, inspection ?? command, {
           port, timeout: timeoutMs, signal: withDeadline(caller.signal, timeoutMs),
         })
         return { executionId, success: exitCode === 0, stdout: safeSshOutput(stdout), stderr: safeSshOutput(stderr), exitCode, truncated,

@@ -18,7 +18,7 @@ description: 通过 SSH 直接探测 Ascend 机器、核对 NPU、网卡、磁�
 
 ## 步骤 1 环境检查
 
-在每台已接入的 Linux 宿主机上，使用该机器的 `target` 作为 `ssh_exec` 的 `hostId`，传 `stage: inspect`。同一台机器的相关只读命令可合并为一次调用。实际执行前把示例中的地址、路径、镜像和端口替换成本次部署的值。尚未确定的项目标为待确认。
+在每台已接入的 Linux 宿主机上，使用该机器的 `target` 作为 `ssh_exec` 的 `hostId`，传 `stage: inspect`。插件识别本节支持的只读状态命令，Agent 可直接执行。同一台机器有多个独立检查时可分别调用，连接会复用。实际执行前把示例中的地址、路径、镜像和端口替换成本次部署的值。尚未确定的项目标为待确认。
 
 ### 1. 确认业务私网 IP 和实际出接口
 
@@ -47,8 +47,8 @@ description: 通过 SSH 直接探测 Ascend 机器、核对 NPU、网卡、磁�
 
 ### 运行 SSH 检查命令
 
-1. 从 `list_ascend_ssh_connections` 或 `connect_ascend_ssh` 获取已登记的 `target`，作为 `ssh_exec` 的 `hostId`。P/D 节点各自使用对应的目标。按当前请求选择短时、前台运行的 `command`，需要显示探测活动时传 `stage: inspect`。每次调用由 DSH 审批一次，连接由插件管理。
-2. 可在一次调用中提交同一台机器上相关的多行检查。使用独立标签保留每项输出和退出状态。工作目录或环境变量设置放在同一次调用。读取日志时限定行数或时间范围，避开凭据和完整环境变量。根据 `exitCode`、`stdout`、`stderr` 核对结果，`truncated` 为真时缩小查询范围。
+1. 从 `list_ascend_ssh_connections` 或 `connect_ascend_ssh` 获取已登记的 `target`，作为 `ssh_exec` 的 `hostId`。P/D 节点各自使用对应的目标。机器状态查询传 `stage: inspect`，支持的只读命令无需审批，工作台会显示探测活动。
+2. 用单条查询保留每项的输出和退出码，也可用 `&&` 合并需要按顺序成功的只读查询。例如 `hostname && free -h && npu-smi info`。查进程用 `ps -eo pid,ppid,comm,stat`，查端口用 `ss -H -ltn`。带管道、重定向或自定义 Shell 逻辑的命令会进入审批。读取日志时限定行数或时间范围，根据 `exitCode`、`stdout`、`stderr` 核对结果，`truncated` 为真时缩小查询范围。
 3. 用 `record_ascend_machines` 将核实的主机名、IP、网卡和 NPU 字段同步到「机器」页，已接入机器的记录使用同一个 `target`。保留清单中的其他机器，未知字段留空。已有真实部署任务时，可用 `step: inspect` 登记预检证据。镜像拉取、权重下载、配置修改和启动通过已审阅的部署脚本执行。
 
 ### 同步目标机器到工作台
@@ -132,7 +132,7 @@ description: 通过 SSH 直接探测 Ascend 机器、核对 NPU、网卡、磁�
 ## 步骤 5 准备镜像和权重
 
 1. 确认步骤 4 所需的文件已到位。用当前 `taskId` 和 `planVersion` 调用任务工具的 `step`，填 `step: prepare` 和 `stepStatus: running`。
-2. 逐台核对计划中的 SSH 目标、端口、镜像和权重目录。复用已有制品时，用已登记的 `hostId` 调用 `ssh_exec` 做只读检查，可传 `deploymentId` 说明关联任务。需要获取时，经审批调用 `run_ascend_script`，镜像拉取填 `kind: image`，权重下载填 `kind: weights`。若用 ModelScope 下载，按[前置检查](#modelscope-权重下载前置检查)核对实际执行环境。
+2. 逐台核对计划中的 SSH 目标、端口、镜像和权重目录。复用已有制品时，用已登记的 `hostId` 调用 `ssh_exec`，传 `stage: inspect` 做只读检查，可传 `deploymentId` 说明关联任务。需要获取时，经审批调用 `run_ascend_script`，镜像拉取填 `kind: image`，权重下载填 `kind: weights`。若用 ModelScope 下载，按[前置检查](#modelscope-权重下载前置检查)核对实际执行环境。
 3. 对镜像确认 Tag 或 Digest 与计划一致。对权重确认来源或版本、实际路径以及所需文件可读。需要新建容器时先核对宿主机路径和挂载映射，等容器启动后再验证容器内的实际路径。各必需节点的制品就绪后，记录 `stepStatus: success` 和对应证据。存在缺项或失败时记录 `warning` 或 `failed`。
 
 ## 步骤 6 启动服务并查看日志

@@ -68,6 +68,50 @@ test('ssh_exec rejects missing targets, denied approvals and endpoint changes be
   assert.match((await changed.exec.execute(args, caller)).error, /审批期间发生变化/)
 })
 
+test('ssh_exec runs supported machine inspections on a registered endpoint without requesting approval', async () => {
+  const calls = []
+  const { exec, approvals } = setup({ ssh: { async runDetailed(target, command, options) {
+    calls.push({ target, command, port: options.port })
+    return { stdout: 'ready', stderr: '', exitCode: 0, truncated: false }
+  } } })
+  const commands = [
+    'hostname && npu-smi info && free -h',
+    'ip -4 route get 10.20.0.12 && ip -br -4 addr show dev bond0',
+    "ss -H -ltn 'sport = :8000'",
+    'ps -eo pid,ppid,comm,stat',
+    "docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' local/ascend:a3",
+    "docker container inspect --format '{{.State.Status}}' vllm",
+    "df -hP '/data/model files' && test -r /data/model/config.json",
+  ]
+  for (const command of commands) assert.equal((await exec.execute({ hostId, command, stage: 'inspect' }, caller)).success, true, command)
+  assert.deepEqual(calls, commands.map((command) => ({ target: hostId, command, port: 2222 })))
+  assert.equal(approvals.length, 0)
+
+  const args = { hostId, command: 'hostname', stage: 'inspect' }
+  assert.match((await exec.execute({ ...args, hostId: 'unregistered' }, caller)).error, /已登记目标/)
+  assert.match((await exec.execute(args, {})).error, /DSH 对话/)
+  assert.equal((await exec.execute(args, { ...caller, signal: AbortSignal.abort() })).success, false)
+  assert.equal(calls.length, commands.length)
+  assert.equal(approvals.length, 0)
+})
+
+test('inspect stage still requires approval for shell operators and commands outside the status queries', async () => {
+  const { exec, approvals } = setup({ approve: () => 'denied', ssh: { runDetailed() {
+    assert.fail('unapproved command must not start')
+  } } })
+  const commands = [
+    'hostname; hostname changed', 'hostname && hostname changed', 'hostname\nhostname changed',
+    'hostname > /tmp/host', 'hostname | head -n 1', 'df -hP /tmp/$(hostname)',
+    'stat "/data/$HOME"', 'cat /etc/shadow', 'ip route get 10.0.0.1 via 10.0.0.2',
+    'npu-smi set -t reset', 'docker inspect vllm', 'docker restart vllm', 'docker --host tcp://node.test:2375 ps',
+  ]
+  for (const command of commands) {
+    const result = await exec.execute({ hostId, command, stage: 'inspect' }, caller)
+    assert.match(result.error, /未获批准/, command)
+  }
+  assert.equal(approvals.length, commands.length)
+})
+
 function sftpFixture({ existing = new Map(), onWrite, onRename } = {}) {
   const pending = new Map()
   let releases = 0

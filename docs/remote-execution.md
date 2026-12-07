@@ -24,7 +24,7 @@
 
 ## Agent 单次命令与文件上传
 
-两个工具都使用 `list_ascend_ssh_connections` 或 `connect_ascend_ssh` 返回的 `target` 作为 `hostId`。每次调用走 DSH 审批，插件负责创建、复用和释放连接。可选的 `deploymentId` 和 `instanceId` 会显示在审批中，用于说明操作背景。
+两个工具都使用 `list_ascend_ssh_connections` 或 `connect_ascend_ssh` 返回的 `target` 作为 `hostId`，连接由插件管理。`ssh_exec` 使用 `stage: inspect` 且命令是受支持的只读查询时直接执行。常规 Shell 命令和 `ssh_upload` 走 DSH 审批，可选的 `deploymentId` 和 `instanceId` 会在审批中说明操作背景。
 
 | 工具 | 输入 | 返回 |
 | --- | --- | --- |
@@ -37,7 +37,7 @@
 
 ## 机器探测与结果同步
 
-Agent 根据请求和部署方案选择检查命令，按机器通过 `ssh_exec` 的 `command` 直接执行。同一台机器的相关检查可在一次调用中提交。传 `stage: inspect` 后，总览显示探测状态。Agent 从命令输出提取已核实的主机名、IP、网卡和 NPU 信息，再通过 `record_ascend_machines` 同步至「机器」页。已有部署任务的预检和资源准备证据可用任务工具的 `step` 动作记录。
+Agent 根据请求和部署方案选择检查命令并传 `stage: inspect`，总览显示探测状态。免审批查询包括 `hostname`、`npu-smi info`、`ip -4 route get <IPv4>`、`free -h`、`df -hP`、`ss -H -ltn` 和受支持的 Docker 状态查询。可以用 `&&` 连接多个受支持的查询，在第一个失败项停止。Agent 从输出提取已核实的主机名、IP、网卡和 NPU 信息，再通过 `record_ascend_machines` 同步至「机器」页。已有部署任务的预检和资源准备证据可用任务工具的 `step` 动作记录。
 
 ## 已有本机配置的兼容性
 
