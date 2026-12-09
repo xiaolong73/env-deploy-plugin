@@ -142,7 +142,7 @@ export function realDeploymentReview(plan?: DeploymentPlanPreview, machines: Tar
 }
 
 const stepNames: Record<RealDeploymentStep, string> = {
-  inspect: '目标机器与环境', plan: '部署方案', prepare: '资源准备', distribute: '脚本分发', start: '服务启动', verify: '推理验证',
+  inspect: '目标机器与环境', plan: '部署方案', distribute: '脚本分发', prepare: '资源准备', start: '服务启动', verify: '推理验证',
 }
 
 export function realDeploymentHistory(task?: RealDeploymentTask) {
