@@ -8,9 +8,16 @@ import { sources } from '../domain/script-run.js'
 const active = (run) => ['connecting', 'running'].includes(run.status)
 const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'"
 const MAX_LINES = 60
-const MAX_RUNS = 16
+export const MAX_ACTIVE_SCRIPT_RUNS = 16
+const MAX_RUNS = MAX_ACTIVE_SCRIPT_RUNS
 const MAX_SESSIONS = 64
 const TTL = 24 * 60 * 60 * 1000
+const runState = ({ target, path, kind, port, stage, taskId, planVersion, id, status, startedAt, finishedAt, exitCode }) => ({
+  runId: id, target, path, kind, status, startedAt,
+  ...(port !== undefined && { port }), ...(stage !== undefined && { stage }),
+  ...(taskId !== undefined && { taskId, planVersion }), ...(finishedAt !== undefined && { finishedAt }),
+  ...(exitCode !== undefined && { exitCode }),
+})
 
 // CR progress is published immediately; an LF in the next chunk completes CRLF.
 function readOutput(stream, consume) {
@@ -70,10 +77,21 @@ export function createScriptRuns({ launch, now = () => new Date().toISOString() 
     }
   }
 
-  function start(owner, target, path, kind, { port, stage, taskId, planVersion } = {}) {
+  const fallbackHost = (target) => target.split('@').at(-1).toLowerCase().replace(/\.$/, '')
+  const clashes = (run, { target, path, port, hosts }) => run.path === path
+    && (hosts || run.hosts ? (hosts ?? [fallbackHost(target)]).some((host) => (run.hosts ?? [fallbackHost(run.target)]).includes(host))
+      : run.target === target && run.port === port)
+
+  function admit(owner, jobs) {
     if (disposed) throw new Error('脚本跟踪服务已停止。')
     prune()
-    if (children.size >= 16) throw new Error('同时运行的脚本已达上限，请稍后再试。')
+    if (children.size + jobs.length > MAX_ACTIVE_SCRIPT_RUNS) throw new Error('同时运行的脚本已达上限；本批次未启动。')
+    for (const [sessionOwner, saved] of sessions) {
+      if (saved.runs.some((run) => active(run) && jobs.some((job) => clashes(run, job)
+        && (sessionOwner === owner || run.hosts || job.hosts)))) {
+        throw new Error('已有同一主机脚本正在跟踪，请勿重复启动。')
+      }
+    }
     let session = sessions.get(owner)
     if (!session) {
       if (sessions.size >= MAX_SESSIONS) throw new Error('脚本运行记录已达上限，请稍后再试。')
@@ -81,9 +99,13 @@ export function createScriptRuns({ launch, now = () => new Date().toISOString() 
       sessions.set(owner, session)
       views.set(session.viewId, session)
     }
-    if (session.runs.some((run) => active(run) && run.target === target && run.path === path && run.port === port)) {
-      throw new Error('当前会话已在该机器跟踪同一脚本，请勿重复启动。')
-    }
+    session.touched = Date.now()
+    return session.viewId
+  }
+
+  function start(owner, target, path, kind, { port, stage, taskId, planVersion, hosts, onFinish } = {}) {
+    admit(owner, [{ target, path, port, hosts }])
+    const session = sessions.get(owner)
     if (session.runs.length >= MAX_RUNS) {
       const index = session.runs.findLastIndex((run) => !active(run))
       if (index < 0) throw new Error('当前会话同时运行的脚本已达上限。')
@@ -92,7 +114,7 @@ export function createScriptRuns({ launch, now = () => new Date().toISOString() 
     session.touched = Date.now()
     const run = { id: randomUUID(), target, path, kind, ...(port !== undefined && { port }),
       ...(stage !== undefined && { stage }), ...(taskId !== undefined && { taskId, planVersion }),
-      status: 'connecting', startedAt: now(), logs: [] }
+      status: 'connecting', startedAt: now(), logs: [], hosts }
     session.runs.unshift(run)
     function log(message, stream, level, lineEnding) {
       message = redact(message.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, ''))
@@ -129,6 +151,7 @@ export function createScriptRuns({ launch, now = () => new Date().toISOString() 
         run.status = 'disconnected'
         log(`SSH 跟踪中断${signal ? `（${signal}）` : ''}，远端脚本状态未知。`, undefined, 'WARN')
       }
+      onFinish?.(runState(run))
     }
     try {
       child = launch(target, ['bash', '-c', quote(command), 'dsh-script', quote(dir), quote(path), quote(marker)], { port })
@@ -165,7 +188,14 @@ export function createScriptRuns({ launch, now = () => new Date().toISOString() 
   }
 
   return {
+    admit,
     start,
+    status(owner, runId) {
+      prune()
+      const session = sessions.get(owner)
+      const run = session?.runs.find(({ id }) => id === runId)
+      return run && { viewId: session.viewId, row: runState(run) }
+    },
     response(request) {
       const headers = { 'cache-control': 'no-store' }
       if (request.method !== 'GET') return new Response(null, { status: 405, headers })
@@ -174,7 +204,7 @@ export function createScriptRuns({ launch, now = () => new Date().toISOString() 
       if (!session) return Response.json({ error: '运行记录不可用或已过期。' }, { status: 404, headers })
       // Keep the polling response bounded while preserving a recent window per execution.
       const logs = session.runs.flatMap((run) => run.logs).sort((a, b) => Number(a.id) - Number(b.id))
-      return Response.json({ runs: session.runs.map(({ logs: _logs, ...run }) => run), logs }, { headers })
+      return Response.json({ runs: session.runs.map(({ logs: _logs, hosts: _hosts, ...run }) => run), logs }, { headers })
     },
     dispose() {
       disposed = true

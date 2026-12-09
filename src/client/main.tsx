@@ -11,7 +11,7 @@ import { formatLogEvidence, pendingModelSnapshot } from './model'
 import { copyText } from './ui'
 import type { SessionOperationsData } from './SessionOperations'
 import { ascendFramework } from '../../dsh/shared/official-summary.js'
-import { realDeploymentElapsed, realDeploymentPlan, realDeploymentStatus, type DeploymentPlanPreview, type OfficialSelection, type RealDeploymentTask } from './real-deployment-summary'
+import { realDeploymentElapsed, realDeploymentPlan, realDeploymentStatus, realTerminalStatus, type DeploymentPlanPreview, type OfficialSelection, type RealDeploymentTask } from './real-deployment-summary'
 import './styles.css'
 
 const locationParams = new URLSearchParams(window.location.search)
@@ -60,7 +60,7 @@ function App({ embedded }: { embedded: boolean }) {
     : undefined
   const taskPlan = useMemo(() => realDeploymentPlan(currentReal, single?.topology ?? previewPlan, single?.run?.id), [currentReal, previewPlan, single])
   const [realStatus, realLabel] = currentReal?.status === 'awaiting-approval'
-    ? ['pending', '方案已保存 · 待开始'] as const
+    ? ['pending', '方案已保存 · 待执行'] as const
     : previewPlan && (!currentReal || currentReal.status === 'planning') ? ['pending', '方案预览已同步'] as const
       : currentReal ? realDeploymentStatus[currentReal.status] : ['pending', official ? '已选官方方案' : '待制定方案'] as const
   const displaySnapshot: Snapshot | undefined = pending && {
@@ -90,7 +90,7 @@ function App({ embedded }: { embedded: boolean }) {
   }, [embedded])
 
   useEffect(() => {
-    if (currentReal?.status !== 'running') return
+    if (!currentReal || realTerminalStatus.has(currentReal.status)) return
     setNow(Date.now())
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)

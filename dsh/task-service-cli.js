@@ -19,7 +19,7 @@ let service
 let address
 try {
   ssh = await createSshService()
-  service = createTaskService({ store, token, host, stream: ssh.stream })
+  service = createTaskService({ store, token, host, stream: ssh.stream, targetKey: ssh.targetKey })
   address = await service.listen({ port, host })
 } catch (error) {
   ssh?.dispose()

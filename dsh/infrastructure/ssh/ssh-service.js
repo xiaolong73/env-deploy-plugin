@@ -1,7 +1,7 @@
 import { dirname, join } from 'node:path'
 import { validateSshCredential, validateSshEndpoint } from '../../domain/ssh-target.js'
 import { sshTargetsFile } from './ssh-credentials.js'
-import { createSsh2Backend, ssh2Available } from './ssh2-backend.js'
+import { createSsh2Backend, ssh2Available, sshConnectionKey } from './ssh2-backend.js'
 import { createSshTargetResolver, loadSshTargets } from './ssh-target-resolver.js'
 import { openSshWorkbenchStore, workbenchTargetId } from './ssh-workbench-store.js'
 
@@ -13,7 +13,8 @@ import { openSshWorkbenchStore, workbenchTargetId } from './ssh-workbench-store.
  *   run(target: string, command: RemoteCommand, options?: { port?: number, timeout?: number, signal?: AbortSignal }): Promise<string>,
  *   runDetailed(target: string, command: RemoteCommand, options?: { port?: number, timeout?: number, signal?: AbortSignal }):
  *     Promise<{ stdout: string, stderr: string, exitCode: number | null, truncated: boolean }>,
- *   stream(target: string, command: RemoteCommand, options?: { port?: number }): RemoteStream,
+ *   stream(target: string, command: RemoteCommand, options?: { port?: number, purpose?: 'log', signal?: AbortSignal }): RemoteStream,
+ *   targetKey(target: string, options?: { port?: number }): string,
  *   upload(target: string, request: { directory: string, files: { name: string, body: string | Uint8Array }[], verify?: boolean },
  *          options?: { port?: number, signal?: AbortSignal }): Promise<{ destination: string, files: { name: string, sha256?: string }[] }>,
  *   uploadLocalFile(target: string, request: { source: Awaited<ReturnType<typeof import('./local-upload-source.js').inspectLocalUpload>>, remotePath: string },
@@ -84,9 +85,12 @@ export async function createSshService({
       const config = requireTarget(target, port)
       return ssh2.run(config, command, { timeout, signal, captureResult: true })
     },
-    stream(target, command, { port } = {}) {
+    stream(target, command, { port, purpose, signal } = {}) {
       const config = requireTarget(target, port)
-      return ssh2.stream(config, command)
+      return ssh2.stream(config, command, { purpose, signal })
+    },
+    targetKey(target, { port } = {}) {
+      return sshConnectionKey(requireTarget(target, port))
     },
     async upload(target, request, { port, signal } = {}) {
       const config = requireTarget(target, port)

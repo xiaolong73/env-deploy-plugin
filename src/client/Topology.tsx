@@ -19,7 +19,7 @@ function ComponentNode({ data }: NodeProps<TopologyNode>) {
   const { component, labelMachine, onSelect } = data
   const npuCount = component.placements.reduce((count, placement) => count + placement.devices.length, 0)
   const hosts = component.placements.map(({ machineId }) => labelMachine(machineId))
-  const title = component.privateIp ?? (hosts.length === 1 ? hosts[0] : component.name)
+  const title = hosts.length === 1 ? hosts[0] : component.name
   return (
     <div className="topology-node node-pending">
       <Handle type="target" position={Position.Top} id="top" />

@@ -21,6 +21,7 @@ import { workbenchSessionResource } from './infrastructure/http/workbench-sessio
 import { createLocalTaskClient, requestTaskService } from './infrastructure/http/task-client.js'
 import { createTaskRuntime } from './infrastructure/http/task-service.js'
 import { registerDeploymentTaskTool } from './tools/deployment-task-tool.js'
+import { registerInferenceVerificationTool } from './tools/inference-verification-tool.js'
 import { registerDeploymentPreviewTool } from './tools/deployment-preview.js'
 import { createMetricsSampler } from './service/metrics-sampler.js'
 import { metricsResource } from './infrastructure/http/metrics-resource.js'
@@ -49,7 +50,7 @@ const headers = {
 export const name = 'model-deployment'
 export const inject = ['webServer', 'connection', 'skills', 'tools']
 
-async function setupTaskClient(ctx, stream) {
+async function setupTaskClient(ctx, { stream, targetKey }) {
   if (process.env.DSH_DEPLOY_SERVICE_URL || process.env.DSH_DEPLOY_PORT) return requestTaskService
 
   const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh')
@@ -58,7 +59,7 @@ async function setupTaskClient(ctx, stream) {
   try {
     const { openTaskStore } = await import('./infrastructure/storage/task-store.js')
     store = openTaskStore({ directory })
-    runtime = createTaskRuntime({ store, stream })
+    runtime = createTaskRuntime({ store, stream, targetKey })
     runtime.resume()
   } catch (cause) {
     await runtime?.close()
@@ -122,11 +123,11 @@ export async function apply(ctx) {
   ctx.effect(() => () => metrics.clear())
   registerAscendTool(ctx, lookupDeployment)
   ctx.effect(() => registerOfficialScriptTool(ctx, lookupDeployment))
-  const taskClient = await setupTaskClient(ctx, ssh.stream)
+  const taskClient = await setupTaskClient(ctx, ssh)
   const workbench = createWorkbenchService(taskClient)
   const deploymentTasks = createDeploymentTaskService({ request: taskClient, lookup: lookupDeployment })
   ctx.effect(() => registerSshLoginTool(ctx, registerConnection, workbench.update))
-  ctx.effect(() => registerModelInfoTool(ctx, workbench.update))
+  ctx.effect(() => registerModelInfoTool(ctx, workbench.update, deploymentTasks.ensure))
   ctx.effect(() => registerDeploymentPreviewTool(ctx, workbench.update))
   ctx.effect(() => registerAscendMockTool(ctx))
   ctx.effect(() => registerAscendLogTool(ctx))
@@ -143,9 +144,10 @@ export async function apply(ctx) {
   ctx.effect(() => registerSshExecTool(ctx, ssh, workbench.update))
   ctx.effect(() => registerSshUploadTool(ctx, ssh, inspectLocalUpload))
   ctx.effect(() => registerScriptDeliveryTool(ctx, ssh, deploymentTasks))
-  ctx.effect(() => registerScriptRunTool(ctx, scriptRuns, deploymentTasks))
+  ctx.effect(() => registerScriptRunTool(ctx, scriptRuns, deploymentTasks, ssh.resolveTarget))
   ctx.effect(() => registerSingleNodeDeployTool(ctx, { ssh, jobs }))
   ctx.effect(() => registerDeploymentTaskTool(ctx, deploymentTasks))
+  ctx.effect(() => registerInferenceVerificationTool(ctx, ssh))
   ctx.effect(() => registerLogWatchTool(ctx, taskClient))
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/official`, auth: 'required', resource: officialResponse }))
   // 监控页按需采样：只读执行，短 TTL 缓存，需要登录会话。

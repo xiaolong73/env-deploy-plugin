@@ -148,6 +148,25 @@ test('已有任务优先使用该版本的真实执行，前面未登记的阶�
   assert.equal(started.current[0].id, 'verify')
 })
 
+test('前置阶段重开后，工作台不把旧脚本当作当前进度', () => {
+  const invalidatedAt = '2026-12-05T01:01:12.000Z'
+  const running = { ...task, status: 'running', planVersion: 1, steps: {
+    plan: { status: 'success' }, distribute: { status: 'skipped' }, prepare: { status: 'running' },
+    start: { status: 'pending', detail: '需要重新核对', invalidatedAt },
+    verify: { status: 'pending', detail: '需要重新核对', invalidatedAt },
+  } }
+  const oldRun = { taskId: running.id, planVersion: 1, kind: 'script', stage: 'start', status: 'running',
+    target: 'node', path: '/opt/start.sh', startedAt: '2026-12-05T01:01:11.000Z' }
+  const view = deploymentStages({ task: running, runs: [oldRun, { ...oldRun, stage: 'verify', startedAt: invalidatedAt }] })
+  assert.equal(view.current[0].id, 'prepare')
+  assert.equal(view.steps.find(({ id }) => id === 'start').status, 'pending')
+  assert.equal(view.steps.find(({ id }) => id === 'verify').status, 'pending')
+  const prepared = { ...running, steps: { ...running.steps, prepare: { status: 'success' } } }
+  const retry = deploymentStages({ task: prepared, runs: [{ ...oldRun, startedAt: Date.parse(invalidatedAt) + 1 }] })
+  assert.equal(retry.current[0].id, 'start')
+  assert.equal(retry.current[0].status, 'running')
+})
+
 test('单机部署使用后端阶段，超时或失败停在对应位置', () => {
   const run = { kind: 'deployment', status: 'running', stageEvidence: '阶段输出' }
   for (const [deploymentStage, id, completed, resourcesPrepared] of [

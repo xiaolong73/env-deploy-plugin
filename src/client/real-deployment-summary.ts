@@ -44,11 +44,12 @@ export interface RealDeploymentTask extends OfficialSelection {
   status: 'planning' | 'awaiting-approval' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   createdAt?: string
   startedAt: string | null
+  executionStartedAt?: string | null
   finishedAt: string | null
   outcomeEvidence?: string
   planVersion: number
   plan?: RealDeploymentPlan
-  steps?: Partial<Record<RealDeploymentStep, { status: Status; detail?: string; at?: string }>>
+  steps?: Partial<Record<RealDeploymentStep, { status: Status; detail?: string; at?: string; invalidatedAt?: string }>>
 }
 
 const roles: Record<DeploymentRole, string> = {
@@ -88,10 +89,13 @@ export function realDeploymentPlan(task: RealDeploymentTask | undefined, preview
   }
 }
 
+export const realTerminalStatus = new Set<RealDeploymentTask['status']>(['succeeded', 'failed', 'cancelled'])
+
 export function realDeploymentElapsed(task: RealDeploymentTask, now: number) {
   if (!task.startedAt) return '未开始'
   const start = Date.parse(task.startedAt)
-  const end = task.finishedAt ? Date.parse(task.finishedAt) : task.status === 'running' ? now : NaN
+  // 任务一建立就开始计时：计划、审阅、分发、执行与验收全部计入，只有终态才停表。
+  const end = task.finishedAt ? Date.parse(task.finishedAt) : realTerminalStatus.has(task.status) ? NaN : now
   if (!Number.isFinite(start) || !Number.isFinite(end)) return '无计时记录'
   const seconds = Math.floor(Math.max(0, end - start) / 1000)
   const hours = Math.floor(seconds / 3600)
@@ -100,8 +104,8 @@ export function realDeploymentElapsed(task: RealDeploymentTask, now: number) {
 }
 
 export const realDeploymentStatus = {
-  planning: ['pending', '任务已创建 · 未开始'],
-  'awaiting-approval': ['approval', '方案已保存 · 待开始'],
+  planning: ['pending', '任务已创建 · 计时中'],
+  'awaiting-approval': ['approval', '方案已保存 · 待执行'],
   running: ['running', '部署中'],
   succeeded: ['success', '推理验证通过'],
   failed: ['failed', '部署失败'],
@@ -145,7 +149,7 @@ export function realDeploymentHistory(task?: RealDeploymentTask) {
   if (!task) return []
   const events: { id: string; time: string; message: string }[] = []
   if (task.createdAt) events.push({ id: 'created', time: task.createdAt, message: '创建部署任务' })
-  if (task.startedAt) events.push({ id: 'started', time: task.startedAt, message: '开始执行部署' })
+  if (task.executionStartedAt) events.push({ id: 'started', time: task.executionStartedAt, message: '开始执行部署' })
   for (const [id, step] of Object.entries(task.steps ?? {})) {
     if (step.at && step.detail && !(id === 'verify' && step.at === task.finishedAt && step.detail === task.outcomeEvidence)) {
       events.push({ id, time: step.at, message: `${stepNames[id as RealDeploymentStep]} · ${step.detail}` })

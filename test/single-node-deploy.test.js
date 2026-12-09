@@ -12,7 +12,15 @@ function fixture(opts={}) {
   const calls=[]
   const ssh={listConnections:()=>[{target:cfg.target,address:'node',port:22,username:'user'}],resolveTarget:async()=>({hostname:'node',port:22,user:'user'}),
     async upload(target,req,{signal}){calls.push(['upload',req]);assert.equal(req.verify,true);assert.ok(signal);return {destination:req.directory,files:req.files.map(f=>({name:f.name,sha256:createHash('sha256').update(f.body).digest('hex')})),...opts.upload}},
-    async run(target,cmd,{port,signal}){calls.push(['run',cmd]);assert.equal(port,22);assert.ok(signal);if(cmd.startsWith('python3')){if(cmd.includes("'prepare' <<")){if(opts.prepareError)throw Error(opts.prepareError);return ''}if(opts.launchError)throw Error(opts.launchError);return cid}if(cmd.startsWith('docker inspect'))return `${cid} true /qwen`;if(cmd.startsWith('docker logs'))return 'Loading weights with private-output';if(cmd.includes('/models')) return opts.notReady?'DSH_NOT_READY':JSON.stringify({data:[{id:opts.listId??cfg.model}]});if(cmd.includes('/completions'))return JSON.stringify({model:opts.model??cfg.model,choices:[{text:opts.text??'Hello!'}]});throw Error('unexpected command')},...opts.ssh}
+    async run(target,cmd,{port,signal}){calls.push(['run',cmd]);assert.equal(port,22);assert.ok(signal);if(cmd.startsWith('python3')){if(cmd.includes("'prepare' <<")){if(opts.prepareError)throw Error(opts.prepareError);return ''}if(opts.launchError)throw Error(opts.launchError);return cid}if(cmd.startsWith('docker inspect'))return `${cid} true /qwen`;throw Error('unexpected command')},
+    async runDetailed(target,cmd,{port,signal}) {
+      calls.push(['run',cmd]);assert.equal(port,22);assert.ok(signal)
+      const response=(body='',code=200)=>({stdout:`${body}\n${code}`,exitCode:0,truncated:false})
+      if(cmd.endsWith("/v1/health'")) return opts.notReady?response('',503):response()
+      if(cmd.endsWith("/v1/models'")) return response(JSON.stringify({data:[{id:opts.listId??cfg.model}]}))
+      if(cmd.endsWith("/v1/chat/completions'")) return response(JSON.stringify({model:opts.model??cfg.model,choices:[{message:{content:opts.text??'Hello!'}}]}))
+      throw Error('unexpected HTTP command')
+    },...opts.ssh}
   const jobs=createSingleNodeDeploymentService({ssh,pollMs:5,deadlineMs:opts.deadlineMs??2000})
   const tool=registerSingleNodeDeployTool({tools:{register:t=>t}},{jobs,ssh})
   const preview=()=>tool.execute({action:'preview',...cfg},owner)
@@ -39,10 +47,22 @@ test('one exclusive upload/launch/inference per preview; scoped job view',async 
 test('malformed or unenrolled start cannot cause remote operations',async t=>{
  const f=fixture();t.after(()=>f.jobs.dispose());await assert.rejects(f.tool.execute({action:'start',...cfg,target:'other'},owner));await assert.rejects(f.tool.execute({action:'start',...cfg,password:'nope'},owner));assert.deepEqual(f.calls,[])
 })
-for(const [label,overrides,count] of [['wrong path',{upload:{destination:'/etc'}},0],['wrong file',{upload:{files:[{name:'other'}]}},0],['wrong bytes',{upload:{files:[]}},0],['missing image',{prepareError:'远端命令失败（退出码 25）：private-output'},1],['name conflict',{launchError:'远端命令失败（退出码 21）：private-output'},2],['wrong served model',{listId:'other'},5],['wrong inference model',{model:'other'},6],['empty inference',{text:' \n'},6]])test(`fails closed: ${label}`,async t=>{
+for(const [label,overrides,count] of [['wrong path',{upload:{destination:'/etc'}},0],['wrong file',{upload:{files:[{name:'other'}]}},0],['wrong bytes',{upload:{files:[]}},0],['missing image',{prepareError:'远端命令失败（退出码 25）：private-output'},1],['name conflict',{launchError:'远端命令失败（退出码 21）：private-output'},2],['wrong served model',{listId:'other'},4],['wrong inference model',{model:'other'},6],['empty inference',{text:' \n'},6]])test(`fails closed: ${label}`,async t=>{
  const f=fixture(overrides);t.after(()=>f.jobs.dispose());const r=await f.start();const end=await f.end(r.jobId);assert.equal(end.status,'failed');assert.equal(f.calls.filter(([kind])=>kind==='run').length,count);assert.doesNotMatch(JSON.stringify(end),/private-output/);if(label==='name conflict')assert.match(end.evidence,/容器名已被占用/)
  if(label==='missing image'){assert.equal(end.stage,'prepare');assert.match(end.evidence,/本地镜像缺失/)}
 })
+test('SSH channel admission failure stops readiness without marking the HTTP service unhealthy', async (t) => {
+  const f = fixture({ ssh: { async runDetailed() {
+    throw Object.assign(new Error('private-output'), { code: 'SSH_CHANNEL_QUEUE_TIMEOUT' })
+  } } })
+  t.after(() => f.jobs.dispose())
+  const done = await f.end((await f.start()).jobId)
+  assert.equal(done.status, 'failed')
+  assert.equal(done.stage, 'readiness')
+  assert.match(done.evidence, /等待 SSH 通道槽位超时.*不能据此判断模型健康/)
+  assert.doesNotMatch(done.evidence, /private-output/)
+})
+
 test('deadline and explicit cancellation abort tracking without cleanup or retry',async t=>{
  for(const cancel of [false,true]){const f=fixture({notReady:true,deadlineMs:35});t.after(()=>f.jobs.dispose());const r=await f.start();await delay(10);if(cancel)f.jobs.cancel('one',r.jobId);const done=await f.end(r.jobId);assert.equal(done.status,cancel?'cancelled':'timed-out');assert.match(done.evidence,/未停止/);assert.equal(f.calls.filter(([k])=>k==='upload').length,1);assert.equal(f.calls.filter(([,c])=>typeof c==='string'&&c.includes("'launch' <<")).length,1);assert.equal(f.calls.some(([,c])=>typeof c==='string'&&c.includes('/completions')),false)}
 })

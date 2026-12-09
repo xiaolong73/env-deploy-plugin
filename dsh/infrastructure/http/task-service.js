@@ -48,9 +48,9 @@ function statusFor(error) {
 }
 
 /** Shared task and log handlers for the embedded Host and the standalone HTTP service. */
-export function createTaskRuntime({ store, stream }) {
+export function createTaskRuntime({ store, stream, targetKey }) {
   if (!store) throw new Error('任务服务需要 openTaskStore 创建的存储。')
-  const collectors = createLogCollectors(store, stream)
+  const collectors = createLogCollectors(store, stream, targetKey)
   const pending = new Set()
   let closing
 
@@ -86,6 +86,9 @@ export function createTaskRuntime({ store, stream }) {
       if (segments[0] !== 'tasks') return json(404, { error: '未知接口。' })
 
       if (segments.length === 1) {
+        if (request.method === 'GET') {
+          return json(200, { contractVersion: TASK_CONTRACT_VERSION, tasks: store.recentRealTasks(Number(url.searchParams.get('limit') ?? 20)) })
+        }
         if (request.method !== 'POST') return json(405, { error: '请使用 POST 创建任务。' })
         const body = await readBody()
         const task = store.createTask({ ...body, logWatch: undefined })
@@ -179,10 +182,10 @@ export function createTaskRuntime({ store, stream }) {
 }
 
 /** HTTP listener used by the standalone CLI. The embedded Host calls the runtime directly. */
-export function createTaskService({ store, token = process.env.DSH_DEPLOY_TOKEN, host = '127.0.0.1', logger = console, stream } = {}) {
+export function createTaskService({ store, token = process.env.DSH_DEPLOY_TOKEN, host = '127.0.0.1', logger = console, stream, targetKey } = {}) {
   if (!token && !loopback(host)) throw new Error('绑定非回环地址时必须设置 DSH_DEPLOY_TOKEN。')
   if (!token) logger.warn?.('任务服务未设置 DSH_DEPLOY_TOKEN，仅接受本机请求。')
-  const runtime = createTaskRuntime({ store, stream })
+  const runtime = createTaskRuntime({ store, stream, targetKey })
 
   async function dispatchHttp(request) {
     const url = new URL(request.url ?? '/', 'http://localhost')

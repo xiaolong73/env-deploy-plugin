@@ -4,6 +4,7 @@ import { validateSshPort, validateTarget } from '../domain/ssh-target.js'
 import { uploadDirectory, uploadFileName } from '../domain/upload-path.js'
 
 const toolName = 'ascend_script_delivery'
+const batchConcurrency = 3
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const errorMessage = (error) => error?.message ?? String(error)
 const groupKey = (target, destination, port) => `${target}\0${port ?? ''}\0${destination}`
@@ -72,7 +73,7 @@ function taskBinding(deploymentTasks, owner, taskId, planVersion) {
   }
 }
 
-async function transfer(upload, { target, port, directory, scripts }, verify, signal, requireReceipt = false) {
+async function transfer(upload, { target, port, directory, scripts }, verify, signal, { requireReceipt, batch } = {}) {
   try {
     const uploaded = await upload(target, { directory, files: scripts.map(({ name, body }) => ({ name, body })), verify }, { port, signal })
     if (uploaded?.destination !== directory) throw new Error('后端报告的写入路径与提交的目录不一致')
@@ -89,11 +90,43 @@ async function transfer(upload, { target, port, directory, scripts }, verify, si
     })
     return { status: 'verified', files, verifiedAt: new Date().toISOString() }
   } catch (error) {
-    return { status: 'failed', error: `${errorMessage(error)}。部分文件可能已写入，请核对目标目录。` }
+    const cancelled = batch && signal?.aborted && (error === signal.reason || error?.name === 'AbortError')
+    return { status: cancelled ? 'cancelled' : 'failed', error: `${errorMessage(error)}。部分文件可能已写入，请核对目标目录。` }
   }
 }
 
-export function registerScriptDeliveryTool(ctx, { upload }, deploymentTasks) {
+const normalizeHostname = (hostname) => hostname.toLowerCase().replace(/\.$/, '')
+
+async function batchEndpoint(resolveTarget, { target, port }) {
+  // Without endpoint metadata, do not assume differently named targets are distinct.
+  if (!resolveTarget) return ''
+  const endpoint = await resolveTarget(target, { port })
+  if (!endpoint?.hostname) throw new Error('SSH 服务未返回目标主机名。')
+  validateSshPort(endpoint.port)
+  // Connection pool keys also include credentials; uploads to the same host/port
+  // can touch shared paths even if they use different login identities.
+  return `${normalizeHostname(endpoint.hostname)}\0${endpoint.port}`
+}
+
+async function runBatch(queue, signal, run) {
+  const active = new Set()
+  async function worker() {
+    while (!signal?.aborted) {
+      const next = queue.findIndex(({ endpoint }) => !active.has(endpoint))
+      if (next === -1) return
+      const [{ endpoint, index }] = queue.splice(next, 1)
+      active.add(endpoint)
+      try {
+        await run(index)
+      } finally {
+        active.delete(endpoint)
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(batchConcurrency, queue.length) }, worker))
+}
+
+export function registerScriptDeliveryTool(ctx, { upload, resolveTarget }, deploymentTasks) {
   const deliveries = new Map()
   return ctx.tools.register({
     name: toolName,
@@ -107,7 +140,7 @@ export function registerScriptDeliveryTool(ctx, { upload }, deploymentTasks) {
         destination: destinationParameter,
         files: filesParameter,
         targets: {
-          type: 'array', minItems: 1, maxItems: 16, description: 'batch_upload 使用：每组指定唯一的 SSH 目标和目录组合，以及待上传脚本。',
+          type: 'array', minItems: 1, maxItems: 16, description: 'batch_upload 使用：每组指定唯一的 SSH 目标和目录组合，以及待上传脚本。同一批次内不同 SSH 端点可并行，建议每轮分发只提交一次，不要并行调用。',
           items: {
             type: 'object', required: ['target', 'destination', 'files'], additionalProperties: false,
             properties: { target: targetParameter, port: portParameter, destination: destinationParameter, files: filesParameter },
@@ -192,31 +225,46 @@ export function registerScriptDeliveryTool(ctx, { upload }, deploymentTasks) {
         }
         return structuredClone(record)
       }
-      const skipPending = (status) => {
-        for (const entry of record.targets) if (entry.status === 'pending') entry.status = status
-      }
       if (!batch) {
-        return completeTransfer(await transfer(upload, groups[0], verify, signal, Boolean(binding)))
+        return completeTransfer(await transfer(upload, groups[0], verify, signal, { requireReceipt: Boolean(binding) }))
       }
 
       record.status = 'uploading'
       remember()
-      let completed = 0
-      let attempted = 0
-      for (const [i, group] of groups.entries()) {
-        if (signal?.aborted) break
-        attempted++
-        record.targets[i].status = 'uploading'
-        const result = await transfer(upload, group, verify, signal, true)
-        Object.assign(record.targets[i], result)
-        if (result.status !== 'failed') completed++
+      // Resolve all endpoints locally after plan authorization, before opening any upload.
+      const resolved = await Promise.all(groups.map(async (group, index) => {
+        try {
+          return { index, endpoint: await batchEndpoint(resolveTarget, group) }
+        } catch (error) {
+          if (!signal?.aborted) Object.assign(record.targets[index], { status: 'failed', error: errorMessage(error) })
+          return null
+        }
+      }))
+      await runBatch(resolved.filter(Boolean), signal, async (index) => {
+        const entry = record.targets[index]
+        entry.status = 'uploading'
+        Object.assign(entry, await transfer(upload, groups[index], verify, signal, { requireReceipt: true, batch: true }))
+      })
+
+      let skipped = false
+      for (const entry of record.targets) {
+        if (entry.status !== 'pending') continue
+        entry.status = 'skipped'
+        skipped = true
       }
-      const stopped = record.targets.some(({ status }) => status === 'pending')
-      if (stopped) skipPending('skipped')
+      const completed = record.targets.filter(({ status }) => status === 'uploaded' || status === 'verified').length
+      const cancelled = skipped || record.targets.some(({ status }) => status === 'cancelled')
       const status = completed === groups.length ? (verify ? 'verified' : 'uploaded')
-        : completed > 0 ? 'partial' : stopped ? 'cancelled' : 'failed'
-      const result = { status, ...(stopped && { error: '分发已中止，未开始的目标已跳过。' }) }
-      return attempted ? completeTransfer(result) : finish(result)
+        : completed > 0 ? 'partial' : cancelled ? 'cancelled' : 'failed'
+      const result = { status, ...(cancelled && {
+        error: `分发已中止。${skipped ? '未开始的目标已跳过。' : ''}请核对逐目标回执和远端文件后再处理。`,
+      }) }
+      // Cancellation can race with an in-flight receipt. Preserve it locally,
+      // but do not submit task evidence under an aborted request.
+      if (signal?.aborted) return finish({ ...result, ...(binding && completed && {
+        trackingError: '请求已中止，未同步已确认的分发回执。请按当前方案核对逐目标回执和远端文件。',
+      }) })
+      return completeTransfer(result)
     },
   })
 }

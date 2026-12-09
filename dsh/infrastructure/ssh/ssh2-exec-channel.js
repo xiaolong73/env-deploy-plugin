@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
-import { waitFor } from './ssh2-operation.js'
+import { openSshChannel } from './ssh2-operation.js'
 
 const MAX_OUTPUT = 512 * 1024
 const MAX_STDERR = 4096
@@ -61,84 +61,64 @@ function collectOutput(handle, { timeout, signal, captureResult }) {
   })
 }
 
-/**
- * 流式执行：日志跟读（tail -F / docker logs --follow）用。
- * 返回与 child_process 同形的句柄：stdout/stderr 可读流、on('error'|'close')、kill()。
- * 与 run() 共用同一条连接，所以跟读不额外建立会话、也不额外付认证成本。
- */
-export function execStream(lease, command) {
+/** Child-process-style stream, with cancellation that never releases the wire slot early. */
+export function execStream(acquire, command, { signal, openTimeout, closeTimeout } = {}) {
   const handle = new EventEmitter()
   handle.stdout = new PassThrough()
   handle.stderr = new PassThrough()
-
-  let channel = null
-  let stopped = false
+  const stopped = new AbortController()
+  const openingSignal = signal ? AbortSignal.any([signal, stopped.signal]) : stopped.signal
+  let closeChannel
   let finished = false
-  const closeChannel = () => {
-    try {
-      channel?.close()
-    } catch {
-      // 通道可能已关闭
-    }
-  }
-  handle.kill = () => {
-    stopped = true
-    channel?.unpipe(handle.stdout)
-    channel?.stderr.unpipe(handle.stderr)
-    closeChannel()
-    lease.release()
+
+  function finish(code, exitSignal, error) {
+    if (finished) return
+    finished = true
+    signal?.removeEventListener('abort', abort)
     handle.stdout.end()
     handle.stderr.end()
+    if (error) handle.emit('error', error)
+    handle.emit('close', code, exitSignal)
   }
 
-  const fail = (error) => {
-    lease.release()
-    if (stopped || finished) return
-    finished = true
-    handle.stdout.end()
-    handle.stderr.end()
-    handle.emit('error', error)
-    handle.emit('close', null, null)
+  handle.kill = () => {
+    if (finished) return
+    stopped.abort()
+    closeChannel?.()
+    // Notify queued (not yet opened) consumers asynchronously, like child_process.
+    queueMicrotask(() => finish(null, null))
   }
-  lease.client.then((client) => {
-    if (stopped) return
-    client.exec(commandLine(command), (error, ch) => {
-      if (error) {
-        fail(new Error(`下达命令失败：${error.message}`, { cause: error }))
-        return
+  const abort = () => handle.kill()
+  signal?.addEventListener('abort', abort, { once: true })
+
+  const line = commandLine(command)
+  void openSshChannel(acquire, (client, cb) => client.exec(line, cb), (ch) => {
+    ch.unpipe(handle.stdout)
+    ch.stderr.unpipe(handle.stderr)
+    // ssh2 close can wait for readable 'end'; drain buffered output locally.
+    ch.resume()
+    ch.stderr.resume()
+    ch.close()
+  }, {
+    signal: openingSignal, openTimeout, closeTimeout,
+    describeError: (error) => `下达命令失败：${error.message}`,
+    onChannel(ch, close) {
+      closeChannel = close
+      const onError = (error) => {
+        finish(null, null, error)
+        close()
       }
-      channel = ch
-      const onError = (error) => { fail(error); closeChannel() }
       ch.on('error', onError)
       ch.stderr.on('error', onError)
-      if (stopped) {
-        closeChannel()
-        return
-      }
+      ch.once('close', (code, exitSignal) => finish(code, exitSignal))
       ch.pipe(handle.stdout)
       ch.stderr.pipe(handle.stderr)
-      ch.once('close', (code, signal) => {
-        lease.release()
-        if (finished) return
-        finished = true
-        handle.stdout.end()
-        handle.stderr.end()
-        handle.emit('close', code, signal)
-      })
       ch.end()
-    })
-  }).catch(fail)
-
+    },
+  }).catch((error) => finish(null, null, openingSignal.aborted ? undefined : error))
   return handle
 }
 
-export async function execCommand(lease, command, { timeout = DEFAULT_TIMEOUT_MS, signal, captureResult = false } = {}) {
-  try {
-    await waitFor(lease.client, signal)
-    signal?.throwIfAborted()
-  } catch (error) {
-    lease.release()
-    throw error
-  }
-  return collectOutput(execStream(lease, command), { timeout, signal, captureResult })
+export function execCommand(acquire, command, { timeout = DEFAULT_TIMEOUT_MS, signal, captureResult = false, openTimeout, closeTimeout } = {}) {
+  return collectOutput(execStream(acquire, command, { openTimeout, closeTimeout }), { timeout, signal, captureResult })
 }

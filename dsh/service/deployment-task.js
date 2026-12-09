@@ -5,32 +5,42 @@ import { deploymentModelId, validateDeploymentPlan } from '../domain/deployment-
 const outcomes = new Set(['succeeded', 'failed', 'cancelled'])
 const evidenceSteps = new Set(['inspect', 'prepare', 'start', 'verify'])
 const evidenceStatuses = new Set(['running', 'success', 'warning', 'failed', 'skipped'])
+const executionPrerequisites = {
+  distribute: { passing: ['success'], downstream: ['prepare', 'start', 'verify'] },
+  prepare: { passing: ['success', 'skipped'], downstream: ['start', 'verify'] },
+  start: { passing: ['success'], downstream: ['verify'] },
+}
 const evidenceText = (value) => typeof value === 'string' && value.trim() && value.length <= 1000
 const active = (task) => ['planning', 'awaiting-approval', 'running'].includes(task.status)
 const fileKey = (row, file) => JSON.stringify([row.target, row.destination, file.name])
 
 export function createDeploymentTaskService({ request, lookup, now = () => new Date().toISOString() }) {
   function summary(task) {
-    const { id, model, status, plan, runtime, createdAt, version } = task
+    const { id, model, status, runtime, createdAt, version } = task
+    const plan = task.plan ?? {}
+    const { distribution = [] } = plan
     const steps = Object.fromEntries(Object.entries(runtime.stepEvidence ?? {}).filter(([, row]) => row.planVersion === task.planVersion)
-      .map(([id, { status, detail, at }]) => [id, { status, detail, ...(at && { at }) }]))
+      .map(([id, { status, detail, at, invalidatedAt }]) => [id, {
+        status, detail, ...(at && { at }), ...(invalidatedAt && { invalidatedAt }),
+      }]))
     if (plan.nodes) {
       steps.plan = { status: 'success', detail: '本版方案已保存' }
-      if (!plan.distribution.length) steps.distribute = { status: 'skipped', detail: '方案无需分发脚本' }
+      if (!distribution.length) steps.distribute = { status: 'skipped', detail: '方案无需分发脚本' }
     }
     return {
       id, model, status, createdAt, revision: version, framework: plan.framework, deploymentMode: plan.deploymentMode,
       version: plan.docsVersion, section: plan.section, source: plan.source, planVersion: task.planVersion,
       ...(plan.nodes && { plan: { nodes: plan.nodes, links: plan.links, image: plan.image, weights: plan.weights,
-        startup: plan.startup, acceptance: plan.acceptance, distribution: plan.distribution } }),
+        startup: plan.startup, acceptance: plan.acceptance, distribution } }),
       steps, startedAt: runtime.startedAt ?? null, finishedAt: runtime.finishedAt ?? null,
+      ...(runtime.executionStartedAt && { executionStartedAt: runtime.executionStartedAt }),
       ...(runtime.outcomeEvidence && { outcomeEvidence: runtime.outcomeEvidence }),
     }
   }
   async function ownedTask(owner, taskId, signal) {
     if (!owner || !isTaskId(taskId)) throw new Error('请提供当前会话的有效部署任务 ID。')
     const { task } = await request(`/tasks/${taskId}?limit=1`, { signal })
-    if (task?.mode !== 'real' || task.runtime?.deploymentOwner !== owner || !task.plan?.framework) {
+    if (task?.mode !== 'real' || task.runtime?.deploymentOwner !== owner) {
       throw new Error('该 ID 不是当前会话的真实部署任务。')
     }
     return task
@@ -42,18 +52,20 @@ export function createDeploymentTaskService({ request, lookup, now = () => new D
     return summary(result.task)
   }
   function requireVersion(task, planVersion) {
-    if (task.planVersion !== planVersion || !task.plan.nodes || !active(task)) throw new Error('方案版本已变更、任务已结束或尚无完整方案。')
+    if (task.planVersion !== planVersion || !task.plan?.nodes || !active(task)) throw new Error('方案版本已变更、任务已结束或尚无完整方案。')
   }
   function requirePrerequisites(task, step) {
     const evidence = task.runtime.stepEvidence ?? {}
-    const completed = (id, statuses) => evidence[id]?.planVersion === task.planVersion && statuses.includes(evidence[id].status)
-    if (['prepare', 'start', 'verify'].includes(step) && task.plan.distribution.length && !completed('distribute', ['success'])) {
+    const completed = (id) => evidence[id]?.planVersion === task.planVersion && executionPrerequisites[id].passing.includes(evidence[id].status)
+    if (executionPrerequisites.distribute.downstream.includes(step) && task.plan.distribution.length && !completed('distribute')) {
       throw new Error('请先完成当前方案的全部脚本分发，再进入资源准备。')
     }
-    if (['start', 'verify'].includes(step) && !completed('prepare', ['success', 'skipped'])) {
+    if (executionPrerequisites.prepare.downstream.includes(step) && !completed('prepare')) {
       throw new Error('请先根据各节点的实际检查或获取结果，完成镜像和权重准备。')
     }
-    if (step === 'verify' && !completed('start', ['success'])) throw new Error('请先记录方案所需服务的就绪结果，再验证推理。')
+    if (executionPrerequisites.start.downstream.includes(step) && !completed('start')) {
+      throw new Error('请先记录方案所需服务的就绪结果，再验证推理。')
+    }
   }
   async function runningTask(owner, taskId, planVersion, signal) {
     const task = await ownedTask(owner, taskId, signal)
@@ -63,17 +75,40 @@ export function createDeploymentTaskService({ request, lookup, now = () => new D
   }
   async function savePlan(owner, taskId, input, signal) {
     const task = await ownedTask(owner, taskId, signal)
-    if (!active(task) || task.status === 'running' || task.runtime.startedAt) throw new Error('执行已开始或任务已结束；请新建任务以调整方案。')
+    if (!active(task) || task.status === 'running') throw new Error('任务已在执行或已结束；请新建任务以调整方案。')
     const plan = { ...task.plan, ...validateDeploymentPlan(input) }
     if (JSON.stringify(plan) === JSON.stringify(task.plan)) return summary(task)
     const saved = await request(`/tasks/${task.id}/plan`, { body: { plan, expectedVersion: task.version }, signal })
     return summary(saved.task)
   }
   function withStep(task, step, status, detail, at = now()) {
-    return { ...task.runtime, stepEvidence: { ...task.runtime.stepEvidence,
-      [step]: { planVersion: task.planVersion, status, detail, at } } }
+    const { planVersion } = task
+    const stepEvidence = { ...task.runtime.stepEvidence }
+    const previous = stepEvidence[step]
+    const invalidatedAt = previous?.planVersion === planVersion ? previous.invalidatedAt : undefined
+    stepEvidence[step] = { planVersion, status, detail, at, ...(invalidatedAt && { invalidatedAt }) }
+    const prerequisite = Object.hasOwn(executionPrerequisites, step) ? executionPrerequisites[step] : undefined
+    const wasPassing = previous?.planVersion === planVersion && prerequisite?.passing.includes(previous.status)
+    const hasDependentEvidence = prerequisite?.downstream.some((id) =>
+      stepEvidence[id]?.planVersion === planVersion && stepEvidence[id].status !== 'pending')
+    if (prerequisite && !prerequisite.passing.includes(status) && (wasPassing || hasDependentEvidence)) {
+      for (const dependent of prerequisite.downstream) {
+        stepEvidence[dependent] = { planVersion, status: 'pending', detail: '前置阶段已重开，需要重新核对。', invalidatedAt: at }
+      }
+    }
+    return { ...task.runtime, stepEvidence }
   }
   return {
+    /** 会话确定要部署某个模型时立即建立任务：界面马上有任务 ID，并从这一刻开始计时。 */
+    async ensure(owner, { model } = {}, signal) {
+      if (!owner || typeof model !== 'string' || !deploymentModelId.test(model)) return null
+      const { tasks: rows = [] } = await request('/tasks?limit=50', { signal })
+      const mine = rows.filter((task) => task.mode === 'real' && task.runtime?.deploymentOwner === owner)
+      const existing = mine.find((task) => task.model === model && active(task))
+      if (existing) return summary(existing)
+      const { task } = await request('/tasks', { signal, body: { mode: 'real', model, runtime: { deploymentOwner: owner } } })
+      return summary(task)
+    },
     async assertRunning(owner, taskId, planVersion, signal, step) {
       const task = await runningTask(owner, taskId, planVersion, signal)
       if (step) requirePrerequisites(task, step)
@@ -110,12 +145,17 @@ export function createDeploymentTaskService({ request, lookup, now = () => new D
         const plan = input === undefined ? undefined : validateDeploymentPlan(input)
         const result = await lookup(model, { version, section, signal })
         if (result.status !== 'selected') throw new Error('未找到所选官方方案，不能创建部署任务。')
-        const { task } = await request('/tasks', { signal, body: {
-          mode: 'real', model,
-          plan: { framework: ascendFramework, deploymentMode: officialDeploymentMode(result.selected),
-            docsVersion: version, section, source: result.selected.url, ...plan },
-          runtime: { deploymentOwner: owner },
-        } })
+        const nextPlan = { framework: ascendFramework, deploymentMode: officialDeploymentMode(result.selected),
+          docsVersion: version, section, source: result.selected.url, ...plan }
+        // 登记模型时已建过任务：补齐方案即可，沿用同一个任务 ID，计时不中断。
+        const { tasks: rows = [] } = await request('/tasks?limit=50', { signal })
+        const pending = rows.find((task) => task.mode === 'real' && task.runtime?.deploymentOwner === owner
+          && task.model === model && active(task) && !task.plan?.nodes)
+        if (pending) {
+          const saved = await request(`/tasks/${pending.id}/plan`, { body: { plan: nextPlan, expectedVersion: pending.version }, signal })
+          return summary(saved.task)
+        }
+        const { task } = await request('/tasks', { signal, body: { mode: 'real', model, plan: nextPlan, runtime: { deploymentOwner: owner } } })
         return summary(task)
       }
       if (action === 'save_plan') return savePlan(owner, taskId, input, signal)
@@ -124,7 +164,8 @@ export function createDeploymentTaskService({ request, lookup, now = () => new D
       if (action === 'start') {
         requireVersion(task, planVersion)
         if (task.status === 'running') return summary(task)
-        return update(task, 'running', { ...task.runtime, startedAt: now() }, signal)
+        const at = now()
+        return update(task, 'running', { ...task.runtime, startedAt: task.runtime.startedAt ?? at, executionStartedAt: at }, signal)
       }
       if (action === 'step') {
         requireVersion(task, planVersion)

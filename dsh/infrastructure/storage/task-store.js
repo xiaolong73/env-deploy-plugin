@@ -173,6 +173,16 @@ function assertStepStatuses(stepStatuses) {
   }
 }
 
+function taskIdSlug(model, max = 24) {
+  const slug = String(model ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+  return slug.slice(0, max).replace(/-+$/g, '') || 'deployment'
+}
+
+function taskIdStamp(date) {
+  const pad = (value) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`
+}
+
 /**
  * SQLite + task-directory store for deployment tasks.
  * The service is the single writer; callers pass expectedVersion for optimistic locking.
@@ -198,6 +208,7 @@ export function openTaskStore({ directory, clock = () => new Date() }) {
     insertTask: db.prepare(`INSERT INTO tasks (id, mode, model, status, approval, plan_version, plan_json, runtime_json, step_statuses_json, version, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`),
     getTask: db.prepare('SELECT * FROM tasks WHERE id = ?'),
+    listRealTasks: db.prepare("SELECT * FROM tasks WHERE mode = 'real' ORDER BY created_at DESC, rowid DESC LIMIT ?"),
     updateTask: db.prepare(`UPDATE tasks SET status = ?, approval = ?, plan_version = ?, plan_json = ?, runtime_json = ?, step_statuses_json = ?, version = version + 1, updated_at = ?
       WHERE id = ? AND version = ?`),
     insertEvent: db.prepare('INSERT INTO task_events (task_id, type, at, data_json) VALUES (?, ?, ?, ?)'),
@@ -286,7 +297,8 @@ export function openTaskStore({ directory, clock = () => new Date() }) {
       })
     },
 
-    createTask({ id = `task-${randomUUID()}`, mode, model, status = 'planning', plan = null, runtime = null, stepStatuses = {}, planVersion, logWatch } = {}) {
+    createTask({ mode, model, status = 'planning', plan = null, runtime = null, stepStatuses = {}, planVersion, logWatch,
+      id = `task-${taskIdSlug(model, 20)}-${taskIdStamp(clock())}-${randomUUID().slice(0, 4)}` } = {}) {
       if (typeof id !== 'string' || !isTaskId(id)) throw new Error('任务 ID 需为小写字母、数字或中划线，最长 64 个字符。')
       if (statements.getTask.get(id)) throw new Error(`任务已存在：${id}`)
       if (!TASK_MODES.includes(mode)) throw new Error(`未知任务模式：${mode}`)
@@ -302,6 +314,8 @@ export function openTaskStore({ directory, clock = () => new Date() }) {
       if (plan !== null && planVersion !== undefined && planVersion < 1) throw new Error('保存初始方案时方案版本需大于 0。')
       const initialPlanVersion = plan === null ? 0 : (planVersion ?? 1)
       const at = now()
+      // 建立任务即开始计时：创建时写入 startedAt，探测、方案、脚本开发都不再漏计。
+      const initialRuntime = runtime === null || runtime === undefined ? null : { startedAt: at, ...runtime }
       const directory = join(deployments, id)
       const planFile = join(directory, 'plan.json')
       if (plan !== null) {
@@ -310,7 +324,7 @@ export function openTaskStore({ directory, clock = () => new Date() }) {
       }
       try {
         transaction(() => {
-          statements.insertTask.run(id, mode, model, status, null, initialPlanVersion, JSON.stringify(plan), JSON.stringify(runtime), JSON.stringify(stepStatuses), at, at)
+          statements.insertTask.run(id, mode, model, status, null, initialPlanVersion, JSON.stringify(plan), JSON.stringify(initialRuntime), JSON.stringify(stepStatuses), at, at)
           if (logWatch) db.prepare('INSERT INTO log_watches(task_id,owner,view_key,sources) VALUES (?,?,?,?)')
             .run(id, logWatch.owner, randomUUID(), JSON.stringify(logWatch.sources))
           insertEvent(id, 'task/created', at, { mode, model, status })
@@ -325,6 +339,11 @@ export function openTaskStore({ directory, clock = () => new Date() }) {
 
     getTask(id) {
       return parseTask(statements.getTask.get(id))
+    },
+
+    recentRealTasks(limit = 20) {
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('任务分页条数需在 1–100 之间。')
+      return statements.listRealTasks.all(limit).map(parseTask)
     },
 
     requireTask,

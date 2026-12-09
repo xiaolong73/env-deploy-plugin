@@ -30,23 +30,25 @@ export async function ssh2Available() {
   }
 }
 
+export function sshConnectionKey({ hostname, user, port, connectionId }) {
+  return JSON.stringify([user, hostname, port, connectionId])
+}
+
 /**
  * 创建后端实例。连接按登录身份、地址和端口复用，
  * 命令、日志和文件传输复用同一条连接的独立通道。
  */
 export function createSsh2Backend({
-  password, idleTtl, getTargetPassword, getDefaultPrivateKey,
+  password, idleTtl, getTargetPassword, getDefaultPrivateKey, quota = {},
   createClient = async () => new (await loadSsh2()).Client(),
 } = {}) {
-  const pool = createConnectionPool({ createClient, idleTtl })
+  const { openTimeout, closeTimeout, ...admission } = quota
+  const pool = createConnectionPool({ ...admission, createClient, idleTtl })
   const connectionConfig = createSsh2ConnectionConfig({ password, getTargetPassword, getDefaultPrivateKey })
 
-  function keyOf({ hostname, user, port, connectionId }) {
-    return JSON.stringify([user, hostname, port, connectionId])
-  }
-
-  function acquire(target) {
-    return pool.acquire(keyOf(target), () => connectionConfig(target))
+  function channelFor(target, purpose) {
+    const key = sshConnectionKey(target)
+    return (signal) => pool.acquireChannel(key, () => connectionConfig(target), purpose, signal)
   }
 
   async function connect(target, credential, { signal, commit }) {
@@ -58,7 +60,7 @@ export function createSsh2Backend({
       await waitFor(lease.client, signal)
       signal?.throwIfAborted()
       const { record, connection } = commit()
-      pool.reuse(pending, keyOf(connection))
+      pool.reuse(pending, sshConnectionKey(connection))
       return record
     } catch (error) {
       pool.close(pending, error)
@@ -73,11 +75,17 @@ export function createSsh2Backend({
     connect,
     async run(target, command, options) {
       options?.signal?.throwIfAborted()
-      return execCommand(acquire(target), command, options)
+      return execCommand(channelFor(target), command, { ...options, openTimeout, closeTimeout })
     },
-    stream(target, command) { return execStream(acquire(target), command) },
-    upload(target, request, options) { return uploadFiles(() => acquire(target), request, options) },
-    uploadLocalFile(target, request, options) { return uploadLocalFile(() => acquire(target), request, options) },
+    stream(target, command, { purpose, signal } = {}) {
+      return execStream(channelFor(target, purpose), command, { signal, openTimeout, closeTimeout })
+    },
+    upload(target, request, options) {
+      return uploadFiles(channelFor(target), request, { ...options, openTimeout, closeTimeout })
+    },
+    uploadLocalFile(target, request, options) {
+      return uploadLocalFile(channelFor(target), request, { ...options, openTimeout, closeTimeout })
+    },
     dispose: pool.dispose,
     stats: pool.stats,
   }

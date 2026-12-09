@@ -1,4 +1,4 @@
-import { machineIp } from '../../dsh/shared/machine-addresses.js'
+import { inferredMachineIps, machineIp } from '../../dsh/shared/machine-addresses.js'
 export { machineIp, validIPv4 } from '../../dsh/shared/machine-addresses.js'
 
 /** @typedef {{ id?: string, target?: string, ssh?: string, address?: string, ip?: string, hostname?: string, publicIp?: string, privateIp?: string }} MachineAddress */
@@ -16,13 +16,19 @@ export function machineName(machine) {
 
 /** @param {MachineAddress[]} machines @returns {MachineLabel} */
 export function machineLabels(machines) {
-  /** @type {Map<string, string>} */
+  /** @type {Map<string, { label: string, rank: number }>} */
   const labels = new Map()
   for (const machine of machines) {
-    const ip = displayIp(machine)
+    const inferred = inferredMachineIps(machine.address, machine.ip, machine.target, machine.ssh, machine.hostname).publicIp
+    const publicIp = machine.publicIp ?? (inferred !== machine.privateIp ? inferred : undefined)
+    const ip = publicIp ?? displayIp(machine)
+    const rank = machine.publicIp ? 3 : publicIp ? 2 : ip ? 1 : 0
     for (const key of [machine.id, machine.target, machine.ssh]) {
-      if (key && (ip || !labels.has(key))) labels.set(key, ip ?? machineName(machine))
+      const previous = key ? labels.get(key) : undefined
+      if (key && (!previous || (rank > 0 && rank >= previous.rank))) {
+        labels.set(key, { label: ip ?? machineName(machine), rank })
+      }
     }
   }
-  return (id) => labels.get(id) ?? machineName({ target: id })
+  return (id) => labels.get(id)?.label ?? machineName({ target: id })
 }

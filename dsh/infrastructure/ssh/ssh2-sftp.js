@@ -1,24 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { remoteUploadFile, uploadDirectory, validateUploadFiles } from '../../domain/upload-path.js'
 import { assertUnchangedSource, openLocalUpload } from './local-upload-source.js'
-import { waitFor } from './ssh2-operation.js'
+import { openSshChannel, waitFor } from './ssh2-operation.js'
 
-function openSftp(client, signal) {
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason)
-    const ready = (error, session) => {
-      signal?.removeEventListener('abort', abort)
-      if (error) return reject(error)
-      if (signal?.aborted) {
-        try { session.end() } catch { /* 会话可能已关闭 */ }
-        return reject(signal.reason)
-      }
-      resolve(session)
-    }
-    signal?.throwIfAborted()
-    signal?.addEventListener('abort', abort, { once: true })
-    try { client.sftp(ready) } catch (error) { ready(error) }
-  })
+function openSftp(acquire, options) {
+  return openSshChannel(acquire, (client, cb) => client.sftp(cb), (sftp) => sftp.end(), options)
 }
 
 export async function ensureSftpUploadDirectory(sftp, directory, signal) {
@@ -55,45 +41,28 @@ export async function ensureSftpUploadDirectory(sftp, directory, signal) {
 }
 
 /** 通过 SFTP 准备绝对目录并上传，不使用 SFTP 起始目录。 */
-export async function uploadFiles(acquire, { directory, files, verify = false }, { signal } = {}) {
+export async function uploadFiles(acquire, { directory, files, verify = false }, options = {}) {
+  const { signal } = options
   const base = uploadDirectory(directory)
   validateUploadFiles(files)
-  signal?.throwIfAborted()
-  const lease = acquire()
+  const { channel: sftp, close } = await openSftp(acquire, options)
   try {
-    const client = await waitFor(lease.client, signal)
-    signal?.throwIfAborted()
-    const sftp = await openSftp(client, signal)
-    const abort = () => { try { sftp.end() } catch { /* 会话可能已关闭 */ } }
-    signal?.addEventListener('abort', abort, { once: true })
-    try {
-      signal?.throwIfAborted()
-      const actual = await ensureSftpUploadDirectory(sftp, base, signal)
-      const uploaded = []
-      for (const { name, body } of files) {
-        signal?.throwIfAborted()
-        const remote = `${base}/${name}`
-        await new Promise((resolve, reject) => {
-          const data = typeof body === 'string' ? body : Buffer.from(body)
-          sftp.writeFile(remote, data, { flag: 'wx' }, (error) => (error ? reject(error) : resolve()))
-        })
-        let digest
-        if (verify) {
-          signal?.throwIfAborted()
-          const readBack = await new Promise((resolve, reject) => {
-            sftp.readFile(remote, (error, data) => (error ? reject(error) : resolve(data)))
-          })
-          digest = createHash('sha256').update(readBack).digest('hex')
-        }
-        uploaded.push({ name, ...(verify && { sha256: digest }) })
+    const actual = await waitFor(ensureSftpUploadDirectory(sftp, base, signal), signal)
+    const uploaded = []
+    for (const { name, body } of files) {
+      const remote = `${base}/${name}`
+      const data = typeof body === 'string' ? body : Buffer.from(body)
+      await sftpRequest(sftp, signal, 'writeFile', remote, data, { flag: 'wx' })
+      let digest
+      if (verify) {
+        const readBack = await sftpRequest(sftp, signal, 'readFile', remote)
+        digest = createHash('sha256').update(readBack).digest('hex')
       }
-      return { destination: actual, files: uploaded }
-    } finally {
-      signal?.removeEventListener('abort', abort)
-      try { sftp.end() } catch { /* 会话可能已关闭 */ }
+      uploaded.push({ name, ...(verify && { sha256: digest }) })
     }
+    return { destination: actual, files: uploaded }
   } finally {
-    lease.release()
+    close()
   }
 }
 
@@ -159,23 +128,17 @@ async function transferLocalFile(sftp, file, identity, remotePath, directory, si
   }
 }
 
-export async function uploadLocalFile(acquire, { source, remotePath }, { signal } = {}) {
+export async function uploadLocalFile(acquire, { source, remotePath }, options = {}) {
+  const { signal } = options
   const { directory } = remoteUploadFile(remotePath)
   signal?.throwIfAborted()
   const file = await openLocalUpload(source)
   try {
-    signal?.throwIfAborted()
-    const lease = acquire()
+    const { channel: sftp, close } = await openSftp(acquire, options)
     try {
-      const client = await waitFor(lease.client, signal)
-      const sftp = await openSftp(client, signal)
-      try {
-        return await transferLocalFile(sftp, file, source.identity, remotePath, directory, signal)
-      } finally {
-        try { sftp.end() } catch { /* 会话可能已关闭 */ }
-      }
+      return await transferLocalFile(sftp, file, source.identity, remotePath, directory, signal)
     } finally {
-      lease.release()
+      close()
     }
   } finally {
     await file.close()

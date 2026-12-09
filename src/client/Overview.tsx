@@ -51,7 +51,7 @@ export function Overview({ snapshot, hasOfficialSelection, navigate, operations,
     { label: '部署方式', value: singleDeployment ? '单机部署' : [plan.mode, plan.connector].filter(Boolean).join(' + ') },
     { label: '目标机器', value: targetLabel },
     { label: '部署耗时', value: single ? runDuration(single, runMonitor.sampledAt ?? Date.parse(singleDeployment?.sampledAt ?? String(single.startedAt))) : runtime.elapsed || '未开始', mono: true },
-    { label: '任务 ID', value: (single?.id ?? plan.id) || '待创建', mono: true },
+    { label: '任务 ID', value: realTask?.id || single?.id || plan.id || '待创建', mono: true },
   ]
   const [inspectionStatus, inspectionLabel] = probeStatus(operations)
   const tutorial = operations?.tutorial

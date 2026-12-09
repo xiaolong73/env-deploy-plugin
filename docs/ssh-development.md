@@ -28,7 +28,8 @@ export function createRemoteHostname({ run }) {
 | --- | --- |
 | `resolveTarget(target, { port })` | 校验目标配置并返回 `{ hostname, user, port, transport }`。它不建连，也不测试登录是否成功。 |
 | `run(target, command, { port, timeout, signal })` | 执行短命令并返回 stdout 字符串。命令失败时抛错。`timeout` 以毫秒计，`signal` 可贯穿握手和命令等待。 |
-| `stream(target, command, { port })` | 返回带 `stdout`、`stderr`、`error`、`close` 和 `kill()` 的句柄。适用于长日志和脚本执行。 |
+| `stream(target, command, { port, signal, purpose })` | 返回带 `stdout`、`stderr`、`error`、`close` 和 `kill()` 的句柄。日志跟读传 `purpose: 'log'` 以使用受限的日志槽位；脚本执行不传。 |
+| `targetKey(target, { port })` | 返回用于共享本地 SSH 连接和日志通道的不透明身份键，包含实际端口和凭据身份；不建连。仅用于内部比较，不要输出到日志或作为公开标识。 |
 | `upload(target, { directory, files, verify }, { port, signal })` | 通过 SFTP 上传到已确认的远端绝对目录。`files` 中每项是 `{ name, body }`，`body` 支持字符串和 `Uint8Array`。已有同名文件会被拒绝。显式设 `verify: true` 可回读并返回 SHA-256。 |
 
 `run` 和 `stream` 的数组参数会用空格拼接成远端 Shell 命令。可以直接传固定命令，例如 `['hostname']`。涉及用户提供的路径等参数时，先按业务规则校验，再复用仓库的 Shell 引用逻辑。 [SSH 方法定义](../dsh/infrastructure/ssh/ssh-service.js#L11) · [命令参数示例](../dsh/service/script-runs.js)

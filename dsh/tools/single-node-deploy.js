@@ -7,7 +7,7 @@ export function registerSingleNodeDeployTool(ctx, deps) {
   if (!deps.jobs) ctx.effect(()=>()=>{previews.clear();jobs.dispose()})
   return ctx.tools.register({
     name:toolName,
-    description:'用户明确选择时使用的本地制品单机快速部署。若用户指定官方教程或希望沿用原文脚本，使用 prepare_ascend_official_scripts。preview 展示插件生成的脚本；start 直接执行同一预览的字节。',
+    description:'用户明确选择时使用的本地制品单机快速部署。若用户指定官方教程或希望沿用原文脚本，使用 prepare_ascend_official_scripts。preview 展示插件生成的脚本；start 执行同一预览并自动检查健康、模型列表及一次实际推理。',
     parameters:{type:'object',required:['action'],additionalProperties:false,properties:{
       action:{type:'string',enum:['preview','start','status','logs','cancel']},jobId:{type:'string'},
       previewId:{type:'string',description:'start 专用：已生成并展示的脚本预览 ID。不能与部署参数一起提交。'},

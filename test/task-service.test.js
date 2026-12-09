@@ -200,6 +200,51 @@ test('内置服务无需监听端口，Host 重启后恢复已登记的采集任
   }
 })
 
+test('内置服务恢复跨会话日志订阅时按已解析的 SSH 身份复用跟读', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-shared-log-watch-'))
+  const store = openTaskStore({ directory })
+  const streams = []
+  const stream = (target, command, options) => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new PassThrough(), stderr: new PassThrough(),
+      kill() { this.stopped = true },
+    })
+    streams.push({ target, command, options, child })
+    return child
+  }
+  const targetKey = (target, { port = 22 } = {}) => JSON.stringify([
+    'ops', target === 'node-alias' ? 'node.test' : target, port, 'credential-ref',
+  ])
+  const source = (target) => ({ target, machineId: target, componentId: 'api', kind: 'file', name: '/var/log/api.log' })
+  let runtime
+  try {
+    const first = store.createTask({ model: 'm', mode: 'real', logWatch: { owner: 'a', sources: [source('node-alias')] } })
+    const second = store.createTask({ model: 'm', mode: 'real', logWatch: { owner: 'b', sources: [source('node.test')] } })
+    runtime = createTaskRuntime({ store, stream, targetKey })
+    runtime.resume()
+    assert.equal(streams.length, 1)
+    assert.equal(streams[0].options.purpose, 'log')
+    const service = createLocalTaskClient(runtime.dispatch)
+    const a = store.logView(first.id, 'a')
+    const b = store.logView(second.id, 'b')
+    streams[0].child.stdout.write('first shared line\n')
+    assert.throws(() => store.readLogRecords(second.id, a.viewKey), /日志|授权/)
+    assert.equal(store.readLogRecords(first.id, a.viewKey).logs[0].message, 'first shared line')
+    assert.equal(store.readLogRecords(second.id, b.viewKey).logs[0].message, 'first shared line')
+    await service(`/tasks/${first.id}/stop-log-watch`, { body: { owner: 'a' } })
+    assert.equal(streams[0].child.stopped, undefined)
+    streams[0].child.stdout.write('only active task gets this\n')
+    assert.equal(store.readLogRecords(first.id, a.viewKey).logs.length, 1)
+    assert.equal(store.readLogRecords(second.id, b.viewKey).logs.length, 2)
+    await service(`/tasks/${second.id}/stop-log-watch`, { body: { owner: 'b' } })
+    assert.equal(streams[0].child.stopped, true)
+  } finally {
+    await runtime?.close()
+    store.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 test('多机采集、工作台续读、诊断补查及停止后的归档', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-log-watch-'))
   const store = openTaskStore({ directory })

@@ -6,22 +6,22 @@ import { emptySnapshot, pendingModelSnapshot } from '../src/client/model.ts'
 const tool = registerModelInfoTool({ tools: { register: (definition) => definition } })
 const caller = { agent: { session: { id: 'test-session' } } }
 
-test('仅提供完整模型 ID 即可登记，并产生总览同步数据', () => {
+test('仅提供完整模型 ID 即可登记，并产生总览同步数据', async () => {
   const model = 'Qwen/Qwen3-32B-Instruct'
-  const result = tool.execute({ model }, caller)
+  const result = await tool.execute({ model }, caller)
   assert.deepEqual(result, { model })
   assert.deepEqual(tool.output.presentationMeta(null, result), { modelDeploymentModel: { model } })
   assert.deepEqual(JSON.parse(tool.output.render(null, result)[0].text), { model })
 })
 
-test('模型登记拒绝非会话调用、空值及原始对话', () => {
-  assert.throws(() => tool.execute({ model: 'Qwen3-32B' }, {}), /DSH 会话/)
+test('模型登记拒绝非会话调用、空值及原始对话', async () => {
+  await assert.rejects(tool.execute({ model: 'Qwen3-32B' }, {}), /DSH 会话/)
   for (const model of ['', '  ', '请帮我部署 Qwen3-32B', 'model\nnew-line', 'a'.repeat(97)]) {
-    assert.throws(() => tool.execute({ model }, caller), /有效的目标模型 ID/)
+    await assert.rejects(tool.execute({ model }, caller), /有效的目标模型 ID/)
   }
 })
 
-test('教程输出使用 DSH 支持的字段类型，长度及链接由执行层校验', () => {
+test('教程输出使用 DSH 支持的字段类型，长度及链接由执行层校验', async () => {
   const model = 'Qwen/Qwen3-32B-Instruct'
   const tutorial = { title: '部署教程', url: 'https://example.com/deploy#start' }
   const schema = tool.output.schema.properties.tutorial
@@ -30,14 +30,14 @@ test('教程输出使用 DSH 支持的字段类型，长度及链接由执行层
     assert.equal(property.type, 'string')
     assert.ok(Object.keys(property).every((key) => ['type', 'description'].includes(key)))
   }
-  const result = tool.execute({ model, tutorial }, caller)
+  const result = await tool.execute({ model, tutorial }, caller)
   assert.deepEqual(result, { model, tutorial })
   assert.deepEqual(tool.output.presentationMeta(null, result), { modelDeploymentModel: { model, tutorial } })
   for (const title of ['', 'a'.repeat(161)]) {
-    assert.throws(() => tool.execute({ model, tutorial: { title } }, caller), /教程的简短标题/)
+    await assert.rejects(tool.execute({ model, tutorial: { title } }, caller), /教程的简短标题/)
   }
   for (const url of ['https://example.com/' + 'a'.repeat(2048), 'https://user:pass@example.com/', 'javascript:alert(1)']) {
-    assert.throws(() => tool.execute({ model, tutorial: { title: tutorial.title, url } }, caller), /教程链接/)
+    await assert.rejects(tool.execute({ model, tutorial: { title: tutorial.title, url } }, caller), /教程链接/)
   }
 })
 

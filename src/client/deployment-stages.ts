@@ -102,9 +102,12 @@ export function deploymentStages({ phases = [], task, single, runs = [], operati
   const observedStages = new Set<RealDeploymentStep>()
   if (preview || selected || task?.plan || (!task && operations?.scripts?.length)) observedStages.add('plan')
   const steps = realStages.map(([id, name]): Phase & { id: RealDeploymentStep } => {
-    const reported = task ? task.steps?.[id] : phases.find((phase) => phase.id === id)
+    const taskStep = task?.steps?.[id]
+    const reported = task ? taskStep : phases.find((phase) => phase.id === id)
     const passing = reported?.status === 'success' || reported?.status === 'skipped'
-    const matchingRuns = eligibleRuns.filter((run) => scriptStage(run) === id)
+    const invalidatedAt = taskStep?.invalidatedAt ? Date.parse(taskStep.invalidatedAt) : NaN
+    const matchingRuns = eligibleRuns.filter((run) => scriptStage(run) === id &&
+      (!Number.isFinite(invalidatedAt) || new Date(run.startedAt).getTime() > invalidatedAt))
     const latest = matchingRuns.filter((run, index) => matchingRuns.findIndex((entry) => entry.target === run.target && entry.path === run.path) === index)
     const run = latest.find(({ status }) => status === 'connecting' || status === 'running')
       ?? latest.find(({ status }) => status !== 'succeeded') ?? latest[0]

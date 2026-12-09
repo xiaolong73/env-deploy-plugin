@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { buildSingleNodePlan, checkedLaunch } from '../domain/single-node-plan.js'
+import { createInferenceVerifier, inferenceChannelFailure } from './inference-verification.js'
 
 const now = () => new Date().toISOString()
 const remoteWarning = '远端可能已有脚本或容器；未停止、删除或自动重跑。'
@@ -54,40 +55,33 @@ export function createSingleNodeDeploymentService({ssh,deadlineMs=20*60_000,poll
       if (!/^[a-f0-9]{64}$/.test(cid)) throw Error()
       const inspect=`docker inspect --format '{{.Id}} {{.State.Running}} {{.Name}}' ${cid}`
       const expected=`${cid} true /${p.containerName}`
-      // Docker stdout/stderr may contain environment values. Only classify locally; never persist raw lines.
-      const seen = new Set()
-      async function startupMarker() {
-        const text=await run(`docker logs --tail 5 ${cid} 2>&1 | tail -c 8192`)
-        signal.throwIfAborted()
-        const markers=[[/out of memory|\bOOM\b/i,'引擎日志：设备内存不足'],[/traceback|runtimeerror|fatal error/i,'引擎日志：出现异常'],[/loading (model|weights)|loading safetensors/i,'引擎日志：正在加载权重'],[/compil(e|ing)|capturing.*graph/i,'引擎日志：正在编译或捕获计算图'],[/application startup complete|server.*running/i,'引擎日志：服务已启动']]
-        for (const [pattern,msg] of markers) if (pattern.test(text) && !seen.has(msg)) {seen.add(msg);note(r,'readiness',msg)}
-      }
-      const url=`http://127.0.0.1:${p.servicePort}/v1`
-      const curl=`curl -q --noproxy '*' --silent --show-error --fail --max-filesize 262144`
-      signal.throwIfAborted(); note(r,'readiness',`容器 ${cid.slice(0,12)} 已启动；等待 /v1/models`)
+      const verifier=createInferenceVerifier({ssh,target:p.target,port:approved.port,signal,baseUrl:`http://127.0.0.1:${p.servicePort}`,model:p.model})
+      signal.throwIfAborted(); note(r,'readiness',`容器 ${cid.slice(0,12)} 已启动；检查健康接口与 /v1/models`)
+      let readiness
       for (;;) {
-        fail='容器已停止、身份不匹配或 SSH 不可用'
-        const state=(await run(inspect)).trim()
-        await startupMarker()
-        if (state!==expected) throw Error()
-        // Only transient GET failures are polled; never repeat launch or inference.
-        const body=await run(`${curl} --max-time 5 ${url}/models || printf '\\nDSH_NOT_READY'`)
-        if (!body.endsWith('DSH_NOT_READY')) {
-          fail='就绪响应未列出审批指定的模型 ID'
-          if (!JSON.parse(body)?.data?.some(m=>m?.id===p.model)) throw Error()
-          break
-        }
+        fail='就绪接口请求未完成，请检查 SSH 连接'
+        readiness=await verifier.readiness()
+        if (readiness.status==='ready') break
+        fail=readiness.evidence
+        if (!readiness.retryable) throw Error()
+        if (r.evidence!==readiness.evidence) note(r,'readiness',readiness.evidence)
+        fail='接口尚未就绪，且容器已停止、身份不匹配或 SSH 不可用'
+        if ((await run(inspect)).trim()!==expected) throw Error()
         await delay(pollMs,undefined,{signal})
       }
-      signal.throwIfAborted(); note(r,'verify',`就绪接口已列出 ${p.model}；仅发送一次推理请求`)
-      fail='实际推理失败、模型 ID 不匹配或输出为空'
-      const payload=JSON.stringify({model:p.model,prompt:'Hello',max_tokens:8,temperature:0})
-      const result=JSON.parse(await run(`${curl} --max-time 90 -H 'Content-Type: application/json' --data-binary '${payload}' ${url}/completions`,95_000))
-      if (result?.model!==p.model || !Array.isArray(result.choices) || !result.choices.some(c=>typeof c?.text==='string' && c.text.trim())) throw Error()
+      fail='容器已停止、身份不匹配或 SSH 不可用'
       if ((await run(inspect)).trim()!==expected) throw Error()
-      signal.throwIfAborted(); finish(r,'succeeded',`已验证 ${p.model}：容器身份一致，模型列表与推理响应匹配，实际生成非空文本（${result.choices.find(c=>typeof c?.text==='string' && c.text.trim()).text.trim().length} 字符）。`)
+      signal.throwIfAborted(); note(r,'verify',`${readiness.evidence}发送一次推理请求。`)
+      fail='实际推理请求未完成，请检查 SSH 连接'
+      const result=await verifier.infer()
+      fail=result.evidence
+      if (result.status!=='verified') throw Error()
+      fail='推理返回后容器已停止、身份不匹配或 SSH 不可用'
+      if ((await run(inspect)).trim()!==expected) throw Error()
+      signal.throwIfAborted(); finish(r,'succeeded',`${readiness.evidence}${result.evidence}`)
     } catch (error) {
       if (r.stage==='prepare' || r.stage==='launch') fail=launchErrors.get(Number(/退出码 (\d+)/.exec(String(error?.message))?.[1])) ?? fail
+      if (r.stage==='readiness' || r.stage==='verify') fail=inferenceChannelFailure(error) ?? fail
       finish(r,'failed',`${fail}。${remoteWarning}`)
     }
   }
