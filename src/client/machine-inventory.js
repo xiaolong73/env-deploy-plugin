@@ -138,7 +138,8 @@ function monitoringEntry(record, plan) {
   return {
     id: record.id ?? record.target, hostname: record.hostname ?? plan?.hostname ?? record.target,
     ip: machineIp(record.address) ?? machineIp(plan?.ip) ?? record.address ?? plan?.ip ?? record.target,
-    publicIp: record.publicIp ?? plan?.publicIp, privateIp: plan?.privateIp ?? record.privateIp,
+    publicIp: record.publicIp ?? plan?.publicIp ?? inferredMachineIps(record.address, record.target, plan?.ip).publicIp,
+    privateIp: plan?.privateIp ?? record.privateIp,
     npuType: record.npuModel ?? plan?.npuType ?? '未知', npuCount: record.npuCount ?? plan?.npuCount ?? 0,
     online: record.probeStatus !== 'unreachable', target, username, port: port ?? plan?.port,
   }
