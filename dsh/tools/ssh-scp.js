@@ -8,11 +8,17 @@ import { inspectLocalUpload } from '../infrastructure/ssh/local-upload-source.js
 const toolName = 'ssh_scp'
 const batchConcurrency = 3
 const localHashLimit = 256n * 1024n * 1024n
+const reuseGroupTimeoutMs = 120_000
 const maxFiles = 32
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const errorMessage = (error) => error?.message ?? String(error)
 
-const targetParameter = { type: 'string', description: '已配置的 SSH 别名或 user@host。多目标时用 targets。' }
+const targetParameter = {
+  type: 'string',
+  description: '请填 list_ascend_ssh_connections 返回的 target（形如 ssh-<32 位十六进制>），或 ssh-trust.json / DSH_DEPLOY_SSH_TRUST 里登记的别名。'
+    + '直接填 IP 或主机名时，只有该地址已接入工作台、或在 ssh-trust 中登记过才能取到凭据，否则会报「没有可用凭据」。'
+    + '绑定部署任务时，这里解析到的机器必须与方案 distribution 登记的同一台一致（按主机名:端口比较，写法不同也可）；多目标时用 targets。',
+}
 const portParameter = { type: 'integer', minimum: 1, maximum: 65535, description: '用户明确指定的 SSH 端口。省略时沿用目标的 SSH 配置。' }
 const fileParameter = {
   type: 'object', required: ['to'], additionalProperties: false,
@@ -113,31 +119,54 @@ function pushGroups(endpoints, bound) {
   return groups
 }
 
-function taskBinding(deploymentTasks, owner, taskId, planVersion) {
+/** 目标解析到的主机身份：同一台机器无论写成别名还是 IP，都应得到同一个身份。 */
+async function machineIdentity(resolveTarget, target, port) {
+  if (typeof resolveTarget !== 'function' || typeof target !== 'string') return undefined
+  try {
+    const endpoint = await resolveTarget(target, { port })
+    return endpoint?.hostname ? `${normalizeHostname(endpoint.hostname)}\0${endpoint.port}` : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function taskBinding(deploymentTasks, owner, taskId, planVersion, resolveTarget) {
   if (taskId === undefined && planVersion === undefined) return null
   if (typeof taskId !== 'string' || !taskId.trim() || !Number.isSafeInteger(planVersion) || planVersion < 1) {
     throw new Error('任务关联需要同时提供 taskId 和正整数 planVersion。')
   }
   if (typeof deploymentTasks?.assertRunning !== 'function') throw new Error('当前未启用部署任务授权。')
+  async function summary(signal) {
+    signal?.throwIfAborted()
+    const result = await deploymentTasks.assertRunning(owner, taskId, planVersion, signal)
+    signal?.throwIfAborted()
+    if (result?.id !== taskId || result.planVersion !== planVersion || !Array.isArray(result.plan?.distribution)) {
+      throw new Error('已确认的任务版本没有可用的分发授权。')
+    }
+    return result
+  }
   return {
+    summary,
     async assert(groups, signal) {
-      signal?.throwIfAborted()
-      const summary = await deploymentTasks.assertRunning(owner, taskId, planVersion, signal)
-      signal?.throwIfAborted()
-      const distribution = summary?.plan?.distribution
-      if (summary?.id !== taskId || summary.planVersion !== planVersion || !Array.isArray(distribution)) {
-        throw new Error('已确认的任务版本没有可用的分发授权。')
-      }
-      const nodes = new Map((summary.plan.nodes ?? []).map((node) => [node.target, node]))
-      return groups.map((group) => {
+      const { plan: { distribution, nodes: currentNodes } } = await summary(signal)
+      const nodes = new Map((currentNodes ?? []).map((node) => [node.target, node]))
+      const authorized = await Promise.all(distribution.map(async (entry) => ({ entry, identity: await machineIdentity(resolveTarget, entry?.target) })))
+      return Promise.all(groups.map(async (group) => {
         const { target, directory, files } = group
-        const matches = distribution.some((entry) => entry?.target === target && entry.destination === directory
+        const identity = await machineIdentity(resolveTarget, target, group.port)
+        const match = authorized.find(({ entry, identity: expected }) => entry?.destination === directory
           && Array.isArray(entry.files) && files.every(({ name, sha256: digest }) =>
-            entry.files.some((file) => file?.name === name && file.sha256 === digest)))
-        if (!matches) throw new Error(`${target}:${directory} 的目标目录、文件名或 SHA-256 与已确认的分发授权不一致。`)
-        const approved = approvedPort(nodes.get(target), group.port)
-        return { ...group, ...(approved !== undefined && { port: approved }) }
-      })
+            entry.files.some((file) => file?.name === name && file.sha256 === digest))
+          && (entry.target === target || (identity !== undefined && identity === expected)))
+        if (!match) {
+          const known = distribution.filter((entry) => entry?.destination === directory).map((entry) => entry.target)
+          throw new Error(`${target}:${directory} 的目标目录、文件名或 SHA-256 与已确认的分发授权不一致。`
+            + `方案在该目录登记的是 ${known.length ? known.join('、') : '（没有登记该目录）'}，本次目标是 ${target}。`)
+        }
+        const node = nodes.get(match.entry.target) ?? nodes.get(target)
+        const approved = approvedPort(node, group.port)
+        return { ...group, trackedTarget: match.entry.target, ...(approved !== undefined && { port: approved }) }
+      }))
     },
   }
 }
@@ -200,15 +229,18 @@ async function runBatch(queue, signal, run) {
 
 const metadata = (groups) => groups.flatMap(({ files }) => files.map(({ name, bytes }) => ({ name, bytes })))
 const digests = (groups) => groups.flatMap(({ files }) => files.map(({ name, bytes, sha256: digest }) => ({ name, bytes, sha256: digest })))
+/** 回执使用方案登记的目标，避免同一台机器换一种写法就丢失分发进度。 */
+const trackedTarget = (group) => group.trackedTarget ?? group.target
 
-function recordFor(action, deliveryId, binding, groups, endpoints) {
+function recordFor(action, deliveryId, binding, groups) {
   const single = new Set(groups.map(({ target }) => target)).size === 1
   if (single) {
     const directories = new Set(groups.map(({ directory }) => directory))
     return {
       mode: 'real', action, deliveryId,
       ...(binding && binding.args),
-      target: groups[0].target,
+      target: trackedTarget(groups[0]),
+      ...(groups[0].trackedTarget && groups[0].trackedTarget !== groups[0].target && { requestedTarget: groups[0].target }),
       ...(groups[0].port !== undefined && { port: groups[0].port }),
       ...(directories.size === 1 && { destination: groups[0].directory }),
       status: 'pending', files: metadata(groups),
@@ -219,21 +251,104 @@ function recordFor(action, deliveryId, binding, groups, endpoints) {
     ...(binding && binding.args),
     status: 'pending',
     targets: groups.map((group) => ({
-      target: group.target, ...(group.port !== undefined && { port: group.port }), destination: group.directory,
+      target: trackedTarget(group), ...(group.port !== undefined && { port: group.port }), destination: group.directory,
       status: 'pending', files: group.files.map(({ name, bytes }) => ({ name, bytes })),
     })),
   }
 }
 
-export function registerSshScpTool(ctx, { upload, download, resolveTarget }, deploymentTasks) {
+async function reuseDistribution({ args, sessionId, signal, deploymentTasks, inspectRemoteFiles, resolveTarget, transfers }) {
+  if (Object.keys(args).some((key) => !['action', 'taskId', 'planVersion'].includes(key))) {
+    throw new Error('reuse 只接受 taskId 和 planVersion，目标、端口、路径和 SHA-256 均来自任务分发清单。')
+  }
+  const { taskId, planVersion } = args
+  const binding = taskBinding(deploymentTasks, sessionId, taskId, planVersion, resolveTarget)
+  if (!binding) throw new Error('reuse 需要同时提供 taskId 和 planVersion。')
+  signal?.throwIfAborted()
+  const current = await deploymentTasks.record(sessionId, { action: 'status', taskId }, signal)
+  signal?.throwIfAborted()
+  if (current?.id !== taskId || current.planVersion !== planVersion || !Array.isArray(current.plan?.distribution)
+    || !['planning', 'awaiting-approval', 'running'].includes(current.status)) {
+    throw new Error('仅可核验待执行或正在执行的当前部署方案版本。')
+  }
+  const { sourceTaskId, plan } = current.status === 'running' ? await binding.summary(signal) : current
+  if (typeof sourceTaskId !== 'string' || !sourceTaskId || sourceTaskId === taskId) throw new Error('仅有来源任务的重新部署可以执行 reuse。')
+  if (!plan.distribution.length) throw new Error('当前方案无需分发，不需要执行 reuse。')
+  if (typeof inspectRemoteFiles !== 'function' || typeof deploymentTasks.recordDelivery !== 'function') {
+    throw new Error('当前未启用远端文件只读核验或部署分发记录。')
+  }
+  const nodes = new Map(plan.nodes.map((node) => [node.target, node]))
+  const rows = plan.distribution.map(({ target, destination, files }) => {
+    const node = nodes.get(target)
+    validateTarget(target)
+    if (!node || uploadDirectory(destination) !== destination || files.some(({ name, sha256: digest }) =>
+      !uploadFileName.test(name) || !/^[a-f0-9]{64}$/.test(digest))) throw new Error('已保存的分发清单无效。')
+    const port = approvedPort(node)
+    if (port !== undefined) validateSshPort(port)
+    return { target, ...(port !== undefined && { port }), destination, status: 'pending', files: files.map(({ name, sha256 }) => ({ name, sha256, status: 'pending' })) }
+  })
+  const record = { mode: 'real', action: 'reuse', deliveryId: randomUUID(), taskId, planVersion, status: 'checking', recorded: false, targets: rows }
+  transfers.set(record.deliveryId, { sessionId, record })
+  const setStatus = (row, status) => row.files.forEach((file) => { if (file.status === 'pending') file.status = status })
+
+  const resolved = await Promise.all(rows.map(async (row, index) => {
+    try {
+      return { index, endpoint: await batchEndpoint(resolveTarget, row) }
+    } catch {
+      if (!signal?.aborted) setStatus(row, 'unreadable')
+      return null
+    }
+  }))
+  await runBatch(resolved.filter(Boolean), signal, async (index) => {
+    const row = rows[index]
+    try {
+      const deadline = AbortSignal.timeout(reuseGroupTimeoutMs)
+      const readSignal = signal ? AbortSignal.any([signal, deadline]) : deadline
+      const reads = await inspectRemoteFiles(row.target, { directory: row.destination, files: row.files.map(({ name }) => ({ name })) },
+        { port: row.port, signal: readSignal })
+      for (const file of row.files) {
+        const outcomes = reads.filter(({ name }) => name === file.name)
+        const outcome = outcomes.length === 1 ? outcomes[0] : undefined
+        if (!outcome) file.status = signal?.aborted ? 'skipped' : 'unreadable'
+        else if (outcome.status === 'missing') file.status = 'missing'
+        else if (outcome.status || !/^[a-f0-9]{64}$/.test(outcome.sha256)) file.status = 'unreadable'
+        else file.status = outcome.sha256 === file.sha256 ? 'reused' : 'mismatch'
+      }
+    } catch {
+      setStatus(row, signal?.aborted ? 'skipped' : 'unreadable')
+    }
+  })
+  for (const row of rows) {
+    setStatus(row, 'skipped')
+    const matched = row.files.filter(({ status }) => status === 'reused').length
+    row.status = matched === row.files.length ? 'reused' : matched ? 'partial'
+      : row.files.every(({ status }) => status === 'skipped') ? 'skipped' : 'failed'
+  }
+  record.status = signal?.aborted ? 'cancelled' : rows.every(({ status }) => status === 'reused') ? 'reused'
+    : rows.some(({ status }) => status === 'reused' || status === 'partial') ? 'partial' : 'failed'
+  if (signal?.aborted) {
+    record.trackingError = '核验已中止，未同步分发证据；请重试只读核验。'
+  } else if (current.status === 'running') {
+    try {
+      const { recorded: _recorded, ...receipt } = record
+      const deploymentTask = await deploymentTasks.recordDelivery(sessionId, structuredClone(receipt), signal)
+      if (deploymentTask) Object.assign(record, { recorded: true, deploymentTask })
+    } catch (error) {
+      record.trackingError = errorMessage(error)
+    }
+  }
+  return structuredClone(record)
+}
+
+export function registerSshScpTool(ctx, { upload, download, inspectRemoteFiles, resolveTarget }, deploymentTasks) {
   const transfers = new Map()
   return ctx.tools.register({
     name: toolName,
-    description: 'scp 语义的文件传输：把 DSH Host 本地文件或正文推到远端（push），或把远端文件拉回本地（pull）；单次最多 32 个文件，多机用 targets。目录按需创建，push 默认原子覆盖同名文件。传 taskId 与 planVersion 时按已确认方案校验并记录分发进度。',
+    description: 'scp 文件传输及复部署只读核验：push 推到远端，pull 拉回本地，reuse 回读当前复部署清单中的远端文件。push 可选绑定任务记录分发进度；reuse 只接受 taskId 和 planVersion，任务运行前只预检，运行后将匹配项计入分发。',
     parameters: {
       type: 'object', required: ['action'], additionalProperties: false,
       properties: {
-        action: { type: 'string', enum: ['push', 'pull', 'status'] },
+        action: { type: 'string', enum: ['push', 'pull', 'reuse', 'status'] },
         files: filesParameter,
         target: targetParameter,
         port: portParameter,
@@ -244,8 +359,14 @@ export function registerSshScpTool(ctx, { upload, download, resolveTarget }, dep
         overwrite: { type: 'boolean', description: '默认 true：原子替换同名文件。false 时遇到已存在文件即失败。' },
         verify: { type: 'boolean', description: 'push 后按远端回读的 SHA-256 校验，默认不回读。' },
         deliveryId: { type: 'string', description: 'status 查询使用的传输 ID。' },
-        taskId: { type: 'string', description: '可选：已确认的部署任务 ID，与 planVersion 一起提供。' },
-        planVersion: { type: 'integer', minimum: 1, description: '可选：已确认的部署方案版本；与 taskId 一起提供。' },
+        taskId: {
+          type: 'string',
+          description: '可选，与 planVersion 成对提供。提供后进入严格授权：本次 push 的每台目标、目录、文件名和 SHA-256 必须与方案 distribution 完全一致，'
+            + '否则报「与已确认的分发授权不一致」；同时上传回执会记入方案的分发进度（脚本页可见）。'
+            + '不提供时只做文件传输，不计入分发进度，随后 record_ascend_deployment_task 的 prepare/start 会因「请先完成当前方案的全部脚本分发」阻塞。'
+            + '任务已 start 后，方案只能重新绑定分发目标；如需改目录、文件名或 SHA-256，请新建任务。',
+        },
+        planVersion: { type: 'integer', minimum: 1, description: '可选：已确认的方案版本，必须与 taskId 一起提供；版本不符会拒绝传输，请先读任务状态确认当前 planVersion。' },
       },
     },
     output: {
@@ -263,7 +384,8 @@ export function registerSshScpTool(ctx, { upload, download, resolveTarget }, dep
         if (!entry || entry.sessionId !== sessionId) throw new Error('当前会话找不到该传输记录。')
         return structuredClone(entry.record)
       }
-      if (action !== 'push' && action !== 'pull') throw new Error('请使用 push、pull 或 status。')
+      if (action === 'reuse') return reuseDistribution({ args, sessionId, signal, deploymentTasks, inspectRemoteFiles, resolveTarget, transfers })
+      if (action !== 'push' && action !== 'pull') throw new Error('请使用 push、pull、reuse 或 status。')
       if (typeof verify !== 'boolean') throw new Error('verify 必须为布尔值。')
       if (typeof overwrite !== 'boolean') throw new Error('overwrite 必须为布尔值。')
       if (target !== undefined && targets !== undefined) throw new Error('target 与 targets 只能二选一。')
@@ -296,24 +418,28 @@ export function registerSshScpTool(ctx, { upload, download, resolveTarget }, dep
       }
 
       let groups = pushGroups(endpoints, await bindPushFiles(files))
-      const binding = taskBinding(deploymentTasks, sessionId, taskId, planVersion)
+      const binding = taskBinding(deploymentTasks, sessionId, taskId, planVersion, resolveTarget)
       if (binding) {
         groups = await binding.assert(groups, signal)
         binding.args = { taskId, planVersion }
       }
       signal?.throwIfAborted()
       const multiTarget = new Set(groups.map(({ target: name }) => name)).size > 1
-      const record = recordFor(action, randomUUID(), binding, groups, endpoints)
+      const record = recordFor(action, randomUUID(), binding, groups)
       const remember = () => transfers.set(record.deliveryId, { sessionId, record })
       remember()
-      const complete = async (payload) => {
+      const complete = async (payload, receipts) => {
         Object.assign(record, payload)
         remember()
         if (binding && typeof deploymentTasks.recordDelivery === 'function') {
           const tracked = structuredClone(record)
-          const entries = multiTarget ? tracked.targets : [tracked]
-          for (const entry of entries) {
-            if (entry.status === 'uploaded' || entry.status === 'verified') entry.files = digests(groups)
+          if (groups.length === 1) {
+            if (tracked.status === 'uploaded' || tracked.status === 'verified') tracked.files = digests(groups)
+          } else {
+            tracked.targets = groups.map((group, index) => ({
+              target: trackedTarget(group), ...(group.port !== undefined && { port: group.port }), destination: group.directory,
+              status: receipts[index].status, files: digests([group]),
+            }))
           }
           try {
             const deploymentTask = await deploymentTasks.recordDelivery(sessionId, tracked, signal)
@@ -333,12 +459,16 @@ export function registerSshScpTool(ctx, { upload, download, resolveTarget }, dep
         }
         const failed = receipts.find(({ status }) => status === 'failed')
         const cancelled = receipts.find(({ status }) => status === 'cancelled')
-        const verified = verify ? digests(groups) : undefined
+        const succeeded = groups.filter((_, index) => ['uploaded', 'verified'].includes(receipts[index].status))
         return complete({
-          status: failed ? 'failed' : cancelled ? 'cancelled' : verify ? 'verified' : 'uploaded',
+          status: failed || cancelled ? (succeeded.length ? 'partial' : failed ? 'failed' : 'cancelled') : verify ? 'verified' : 'uploaded',
           ...((failed ?? cancelled)?.error && { error: (failed ?? cancelled).error }),
-          ...(verified && { files: verified }),
-        })
+          ...(verify && { files: digests(succeeded) }),
+          ...(groups.length > 1 && (failed || cancelled) && { targets: groups.map((group, index) => ({
+            target: group.target, ...(group.port !== undefined && { port: group.port }), destination: group.directory,
+            files: metadata([group]), ...receipts[index],
+          })) }),
+        }, receipts)
       }
 
       record.status = 'uploading'
@@ -377,7 +507,7 @@ export function registerSshScpTool(ctx, { upload, download, resolveTarget }, dep
           trackingError: '请求已中止，未同步已确认的分发回执。请按当前方案核对逐目标回执和远端文件。',
         }) }
       }
-      return complete(result)
+      return complete(result, record.targets)
     },
   })
 }

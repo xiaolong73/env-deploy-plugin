@@ -17,7 +17,7 @@ const object = (required, properties) => ({ type: 'object', required, properties
 const array = (items, maxItems, minItems = 0) => ({ type: 'array', items, maxItems, minItems })
 const count = { type: 'integer', minimum: 0, maximum: 512 }
 const portField = { type: 'integer', minimum: 1, maximum: 65535 }
-const nodes = object(['target', 'role'], { target: schemaText(253), hostname: schemaText(253), address: schemaText(253), port: portField,
+const nodes = object(['target', 'role'], { target: { ...schemaText(253), description: '节点 SSH 标识：用 list_ascend_ssh_connections 返回的 target；填 IP 或主机名仅在已接入工作台或 ssh-trust 登记时才有凭据。' }, hostname: schemaText(253), address: schemaText(253), port: portField,
   publicIp: { ...schemaText(45), description: '已确认的节点公网 IP。' },
   privateIp: { ...schemaText(45), description: '已确认的业务内网 IP，用于 P/D 节点互联。' },
   role: { type: 'string', enum: roles }, devices: array(count, 512), npuCount: count, npuModel: schemaText(64), networkInterface: schemaText(64) })
@@ -31,7 +31,7 @@ const planFields = {
 export const deploymentPreviewSchema = object([], planFields)
 export const deploymentPlanSchema = object(['nodes', 'image', 'weights', 'startup', 'acceptance', 'distribution'], {
   ...planFields, nodes: array(nodes, 32, 1),
-  distribution: array(object(['target', 'destination', 'files'], { target: schemaText(317), destination: schemaText(1024),
+  distribution: array(object(['target', 'destination', 'files'], { target: { ...schemaText(317), description: '分发目标，必须与 nodes 里同一台机器的 target 字符串一致；建议直接复制 list_ascend_ssh_connections 的 target。ssh_scp 按机器身份（主机名:端口）比对，写法不同也能通过。任务 start 后只允许改这一项（重新绑定），目录、文件名和 SHA-256 不能变。' }, destination: schemaText(1024),
     files: array(object(['name', 'sha256'], { name: schemaText(128), sha256: { type: 'string', pattern: sha256.source } }), 32, 1) }), 16),
 })
 

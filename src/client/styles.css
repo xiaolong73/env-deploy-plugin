@@ -190,6 +190,12 @@ select { min-height: 32px; max-width: 100%; padding: 0 9px; border: 1px solid va
 
 .overview-value, .overview .summary-heading h2, .overview .summary-stats dd { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .overview .summary-stats dd { line-height: 18px; }
+.redeployment-card .card-header h3 { display: flex; align-items: center; gap: 7px; }
+.redeployment-content { padding: 0 16px 14px; display: grid; justify-items: start; gap: 8px; font-size: 12px; color: var(--muted); }
+.redeployment-content p { margin: 0; line-height: 1.55; overflow-wrap: anywhere; }
+.redeployment-content code { color: var(--text); }
+.redeployment-actions { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.redeployment-request { width: 100%; padding: 8px; color: var(--text); background: var(--raised); border: 1px solid var(--border); border-radius: 6px; }
 .overview-links { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 4px 16px 12px; }
 .completion { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .completion b { color: var(--blue); font-size: 13px; }

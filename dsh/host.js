@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadAscendDocs } from './infrastructure/docs/ascend-docs.js'
+import { createOfficialSnapshotLookup } from './infrastructure/docs/official-snapshot.js'
 import { registerAscendTool } from './tools/ascend-tool.js'
 import { registerOfficialScriptTool } from './tools/official-script-tool.js'
 import { registerAscendMockTool } from './tools/ascend-mock-tool.js'
@@ -18,6 +19,7 @@ import { registerModelInfoTool } from './tools/model-info.js'
 import { createDeploymentTaskService } from './service/deployment-task.js'
 import { createWorkbenchService } from './service/workbench-session.js'
 import { workbenchSessionResource } from './infrastructure/http/workbench-session-resource.js'
+import { redeploymentResource } from './infrastructure/http/redeployment-resource.js'
 import { createLocalTaskClient, requestTaskService } from './infrastructure/http/task-client.js'
 import { createTaskRuntime } from './infrastructure/http/task-service.js'
 import { registerDeploymentTaskTool } from './tools/deployment-task-tool.js'
@@ -47,7 +49,7 @@ const headers = {
 }
 
 export const name = 'model-deployment'
-export const inject = ['webServer', 'connection', 'skills', 'tools']
+export const inject = ['webServer', 'connection', 'skills', 'tools', 'workingDirectory']
 
 async function setupTaskClient(ctx, { stream, targetKey }) {
   if (process.env.DSH_DEPLOY_SERVICE_URL || process.env.DSH_DEPLOY_PORT) return requestTaskService
@@ -73,7 +75,7 @@ async function setupTaskClient(ctx, { stream, targetKey }) {
 }
 
 export async function apply(ctx) {
-  const { lookupDeployment, officialResponse } = await loadAscendDocs()
+  const { lookupDeployment, officialResponse, parseTutorialHtml } = await loadAscendDocs()
   const assets = new Map()
   const entryFiles = [
     ['index.html', 'text/html; charset=utf-8'],
@@ -124,7 +126,7 @@ export async function apply(ctx) {
   ctx.effect(() => registerOfficialScriptTool(ctx, lookupDeployment))
   const taskClient = await setupTaskClient(ctx, ssh)
   const workbench = createWorkbenchService(taskClient)
-  const deploymentTasks = createDeploymentTaskService({ request: taskClient, lookup: lookupDeployment })
+  const deploymentTasks = createDeploymentTaskService({ request: taskClient, lookup: lookupDeployment, lookupSnapshot: createOfficialSnapshotLookup(parseTutorialHtml) })
   ctx.effect(() => registerSshLoginTool(ctx, registerConnection, workbench.update))
   ctx.effect(() => registerModelInfoTool(ctx, workbench.update, deploymentTasks.ensure))
   ctx.effect(() => registerDeploymentPreviewTool(ctx, workbench.update))
@@ -141,10 +143,14 @@ export async function apply(ctx) {
   ctx.effect(() => () => jobs.dispose())
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/runs`, auth: 'required', resource: deploymentRunsResource(scriptRuns, jobs) }))
   ctx.effect(() => registerSshExecTool(ctx, ssh, workbench.update))
-  ctx.effect(() => registerSshScpTool(ctx, { upload: ssh.upload, download: ssh.download, resolveTarget: ssh.resolveTarget }, deploymentTasks))
+  ctx.effect(() => registerSshScpTool(ctx, { upload: ssh.upload, download: ssh.download, resolveTarget: ssh.resolveTarget, inspectRemoteFiles: ssh.inspectRemoteFiles }, deploymentTasks))
   ctx.effect(() => registerScriptRunTool(ctx, scriptRuns, deploymentTasks, ssh.resolveTarget))
   ctx.effect(() => registerSingleNodeDeployTool(ctx, { ssh, jobs }))
   ctx.effect(() => registerDeploymentTaskTool(ctx, deploymentTasks))
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: `${route}/redeployment`, auth: 'required',
+    resource: ownerResource(ctx.connection, redeploymentResource(deploymentTasks)),
+  }))
   ctx.effect(() => registerInferenceVerificationTool(ctx, ssh))
   ctx.effect(() => registerLogWatchTool(ctx, taskClient))
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/official`, auth: 'required', resource: officialResponse }))

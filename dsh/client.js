@@ -54,6 +54,7 @@ window.__ModuleLoader__.load({
       for (const { event } of entries) {
         if (event?.type !== 'tool/result' || event.data.message.isError) continue
         const task = toolPayload(event.data, calls, 'record_ascend_deployment_task', 'modelDeploymentRealTask')
+          ?? toolPayload(event.data, calls, 'ssh_scp', 'modelDeploymentDelivery')?.deploymentTask
         if (!task?.id || !task.model || !task.createdAt || !Number.isInteger(task.revision)) continue
         // Updating an old task must not replace a newer task in the same session.
         if (latest?.task.id === task.id) {

@@ -8,6 +8,7 @@ import {
   STEP_IDS, STEP_STATUSES, TASK_CONTRACT_VERSION, TASK_MODES, TASK_STATUSES,
 } from '../../domain/contract.js'
 import { updateWorkbenchData, validateWorkbenchSessionId, WORKBENCH_SCHEMA_VERSION } from '../../domain/workbench-session.js'
+import { validateDeploymentPlan } from '../../domain/deployment-plan.js'
 
 const scriptName = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
 const logName = /^[A-Za-z0-9][A-Za-z0-9_.-]*\.log$/
@@ -209,6 +210,12 @@ export function openTaskStore({ directory, clock = () => new Date() }) {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`),
     getTask: db.prepare('SELECT * FROM tasks WHERE id = ?'),
     listRealTasks: db.prepare("SELECT * FROM tasks WHERE mode = 'real' ORDER BY created_at DESC, rowid DESC LIMIT ?"),
+    latestRedeployment: db.prepare(`SELECT * FROM tasks WHERE mode = 'real'
+      AND json_extract(runtime_json, '$.sourceTaskId') = ? AND json_extract(runtime_json, '$.deploymentOwner') = ?
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`),
+    activeRedeployment: db.prepare(`SELECT id FROM tasks WHERE mode = 'real'
+      AND json_extract(runtime_json, '$.sourceTaskId') = ? AND json_extract(runtime_json, '$.deploymentOwner') = ?
+      AND status IN ('planning', 'awaiting-approval', 'running') LIMIT 1`),
     updateTask: db.prepare(`UPDATE tasks SET status = ?, approval = ?, plan_version = ?, plan_json = ?, runtime_json = ?, step_statuses_json = ?, version = version + 1, updated_at = ?
       WHERE id = ? AND version = ?`),
     insertEvent: db.prepare('INSERT INTO task_events (task_id, type, at, data_json) VALUES (?, ?, ?, ?)'),
@@ -238,6 +245,14 @@ export function openTaskStore({ directory, clock = () => new Date() }) {
     const task = parseTask(statements.getTask.get(id))
     if (!task) throw new Error(`未找到部署任务：${id}`)
     return task
+  }
+
+  function redeploymentSource(id, owner) {
+    const source = typeof owner === 'string' && owner && isTaskId(id) && parseTask(statements.getTask.get(id))
+    if (source?.mode !== 'real' || source.runtime?.deploymentOwner !== owner) {
+      throw Object.assign(new Error('该 ID 不是当前会话的真实部署任务。'), { statusCode: 404 })
+    }
+    return source
   }
 
   function insertEvent(id, type, at, data = {}) {
@@ -298,9 +313,8 @@ export function openTaskStore({ directory, clock = () => new Date() }) {
     },
 
     createTask({ mode, model, status = 'planning', plan = null, runtime = null, stepStatuses = {}, planVersion, logWatch,
-      id = `task-${taskIdSlug(model, 20)}-${taskIdStamp(clock())}-${randomUUID().slice(0, 4)}` } = {}) {
+      id = `task-${taskIdSlug(model, 20)}-${taskIdStamp(clock())}-${randomUUID().slice(0, 4)}` } = {}, source) {
       if (typeof id !== 'string' || !isTaskId(id)) throw new Error('任务 ID 需为小写字母、数字或中划线，最长 64 个字符。')
-      if (statements.getTask.get(id)) throw new Error(`任务已存在：${id}`)
       if (!TASK_MODES.includes(mode)) throw new Error(`未知任务模式：${mode}`)
       if (typeof model !== 'string' || !model.trim()) throw new Error('任务需要模型 ID。')
       if (!TASK_STATUSES.includes(status)) throw new Error(`未知任务状态：${status}`)
@@ -318,12 +332,21 @@ export function openTaskStore({ directory, clock = () => new Date() }) {
       const initialRuntime = runtime === null || runtime === undefined ? null : { startedAt: at, ...runtime }
       const directory = join(deployments, id)
       const planFile = join(directory, 'plan.json')
-      if (plan !== null) {
-        mkdirSync(directory, { recursive: true })
-        writeFileSync(planFile, `${JSON.stringify(plan, null, 2)}\n`, { mode: 0o600 })
-      }
+      let wrotePlan = false
       try {
         transaction(() => {
+          if (statements.getTask.get(id)) throw new Error(`任务已存在：${id}`)
+          if (source) {
+            const current = redeploymentSource(source.id, source.runtime.deploymentOwner)
+            if (current.version !== source.version) throw new Error('来源任务已被其他写入方更新，请重新读取后再试。')
+            const duplicate = statements.activeRedeployment.get(source.id, source.runtime.deploymentOwner)
+            if (duplicate) throw Object.assign(new Error(`来源任务已有活动的重新部署：${duplicate.id}`), { statusCode: 409 })
+          }
+          if (plan !== null) {
+            mkdirSync(directory, { recursive: true })
+            writeFileSync(planFile, `${JSON.stringify(plan, null, 2)}\n`, { mode: 0o600 })
+            wrotePlan = true
+          }
           statements.insertTask.run(id, mode, model, status, null, initialPlanVersion, JSON.stringify(plan), JSON.stringify(initialRuntime), JSON.stringify(stepStatuses), at, at)
           if (logWatch) db.prepare('INSERT INTO log_watches(task_id,owner,view_key,sources) VALUES (?,?,?,?)')
             .run(id, logWatch.owner, randomUUID(), JSON.stringify(logWatch.sources))
@@ -331,10 +354,27 @@ export function openTaskStore({ directory, clock = () => new Date() }) {
           if (plan !== null) insertEvent(id, 'plan/saved', at, { planVersion: initialPlanVersion, model: plan.model ?? model })
         })
       } catch (error) {
-        if (plan !== null) rmSync(planFile, { force: true })
+        if (wrotePlan) rmSync(planFile, { force: true })
         throw error
       }
       return requireTask(id)
+    },
+
+    latestRedeployment(id, owner) {
+      redeploymentSource(id, owner)
+      return parseTask(statements.latestRedeployment.get(id, owner)) ?? null
+    },
+
+    createRedeployment(id, owner) {
+      const source = redeploymentSource(id, owner)
+      if (!['succeeded', 'failed', 'cancelled'].includes(source.status)) throw new Error('只能从已结束的任务重新部署。')
+      try {
+        validateDeploymentPlan(source.plan)
+      } catch (cause) {
+        throw new Error('来源任务没有完整的部署方案，不能重新部署。', { cause })
+      }
+      return store.createTask({ mode: 'real', model: source.model, plan: source.plan,
+        runtime: { deploymentOwner: owner, sourceTaskId: id } }, source)
     },
 
     getTask(id) {

@@ -19,6 +19,8 @@ import { openSshWorkbenchStore, workbenchTargetId } from './ssh-workbench-store.
  *          options?: { port?: number, signal?: AbortSignal }): Promise<{ destination: string, files: { name: string, sha256?: string }[] }>,
  *   uploadLocalFile(target: string, request: { source: Awaited<ReturnType<typeof import('./local-upload-source.js').inspectLocalUpload>>, remotePath: string },
  *          options?: { port?: number, signal?: AbortSignal }): Promise<number>,
+ *   inspectRemoteFiles(target: string, request: { directory: string, files: { name: string }[] },
+ *          options?: { port?: number, signal?: AbortSignal }): Promise<({ name: string, sha256: string } | { name: string, status: 'missing' | 'unreadable' })[]>,
  *   resolveTarget(target: string, options?: { port?: number }): Promise<{ hostname: string | null, user: string | null, port: number | null, transport: string }>,
  *   registerConnection(request: { hostname: string, port?: number, username: string } & ({ password: string } | { privateKey: string }), options?: { signal?: AbortSignal }): Promise<object>,
  *   listConnections(): object[],
@@ -103,6 +105,10 @@ export async function createSshService({
     async download(target, request, { port, signal } = {}) {
       const config = requireTarget(target, port)
       return ssh2.download(config, request, { signal })
+    },
+    async inspectRemoteFiles(target, request, { port, signal } = {}) {
+      const config = requireTarget(target, port)
+      return ssh2.inspectRemoteFiles(config, request, { signal })
     },
     /** Resolve connection metadata without opening an SSH connection. */
     async resolveTarget(target, { port } = {}) {

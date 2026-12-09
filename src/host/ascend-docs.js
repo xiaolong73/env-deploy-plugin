@@ -42,8 +42,7 @@ function modelAliases(file, title) {
   return new Set(aliases.map(normalize))
 }
 
-async function tutorials(modelIndex, signal) {
-  const $ = await page(modelIndex, signal)
+function tutorialEntries($, modelIndex) {
   const entries = new Map()
   for (const anchor of $('.md-nav__link[href], .toctree-l1 a.reference.internal[href], .toctree-l2 a.reference.internal[href]').toArray()) {
     const href = $(anchor).attr('href')
@@ -175,11 +174,12 @@ function deploymentResources(model, match, selected, setup, sections) {
   return { images: [...images.values()], weights: [...weights.values()] }
 }
 
-export async function lookupDeployment(model, { version = defaultVersion, section, preferredTopology, signal } = {}) {
-  if (!modelName.test(model)) throw new Error('请输入有效的模型名称')
-  if (!validAscendVersion(version)) throw new Error('请输入明确的文档版本，例如 v0.30.0')
-  const modelIndex = new URL(`${version}/tutorials/models/index.html`, ascendRoot)
-  const catalog = await tutorials(modelIndex, signal)
+function validateIdentity(model, version) {
+  if (typeof model !== 'string' || !modelName.test(model)) throw new Error('请输入有效的模型名称')
+  if (typeof version !== 'string' || !validAscendVersion(version)) throw new Error('请输入明确的文档版本，例如 v0.30.0')
+}
+
+function matchTutorial(model, version, modelIndex, catalog) {
   const key = normalize(model.split('/').at(-1))
   const matching = catalog.filter((entry) => entry.aliases.has(key))
   const match = matching.length === 1 ? matching[0] : undefined
@@ -188,7 +188,58 @@ export async function lookupDeployment(model, { version = defaultVersion, sectio
       alias.startsWith(key) || (alias.length >= 6 && key.startsWith(alias))))).slice(0, 6).map(({ title, url }) => ({ title, url }))
     return { model, version, index: modelIndex.href, status: 'not-found', suggestions }
   }
-  const $ = await page(new URL(match.url), signal)
+  return { model, version, status: 'resolved', title: match.title, url: match.url }
+}
+
+function parseHtml(html) {
+  const $ = load(html)
+  if (!$(articleSelector).find('h1').length) throw new Error('无法识别 vLLM Ascend 文档页面')
+  return $
+}
+
+export function resolveTutorialHtml(model, version, html) {
+  validateIdentity(model, version)
+  const index = new URL(`${version}/tutorials/models/index.html`, ascendRoot)
+  return matchTutorial(model, version, index, tutorialEntries(parseHtml(html), index))
+}
+
+export function parseTutorialHtml(model, { version, url, html, section, preferredTopology }) {
+  validateIdentity(model, version)
+  const source = tutorialUrl(version, url)
+  const $ = parseHtml(html)
+  const title = clean($(articleSelector).first().find('h1').first().clone().children('.headerlink').remove().end().text())
+  const file = source.pathname.split('/').at(-1).slice(0, -5)
+  // A versioned URL alone does not identify the returned page (wrong page, login, etc.).
+  const requested = normalize(model.split('/').at(-1))
+  const titleAliases = modelAliases('', title)
+  const fileMatches = modelAliases(file, title).has(requested)
+  const fileInTitle = normalize(title).includes(normalize(file.replace(/-Dense$/i, '')))
+  if (!title || !(titleAliases.has(requested) || (fileMatches && fileInTitle))) {
+    throw new Error('教程标题与目标模型不一致，请核对官方 URL、文档版本和模型。')
+  }
+  return inspectTutorial(model, version, { title, url: source.href }, $, { section, preferredTopology })
+}
+
+function tutorialUrl(version, raw) {
+  const url = new URL(raw)
+  const models = new URL(`${version}/tutorials/models/`, ascendRoot)
+  const file = url.pathname.slice(models.pathname.length)
+  if (url.origin !== models.origin || url.username || url.password || url.search || url.hash ||
+      !url.pathname.startsWith(models.pathname) || !/^[A-Za-z0-9][A-Za-z0-9._-]*\.html$/.test(file) || file === 'index.html') {
+    throw new Error('教程 URL 必须是所选版本的 vLLM Ascend 中文官网模型页。')
+  }
+  return url
+}
+
+export async function lookupDeployment(model, { version = defaultVersion, section, preferredTopology, signal } = {}) {
+  validateIdentity(model, version)
+  const modelIndex = new URL(`${version}/tutorials/models/index.html`, ascendRoot)
+  const match = matchTutorial(model, version, modelIndex, tutorialEntries(await page(modelIndex, signal), modelIndex))
+  if (match.status !== 'resolved') return match
+  return inspectTutorial(model, version, match, await page(new URL(match.url), signal), { section, preferredTopology })
+}
+
+function inspectTutorial(model, version, match, $, { section, preferredTopology }) {
   const sections = documentSections($, match.url)
   const { options, topologyMatched } = deploymentSections(sections, preferredTopology)
   const base = { model, version, title: match.title, url: match.url }

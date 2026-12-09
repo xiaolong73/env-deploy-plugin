@@ -60,14 +60,16 @@ interface BatchDelivery {
   deliveryId: string
   taskId?: string
   planVersion?: number
-  status: 'pending' | 'uploading' | 'uploaded' | 'verified' | 'partial' | 'failed' | 'cancelled'
+  action?: 'push' | 'reuse'
+  recorded?: boolean
+  status: 'pending' | 'uploading' | 'checking' | 'uploaded' | 'verified' | 'reused' | 'partial' | 'failed' | 'cancelled'
   trackingError?: string
   error?: string
   targets: {
     target: string
     destination: string
-    status: 'pending' | 'uploading' | 'uploaded' | 'verified' | 'failed' | 'cancelled' | 'skipped'
-    files: ScriptDelivery['files']
+    status: 'pending' | 'uploading' | 'checking' | 'uploaded' | 'verified' | 'reused' | 'partial' | 'failed' | 'cancelled' | 'skipped'
+    files: DistributionFile[]
     verifiedAt?: string
     error?: string
   }[]
@@ -133,34 +135,43 @@ function unknownProbeField(machine: TargetMachine) {
   return machine.probeStatus === 'unreachable' ? 'SSH 探测失败' : machine.probeStatus === 'reachable' ? '未采集到' : '待探测'
 }
 
-export function DistributionFiles({ files }: { files: { name: string; bytes?: number; sha256?: string }[] }) {
+const fileStatuses = {
+  reused: ['success', '已核验一致'], missing: ['warning', '缺失'], mismatch: ['failed', '内容不一致'],
+  unreadable: ['failed', '无法读取'], skipped: ['skipped', '未核验'],
+} as const satisfies Record<string, readonly [Status, string]>
+type DistributionFile = { name: string; bytes?: number; sha256?: string; status?: keyof typeof fileStatuses }
+
+export function DistributionFiles({ files }: { files: DistributionFile[] }) {
   return <ul className="delivery-files" aria-label="分发文件">
-    {files.map(({ name, bytes, sha256 }) => <li key={name}>
+    {files.map(({ name, bytes, sha256, status }) => <li key={name}>
       <div><strong className="mono">{name}</strong>{bytes !== undefined && <small>{bytes.toLocaleString('zh-CN')} 字节</small>}</div>
-      {sha256 && <div><span>SHA-256</span><code>{sha256}</code></div>}
+      {status && fileStatuses[status] && <Badge status={fileStatuses[status][0]}>{fileStatuses[status][1]}</Badge>}
+      {sha256 && <div><span>{status ? '清单 SHA-256' : 'SHA-256'}</span><code>{sha256}</code></div>}
     </li>)}
   </ul>
 }
 const batchStatuses = {
-  pending: ['pending', '待上传'], uploading: ['running', '上传中'], uploaded: ['success', '已上传'],
-  verified: ['success', '已上传并校验'], partial: ['warning', '部分完成'], failed: ['failed', '上传失败'],
+  pending: ['pending', '待上传'], uploading: ['running', '上传中'], checking: ['running', '核验中'], uploaded: ['success', '已上传'],
+  verified: ['success', '已上传并校验'], reused: ['success', '已核验复用'], partial: ['warning', '部分完成'], failed: ['failed', '上传失败'],
   cancelled: ['cancelled', '已取消'], skipped: ['skipped', '已跳过'],
 } as const satisfies Record<BatchDelivery['status'] | BatchDelivery['targets'][number]['status'], readonly [Status, string]>
 
 export function BatchDistribution({ batch, task, labelMachine }: { batch: BatchDelivery; task?: RealDeploymentTask; labelMachine: MachineLabel }) {
   const [status, label] = batchStatuses[batch.status]
   const currentPlan = task?.id === batch.taskId && task?.planVersion === batch.planVersion && Boolean(batch.taskId)
-  return <section className="surface" aria-label="批量分发文件">
-    <header className="card-header"><h3>批量分发文件</h3><Badge status={status}>{label}</Badge></header>
+  const reuse = batch.action === 'reuse'
+  const title = reuse ? '远端脚本复用核验' : '批量分发文件'
+  return <section className="surface" aria-label={title}>
+    <header className="card-header"><h3>{title}</h3><Badge status={status}>{reuse && batch.status === 'failed' ? '核验失败' : label}</Badge></header>
     <div className="operation-content">
       <p className="run-notice">{batch.taskId ? `${currentPlan ? '当前方案' : '其他任务或方案版本'} · ${batch.taskId}${batch.planVersion === undefined ? '' : ` · 方案 v${batch.planVersion}`} · ` : '独立批次 · '}{batch.deliveryId}</p>
       {batch.error && <p className="delivery-error">{batch.error}</p>}
-      {batch.trackingError && <p className="delivery-error">任务进度同步失败（不改变实际上传结果）：{batch.trackingError}</p>}
+      {batch.trackingError && <p className="delivery-error">任务进度未同步：{batch.trackingError}</p>}{reuse && batch.recorded === false && !batch.trackingError && <p className="run-notice">只读核验，未计入本次分发进度。</p>}
       <ul className="operation-machines">
         {batch.targets.map((target) => {
           const [targetStatus, targetLabel] = batchStatuses[target.status]
           return <li key={JSON.stringify([target.target, target.destination])}>
-            <div className="card-title"><h3 className="mono">{labelMachine(target.target)}</h3><Badge status={targetStatus}>{targetLabel}</Badge></div>
+            <div className="card-title"><h3 className="mono">{labelMachine(target.target)}</h3><Badge status={targetStatus}>{reuse && target.status === 'failed' ? '核验未通过' : targetLabel}</Badge></div>
             <dl className="detail-grid">
               <div><dt>远端目录</dt><dd className="mono">{target.destination}</dd></div>
               {target.verifiedAt && <div><dt>校验时间</dt><dd className="mono">{target.verifiedAt}</dd></div>}

@@ -52,7 +52,15 @@ function App({ embedded }: { embedded: boolean }) {
   const matchingOfficial = resolvedOfficial?.key === officialKey ? resolvedOfficial : undefined
   const officialSource = official?.source ?? matchingOfficial?.source
   const pending = pendingModel ? pendingModelSnapshot(pendingModel) : undefined
-  const currentReal = realTask?.model === pendingModel ? realTask : undefined
+  const currentSessionId = operations?.sessionId
+  const [projected, setProjected] = useState<{ sessionId: string; task: RealDeploymentTask }>()
+  const onRedeployment = useCallback((task: RealDeploymentTask) => {
+    if (currentSessionId) setProjected({ sessionId: currentSessionId, task })
+  }, [currentSessionId])
+  const local = projected?.sessionId === currentSessionId ? projected?.task : undefined
+  const selectedTask = local && (!realTask || (local.id === realTask.id ? (local.revision ?? 0) > (realTask.revision ?? 0)
+    : (local.createdAt ?? '') >= (realTask.createdAt ?? ''))) ? local : realTask
+  const currentReal = selectedTask?.model === pendingModel ? selectedTask : undefined
   const single = operations?.singleDeployment
   const documentPreview = formPreview?.key === officialKey ? formPreview : undefined
   const previewPlan = !currentReal?.plan && !single?.run
@@ -143,7 +151,7 @@ function App({ embedded }: { embedded: boolean }) {
                 : '当前会话暂无部署记录。'}</p>}
           <DeploymentPanel snapshot={displaySnapshot} scriptPreparation={scriptPreparation} destination={navigation.destination} navigationId={navigation.id} navigate={navigate}
             monitoringMachineId={monitoringMachineId} onMonitoringMachineChange={setMonitoringMachineId}
-            askAgent={askAgent} operations={operations} realTask={currentReal} previewPlan={previewPlan} loadSavedConnections={embedded && sessionConnected === true} />
+            askAgent={askAgent} operations={operations} realTask={currentReal} onRedeployment={onRedeployment} sessionId={embedded && sessionConnected ? operations?.sessionId : undefined} previewPlan={previewPlan} loadSavedConnections={embedded && sessionConnected === true} />
         </div>
         <div className="workbench-view" id="testing-workbench-view" hidden={workbench !== 'testing'}>
           <TestingPanel />

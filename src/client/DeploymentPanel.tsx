@@ -24,7 +24,7 @@ export const tabs = [
 const noConnections: SshConnection[] = []
 
 export function DeploymentPanel({ snapshot, scriptPreparation, destination, navigationId, navigate, askAgent, monitoringMachineId,
-  onMonitoringMachineChange, operations, realTask, previewPlan, loadSavedConnections = false }: {
+  onMonitoringMachineChange, operations, realTask, sessionId, onRedeployment, previewPlan, loadSavedConnections = false }: {
   snapshot?: Snapshot
   scriptPreparation?: ReactNode
   destination: Destination
@@ -35,6 +35,8 @@ export function DeploymentPanel({ snapshot, scriptPreparation, destination, navi
   onMonitoringMachineChange: (id: string) => void
   operations?: SessionOperationsData
   realTask?: RealDeploymentTask
+  sessionId?: string
+  onRedeployment: (task: RealDeploymentTask) => void
   previewPlan?: DeploymentPlanPreview
   loadSavedConnections?: boolean
 }) {
@@ -104,7 +106,7 @@ export function DeploymentPanel({ snapshot, scriptPreparation, destination, navi
       <div className="panel-container">
         <div hidden={destination.tab !== 'overview'}>
           <Overview snapshot={view} hasOfficialSelection={Boolean(scriptPreparation)} active={destination.tab === 'overview'}
-            navigate={navigate} operations={viewOperations} realTask={realTask}
+            navigate={navigate} operations={viewOperations} realTask={realTask} sessionId={sessionId} onRedeployment={onRedeployment}
             hasPlanPreview={Boolean(previewPlan)} runMonitor={runMonitor} labelMachine={labelMachine} />
         </div>
         <Fragment key={navigationId}>

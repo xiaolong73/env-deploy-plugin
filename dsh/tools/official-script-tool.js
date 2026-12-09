@@ -7,6 +7,29 @@ import { validAscendVersion } from '../shared/ascend-versions.js'
 const text = { type: 'string', minLength: 1 }
 const sha256 = (body) => createHash('sha256').update(body).digest('hex')
 
+export function renderOfficialScripts(guide, files) {
+  if (!Array.isArray(files) || !files.length || files.length > 32) throw new Error('请提供 1–32 个待预览文件。')
+  const paths = files.map((file) => workspaceScriptPath(file?.path))
+  if (new Set(paths).size !== paths.length) throw new Error('每个输出文件需要唯一的工作区路径。')
+  if (guide.status !== 'selected') throw new Error('未找到所选官方章节，请先查询教程并确认章节。')
+  const blocks = new Map()
+  for (const { title, url, blocks: entries } of [...guide.sections, ...guide.setup]) {
+    for (const { kind, id, text } of entries) {
+      if (kind !== 'code') continue
+      if (blocks.has(id)) throw new Error('官方代码块 ID 不唯一，请核对所选章节。')
+      blocks.set(id, { text, title, url })
+    }
+  }
+  return { files: files.map(({ path, blockId, replacements }) => {
+    const block = blocks.get(blockId)
+    if (!block) throw new Error('该代码块不在所选章节或其前提条件中，请核对原文块 ID。')
+    if (replacements !== undefined && (!Array.isArray(replacements) || replacements.length > 64)) throw new Error('每个文件最多可替换 64 处参数。')
+    const { body, changes } = replaceOfficialParameters(block.text, replacements)
+    return { path, body, sha256: sha256(body), sourceSha256: sha256(block.text), blockId, changes,
+      document: { title: block.title, url: block.url } }
+  }) }
+}
+
 export function registerOfficialScriptTool(ctx, lookupDeployment) {
   return ctx.tools.register({
     name: 'prepare_ascend_official_scripts',
@@ -40,21 +63,8 @@ export function registerOfficialScriptTool(ctx, lookupDeployment) {
         || typeof section !== 'string' || !section.trim() || !Array.isArray(files) || !files.length || files.length > 32) {
         throw new Error('请选择官方教程的模型、版本和章节，并填写 1–32 个待预览文件。')
       }
-      const paths = files.map((file) => workspaceScriptPath(file?.path))
-      if (new Set(paths).size !== paths.length) throw new Error('每个输出文件需要唯一的工作区路径。')
       const guide = await lookupDeployment(model, { version, section, signal })
-      if (guide.status !== 'selected') throw new Error('未找到所选官方章节，请先查询教程并确认章节。')
-      const blocks = new Map([...guide.sections, ...guide.setup].flatMap(({ title, url, blocks }) => blocks.flatMap((block) =>
-        block.kind === 'code' ? [[block.id, { text: block.text, title, url }]] : [])))
-      const prepared = files.map(({ path, blockId, replacements }) => {
-        const block = blocks.get(blockId)
-        if (!block) throw new Error('该代码块不在所选章节或其前提条件中，请核对原文块 ID。')
-        if (replacements !== undefined && (!Array.isArray(replacements) || replacements.length > 64)) throw new Error('每个文件最多可替换 64 处参数。')
-        const { body, changes } = replaceOfficialParameters(block.text, replacements)
-        return { path, body, sha256: sha256(body), sourceSha256: sha256(block.text), blockId, changes,
-          document: { title: block.title, url: block.url } }
-      })
-      return { files: prepared }
+      return renderOfficialScripts(guide, files)
     },
   })
 }

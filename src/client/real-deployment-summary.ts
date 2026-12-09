@@ -41,6 +41,8 @@ export type DeploymentPlanPreview = Pick<RealDeploymentPlan, 'nodes' | 'links'>
 
 export interface RealDeploymentTask extends OfficialSelection {
   id: string
+  sourceTaskId?: string
+  revision?: number
   status: 'planning' | 'awaiting-approval' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   createdAt?: string
   startedAt: string | null

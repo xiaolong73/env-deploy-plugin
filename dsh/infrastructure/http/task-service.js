@@ -113,6 +113,9 @@ export function createTaskRuntime({ store, stream, targetKey }) {
       }
 
       if (segments.length !== 3) return json(404, { error: '未知接口。' })
+      if (segments[2] === 'redeployment' && request.method === 'GET') {
+        return json(200, { task: store.latestRedeployment(id, url.searchParams.get('owner')) })
+      }
       if (segments[2] === 'logs' && request.method === 'GET') {
         const params = url.searchParams
         const number = (key) => params.has(key) ? Number(params.get(key)) : undefined
@@ -125,6 +128,8 @@ export function createTaskRuntime({ store, stream, targetKey }) {
       const action = segments[2]
       const body = await readBody()
       switch (action) {
+        case 'redeployment':
+          return json(201, { task: store.createRedeployment(id, body.owner) })
         case 'log-view':
           return json(200, store.logView(id, body.owner))
         case 'stop-log-watch': {
@@ -193,7 +198,7 @@ export function createTaskService({ store, token = process.env.DSH_DEPLOY_TOKEN,
       if (!authorized(request, token)) return json(401, { error: '缺少有效的访问令牌。' })
       const [resource, , action] = url.pathname.split('/').filter(Boolean)
       const privateEndpoint = resource === 'workbench-sessions' || url.pathname === '/log-watches'
-        || ['log-view', 'stop-log-watch'].includes(action) || (action === 'logs' && request.method === 'GET')
+        || ['log-view', 'stop-log-watch', 'redeployment'].includes(action) || (action === 'logs' && request.method === 'GET')
       if (privateEndpoint && !token) {
         const hostname = new URL(`http://${request.headers.host}`).hostname.replace(/^\[|\]$/g, '')
         if ((hostname !== 'localhost' && !(isIP(hostname) && loopback(hostname))) || request.headers.origin) {

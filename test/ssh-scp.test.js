@@ -250,3 +250,51 @@ test('presentationMeta 供工作台渲染传输结果', () => {
   assert.deepEqual(tool.output.presentationMeta({}, record), { modelDeploymentDelivery: record })
   assert.equal(tool.output.render({}, record)[0].type, 'text')
 })
+
+test('绑定任务时同一台机器换一种写法也能分发，并按方案登记的目标记录回执', async () => {
+  const recorded = []
+  const deploymentTasks = {
+    async assertRunning(_owner, taskId, planVersion) {
+      return { id: taskId, planVersion, plan: {
+        nodes: [{ target: 'ssh-2b1c' }],
+        distribution: [{ target: 'ssh-2b1c', destination: '/tmp/poc/script', files: [{ name: 'a.sh', sha256: digest('x\n') }] }],
+      } }
+    },
+    async recordDelivery(_owner, record) {
+      recorded.push(record)
+      return { id: record.taskId }
+    },
+  }
+  const tool = createTool({
+    deploymentTasks,
+    resolveTarget: async (target) => ({ hostname: target === 'ssh-2b1c' ? '192.168.2.217' : target, port: 22 }),
+    upload: async (_target, request) => ({ destination: request.directory,
+      files: request.files.map(({ name }) => ({ name, sha256: digest('x\n') })) }),
+  })
+  const result = await tool.execute({ action: 'push', target: '192.168.2.217', taskId: 'task-1', planVersion: 1,
+    verify: true, files: [{ body: 'x\n', to: '/tmp/poc/script/a.sh' }] }, { agent })
+  assert.equal(result.status, 'verified')
+  assert.equal(result.target, 'ssh-2b1c')
+  assert.equal(result.requestedTarget, '192.168.2.217')
+  assert.equal(recorded[0].target, 'ssh-2b1c')
+  assert.equal(recorded[0].requestedTarget, '192.168.2.217')
+  assert.deepEqual(recorded[0].files, [{ name: 'a.sh', bytes: 2, sha256: digest('x\n') }])
+})
+
+test('绑定任务时换成另一台机器仍然拒绝，并指出方案在该目录登记的目标', async () => {
+  let called = false
+  const deploymentTasks = {
+    async assertRunning(_owner, taskId, planVersion) {
+      return { id: taskId, planVersion, plan: {
+        nodes: [{ target: 'ssh-2b1c' }],
+        distribution: [{ target: 'ssh-2b1c', destination: '/tmp/poc/script', files: [{ name: 'a.sh', sha256: digest('x\n') }] }],
+      } }
+    },
+  }
+  const tool = createTool({ deploymentTasks, upload: async () => { called = true } })
+  await assert.rejects(
+    tool.execute({ action: 'push', target: 'ssh-other', taskId: 'task-1', planVersion: 1, files: [{ body: 'x\n', to: '/tmp/poc/script/a.sh' }] }, { agent }),
+    (error) => /分发授权不一致/.test(error.message) && /方案在该目录登记的是 ssh-2b1c/.test(error.message),
+  )
+  assert.equal(called, false)
+})

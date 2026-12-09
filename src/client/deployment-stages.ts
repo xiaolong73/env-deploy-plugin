@@ -96,7 +96,7 @@ export function deploymentStages({ phases = [], task, single, runs = [], operati
   if (single?.deploymentStage) return singleNodeStages(single)
   const ended = Boolean(task && ['succeeded', 'failed', 'cancelled'].includes(task.status))
   // 结束的任务也要展示已采集的环境证据：探测结果属于事实记录，不是实时活动。
-  const inspected = inspection(task, operations)
+  const inspected = task?.sourceTaskId ? undefined : inspection(task, operations)
   const eligibleRuns = ended ? [] : runs.filter((run) => run.kind !== 'deployment' &&
     (task ? task.id === run.taskId && task.planVersion === run.planVersion : run.taskId === undefined))
   const observedStages = new Set<RealDeploymentStep>()

@@ -113,6 +113,16 @@ test('结束的任务仍展示已采集的环境探测证据', () => {
   assert.equal(view.steps.filter(({ status }) => status === 'success').length, 6)
 })
 
+test('重新部署仅使用本次记录的预检证据，不沿用会话中的历史探测', () => {
+  const draft = { ...task, sourceTaskId: task.id, status: 'planning', planVersion: 1,
+    plan: { nodes: [{ target: 'node', port: 2222, role: 'colocated' }], links: [] },
+    steps: { plan: { status: 'success' } } }
+  const operations = { probe: [{ target: 'node', reachable: true, port: 2222 }] }
+  assert.equal(deploymentStages({ task: draft, operations }).steps[0].status, 'pending')
+  const inspected = { ...draft, steps: { ...draft.steps, inspect: { status: 'success', detail: '本次预检' } } }
+  assert.equal(deploymentStages({ task: inspected, operations }).steps[0].detail, '本次预检')
+})
+
 test('没有独立任务时跟随真实探测和分发记录，不把脚本退出视为验收', () => {
   const operations = { machines: [{ target: 'node', port: 2222 }] }
   const probing = deploymentStages({ operations: { ...operations, probeActivity: 'running' } })

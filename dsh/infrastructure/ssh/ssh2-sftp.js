@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open as openFile, rename, rm, stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { remoteUploadFile, uploadDirectory, validateUploadFiles } from '../../domain/upload-path.js'
+import { remoteUploadFile, uploadDirectory, uploadFileName, validateUploadFiles } from '../../domain/upload-path.js'
 import { assertUnchangedSource, inspectLocalUpload, openLocalUpload } from './local-upload-source.js'
 import { openSshChannel, waitFor } from './ssh2-operation.js'
 
@@ -96,6 +96,80 @@ function sftpRequest(sftp, signal, method, ...args) {
     sftp[method](...args, (error, value) => error ? reject(error) : resolve(value))
   })
   return waitFor(pending, signal)
+}
+
+const maxVerificationBytes = 256 * 1024 * 1024
+
+/** Read and hash only the requested regular files; never write on either host. */
+export async function inspectRemoteFiles(acquire, { directory, files }, options = {}) {
+  const { signal } = options
+  const base = uploadDirectory(directory)
+  const paths = files.map(({ name }) => {
+    if (!uploadFileName.test(name)) throw new Error('远端文件名无效。')
+    return `${base}/${name}`
+  })
+  const { channel: sftp, close } = await openSftp(acquire, options)
+  const outcomes = []
+  try {
+    let path = ''
+    for (const segment of base.slice(1).split('/')) {
+      path += `/${segment}`
+      const attrs = await sftpRequest(sftp, signal, 'lstat', path)
+      if (!attrs.isDirectory() || await sftpRequest(sftp, signal, 'realpath', path) !== path) {
+        throw new Error('远端分发目录不是普通目录或解析到了其他路径。')
+      }
+    }
+    for (const [index, file] of files.entries()) {
+      if (signal?.aborted) break
+      try {
+        const digest = await digestRemoteFile(sftp, paths[index], signal)
+        outcomes.push({ name: file.name, sha256: digest })
+      } catch (error) {
+        if (signal?.aborted) break
+        outcomes.push({ name: file.name, status: missingSftpFile(error) ? 'missing' : 'unreadable' })
+      }
+    }
+    return outcomes
+  } catch (error) {
+    if (signal?.aborted) return outcomes
+    return files.map(({ name }) => ({ name, status: missingSftpFile(error) ? 'missing' : 'unreadable' }))
+  } finally {
+    close()
+  }
+}
+
+const missingSftpFile = (error) => error?.code === 2 || error?.code === 'ENOENT' // SSH_FX_NO_SUCH_FILE
+const stableRemoteFile = (initial, current) => current.isFile() && current.size === initial.size && current.mtime === initial.mtime
+
+async function digestRemoteFile(sftp, path, signal) {
+  const attrs = await sftpRequest(sftp, signal, 'lstat', path)
+  if (!attrs.isFile() || !Number.isSafeInteger(attrs.size) || attrs.size < 0 || attrs.size > maxVerificationBytes
+    || await sftpRequest(sftp, signal, 'realpath', path) !== path) throw new Error('远端文件不可核验。')
+  let handle
+  try {
+    handle = await sftpRequest(sftp, signal, 'open', path, 'r')
+    const before = await sftpRequest(sftp, signal, 'fstat', handle)
+    if (!stableRemoteFile(attrs, before)) throw new Error('远端文件在核验期间改变。')
+    const hash = createHash('sha256')
+    const buffer = Buffer.alloc(64 * 1024)
+    let bytes = 0
+    for (;;) {
+      const length = Math.min(buffer.length, attrs.size - bytes + 1)
+      const read = await sftpRequest(sftp, signal, 'read', handle, buffer, 0, length, bytes)
+      if (!Number.isSafeInteger(read) || read < 0 || read > length) throw new Error('无法确认远端读取长度。')
+      if (read === 0) break
+      bytes += read
+      if (bytes > attrs.size) throw new Error('远端文件在核验期间改变。')
+      hash.update(buffer.subarray(0, read))
+    }
+    const after = await sftpRequest(sftp, signal, 'fstat', handle)
+    const current = await sftpRequest(sftp, signal, 'lstat', path)
+    if (bytes !== attrs.size || !stableRemoteFile(attrs, after) || !stableRemoteFile(attrs, current)
+      || await sftpRequest(sftp, signal, 'realpath', path) !== path) throw new Error('远端文件在核验期间改变。')
+    return hash.digest('hex')
+  } finally {
+    if (handle) await sftpRequest(sftp, AbortSignal.timeout(2000), 'close', handle).catch(() => {})
+  }
 }
 
 async function publishLocalFile(sftp, temporary, remotePath, signal) {

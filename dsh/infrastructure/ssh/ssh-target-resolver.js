@@ -37,11 +37,17 @@ export function loadSshTargets(rawTargets, configPath) {
 
 export function createSshTargetResolver({ configured, workbench }) {
   const endpoints = [...configured.values()]
+  /** 已接入工作台的机器，允许直接用它的地址（IP 或主机名）指代，取同一份凭据。 */
+  function byAddress(name) {
+    if (typeof workbench?.list !== 'function') return undefined
+    const records = workbench.list().filter((record) => record?.address?.toLowerCase() === name)
+    return records.length === 1 ? records[0] : undefined
+  }
   return function resolve(target, requestedPort) {
     const parts = validateTarget(target).split('@')
     const name = parts.pop().toLowerCase()
     if (requestedPort !== undefined) validateSshPort(requestedPort)
-    const connection = workbench?.read(name)
+    const connection = workbench?.read(name) ?? byAddress(name)
     if (connection) {
       if (parts[0] && parts[0] !== connection.username) throw new Error('SSH 目标已绑定登录账号，请使用登记的机器标识。')
       const { address: hostname, port, username: user } = connection
@@ -49,8 +55,8 @@ export function createSshTargetResolver({ configured, workbench }) {
         throw new Error(`SSH 目标 ${hostname} 已绑定端口 ${port}，与对话指定的端口 ${requestedPort} 不一致。`)
       }
       return {
-        hostname, port, user, connectionId: name,
-        readCredential: () => workbench.readCredential(name),
+        hostname, port, user, connectionId: connection.target ?? name,
+        readCredential: () => workbench.readCredential(connection.target ?? name),
       }
     }
 

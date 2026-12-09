@@ -2,7 +2,7 @@
   "name": "dsh-plugin-model-deployment",
   "description": "DeepSeek Harness workbench for vLLM Ascend documentation and deployment scenarios",
   "private": true,
-  "version": "0.1.34",
+  "version": "0.1.35",
   "type": "module",
   "main": "./dsh/host.js",
   "exports": {
@@ -37,6 +37,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "test": "node --experimental-strip-types --test test/*.test.js",
+    "test:skill-python": "node --test --test-isolation=none test/official-docs-python.integration.js",
     "check": "tsc --noEmit && npm test",
     "demo:dsh": "node scripts/launch-demo.mjs",
     "build": "node scripts/build.mjs",

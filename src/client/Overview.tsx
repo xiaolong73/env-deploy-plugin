@@ -4,7 +4,8 @@ import { Badge } from './ui'
 import { DeploymentProgress } from './DeploymentProgress'
 import type { SessionOperationsData } from './SessionOperations'
 import { Topology } from './Topology'
-import { type RealDeploymentTask } from './real-deployment-summary'
+import { realTerminalStatus, type RealDeploymentTask } from './real-deployment-summary'
+import { Redeployment } from './Redeployment'
 import { orderedRuns, runDuration, runLogDestination, runLoadMessage, RunStatusBadge } from './DeploymentRuns'
 import type { DeploymentRuns } from './use-deployment-runs'
 import type { MachineLabel } from './machine-name.js'
@@ -23,19 +24,22 @@ function probeStatus(operations?: SessionOperationsData) {
   return ['success', `最近一批 · 已采集 ${machines.length} 台`] as const
 }
 
-export function Overview({ snapshot, hasOfficialSelection, navigate, operations, realTask, hasPlanPreview, runMonitor, labelMachine, active }: {
+export function Overview({ snapshot, hasOfficialSelection, navigate, operations, realTask, sessionId, onRedeployment, hasPlanPreview, runMonitor, labelMachine, active }: {
   snapshot: Snapshot
   hasOfficialSelection: boolean
   navigate: (destination: Destination) => void
   operations?: SessionOperationsData
   realTask?: RealDeploymentTask
+  sessionId?: string
+  onRedeployment: (task: RealDeploymentTask) => void
   hasPlanPreview: boolean
   runMonitor: DeploymentRuns
   labelMachine: MachineLabel
   active: boolean
 }) {
   const { plan, runtime } = snapshot
-  const recentRun = orderedRuns(runMonitor.runs)[0]
+  const recentRun = orderedRuns(realTask?.sourceTaskId ? runMonitor.runs.filter(({ taskId, planVersion }) =>
+    taskId === realTask.id && planVersion === realTask.planVersion) : runMonitor.runs)[0]
   const singleDeployment = operations?.singleDeployment
   const recordedRun = singleDeployment?.run
   const liveRun = recordedRun && runMonitor.runs.find(({ id }) => id === recordedRun.id)
@@ -71,6 +75,9 @@ export function Overview({ snapshot, hasOfficialSelection, navigate, operations,
         </div>)}
       </dl>
     </section>
+
+    {sessionId && realTask?.plan && !single && (realTask.sourceTaskId || realTerminalStatus.has(realTask.status)) &&
+      <Redeployment key={`${sessionId}:${realTask.id}`} task={realTask} sessionId={sessionId} active={active} onTask={onRedeployment} />}
 
     <DeploymentProgress task={realTask} single={single} runs={runMonitor.runs} operations={operations} planDeliveryProgress={operations?.planDeliveryProgress}
       notice={monitorNotice} noticeError={runMonitor.state === 'error'}
