@@ -1,6 +1,6 @@
 /** ssh2 adapter: configure connections and delegate channel operations. */
 import { execCommand, execStream } from './ssh2-exec-channel.js'
-import { uploadFiles, uploadLocalFile } from './ssh2-sftp.js'
+import { downloadFiles, uploadFiles, uploadLocalFile } from './ssh2-sftp.js'
 import { createConnectionPool } from './ssh-connection-pool.js'
 import { createSsh2ConnectionConfig } from './ssh2-connection-config.js'
 import { waitFor } from './ssh2-operation.js'
@@ -85,6 +85,9 @@ export function createSsh2Backend({
     },
     uploadLocalFile(target, request, options) {
       return uploadLocalFile(channelFor(target), request, { ...options, openTimeout, closeTimeout })
+    },
+    download(target, request, options) {
+      return downloadFiles(channelFor(target), request, { ...options, openTimeout, closeTimeout })
     },
     dispose: pool.dispose,
     stats: pool.stats,

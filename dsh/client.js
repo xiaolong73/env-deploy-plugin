@@ -246,9 +246,9 @@ window.__ModuleLoader__.load({
           probe = { seq: event.seq, items: detected.machines }
         }
         if (!delivery || !batchDelivery) {
-          const record = toolPayload(event.data, calls, 'ascend_script_delivery', 'modelDeploymentDelivery')
+          const record = toolPayload(event.data, calls, 'ssh_scp', 'modelDeploymentDelivery')
           if (record?.mode === 'real' && record.deliveryId) {
-            if (!batchDelivery && record.action === 'batch_upload' && Array.isArray(record.targets)) batchDelivery = { seq: event.seq, record }
+            if (!batchDelivery && Array.isArray(record.targets)) batchDelivery = { seq: event.seq, record }
             else if (!delivery && record.target && record.files?.length
               && ['awaiting-transfer', 'uploaded', 'verified', 'failed', 'cancelled'].includes(record.status)) {
               delivery = { seq: event.seq, startedAt: event.time, record }
@@ -344,11 +344,11 @@ window.__ModuleLoader__.load({
         if (event.seq <= (delivery?.seq ?? -1) || event.type === 'turn/end') return
         const { type, data } = event
         if (type === 'tool/result') completed.add(data.message.toolCallId)
-        if (type !== 'tool/call' || data.name !== 'ascend_script_delivery' || completed.has(data.callId)) continue
+        if (type !== 'tool/call' || data.name !== 'ssh_scp' || completed.has(data.callId)) continue
         const { action, deliveryId, taskId, planVersion } = callArguments(data) ?? {}
         const legacyTransfer = action === 'transfer' && delivery?.record.status === 'awaiting-transfer'
           && deliveryId === delivery.record.deliveryId
-        if (action !== 'upload' && action !== 'batch_upload' && !legacyTransfer) continue
+        if (action !== 'push' && !legacyTransfer) continue
         if (taskScoped && (!taskId || !Number.isInteger(planVersion))) continue
         return taskScoped ? [taskId, planVersion, 'transferring'].join(':') : 'transferring'
       }

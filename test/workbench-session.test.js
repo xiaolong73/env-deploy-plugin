@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm'
 import { registerDeploymentPreviewTool } from '../dsh/tools/deployment-preview.js'
 import { registerMachineInfoTool } from '../dsh/tools/machine-info.js'
 import { deploymentMachines, monitoringMachines, sessionMachines, workbenchMachineIps } from '../src/client/machine-inventory.js'
+import { machineName } from '../src/client/machine-name.js'
 import { registerSshExecTool } from '../dsh/tools/ssh-tools.js'
 
 const client = readFileSync(new URL('../dsh/client.js', import.meta.url), 'utf8')
@@ -266,11 +267,11 @@ test('新部署方案、机器探测和任务阶段随工具事件更新', () =>
   assert.equal(panel.render().realTask.steps.prepare.detail, '拉取镜像中')
 })
 
-test('分发进度采用最近一批单机或多机结果', () => {
+test('传输进度采用最近一批单机或多机结果', () => {
   const fields = { mode: 'real', target: 'node', destination: '/opt/deploy', files: [{ name: 'start.sh' }] }
   const entries = [
     result(1, { modelDeploymentDelivery: { ...fields, deliveryId: 'single', status: 'uploaded' } }),
-    result(2, { modelDeploymentDelivery: { mode: 'real', deliveryId: 'batch', action: 'batch_upload', status: 'partial', targets: [] } }),
+    result(2, { modelDeploymentDelivery: { mode: 'real', deliveryId: 'batch', status: 'partial', targets: [] } }),
   ]
   const panel = mount(new Map([['session', { entries }]]))
   assert.equal(panel.render().latestDeliveryStatus, 'partial')
@@ -280,11 +281,11 @@ test('分发进度采用最近一批单机或多机结果', () => {
   assert.equal(panel.render().latestDeliveryStatus, 'verified')
 })
 
-test('无审批的脚本分发在执行时显示进行中，完成后显示回执', () => {
-  const entries = [call(1, 'ascend_script_delivery', { action: 'batch_upload' })]
+test('无审批的 ssh_scp 传输在执行时显示进行中，完成后显示回执', () => {
+  const entries = [call(1, 'ssh_scp', { action: 'push', target: 'node' })]
   const panel = mount(new Map([['session', { entries }]]))
   assert.equal(panel.render().progress, 'transferring')
-  const finished = result(2, { modelDeploymentDelivery: { mode: 'real', deliveryId: 'batch', action: 'batch_upload', status: 'uploaded', targets: [] } },
+  const finished = result(2, { modelDeploymentDelivery: { mode: 'real', deliveryId: 'batch', status: 'uploaded', targets: [] } },
     { toolCallId: '1' })
   entries.push(finished)
   panel.change({ entries, change: { kind: 'append', entries: [finished] } })
@@ -415,6 +416,18 @@ test('已保留的监控连接与方案 IP 或 SSH 别名合并，已有选择�
   assert.equal(monitored[0].port, 2222)
   assert.equal(monitored[0].npuCount, 8)
   assert.equal(monitored[0].npuType, 'Ascend910')
+})
+
+test('plan 只带内网地址时监控仍显示已登记的公网连接地址', () => {
+  const target = 'ssh-0123456789abcdef0123456789abcdef'
+  const connection = { id: target, target, address: '115.120.94.158', username: 'root', port: 22 }
+  const registered = [{ ...connection, npuModel: 'Ascend910', npuCount: 8 }]
+  const planned = [{ id: 'prefill-node', target, hostname: 'liteserver-hps-agent-00001', ip: '115.120.94.158',
+    privateIp: '192.168.2.217', npuCount: 16, npuType: 'Ascend910' }]
+  const [entry] = monitoringMachines(sessionMachines(registered), planned)
+  assert.equal(entry.publicIp, '115.120.94.158')
+  assert.equal(entry.privateIp, '192.168.2.217')
+  assert.equal(machineName(entry), '115.120.94.158')
 })
 
 test('相同地址的不同 SSH 账号或端口仍分别采样', () => {

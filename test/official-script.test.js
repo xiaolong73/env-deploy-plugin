@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { replaceOfficialParameters } from '../dsh/domain/official-script.js'
 import { registerOfficialScriptTool } from '../dsh/tools/official-script-tool.js'
-import { registerScriptDeliveryTool } from '../dsh/tools/script-delivery.js'
+import { registerSshScpTool } from '../dsh/tools/ssh-scp.js'
 import { lookupDeployment } from '../src/host/ascend-docs.js'
 
 const digest = (body) => createHash('sha256').update(body).digest('hex')
@@ -63,14 +63,14 @@ test('Agent can prepare selected official single-node and P/D blocks, with sourc
   assert.equal(single.files[1].body, colocated.replace('/weights', '/data/weights'))
   await assert.rejects(tool.execute({ model, version, section: 'single', files: [{ path: 'wrong.sh', blockId: 'prefill:1' }] }, caller), /所选章节/)
 
-  const delivery = registerScriptDeliveryTool({ tools: { register: (spec) => spec }, approval: { request: async () => 'allowed-once' } }, {
+  const scp = registerSshScpTool({ tools: { register: (spec) => spec } }, {
     async upload(_target, { directory, files }) {
       assert.deepEqual(files, [{ name: 'decode.sh', body: d.body }])
       return { destination: directory, files: [{ name: 'decode.sh', sha256: digest(files[0].body) }] }
     },
   })
-  const uploaded = await delivery.execute({ action: 'upload', target: 'decode-host', destination: '/opt/deploy',
-    files: [{ name: 'decode.sh', body: d.body }], verify: true }, caller)
+  const uploaded = await scp.execute({ action: 'push', target: 'decode-host', verify: true,
+    files: [{ body: d.body, to: '/opt/deploy/decode.sh' }] }, caller)
   assert.equal(uploaded.status, 'verified')
   assert.equal(uploaded.files[0].sha256, d.sha256)
 })

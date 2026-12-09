@@ -1,5 +1,5 @@
 import { posix } from 'node:path'
-import { uploadDirectory, uploadFileName } from './upload-path.js'
+import { scriptFileName, uploadDirectory } from './upload-path.js'
 
 export const sources = { weights: '权重下载', image: '镜像拉取', script: '脚本执行' }
 
@@ -11,7 +11,7 @@ export function workspaceScriptPath(path) {
 }
 
 export function scriptPath(path) {
-  if (typeof path !== 'string' || !path.startsWith('/') || !uploadFileName.test(posix.basename(path)) || path.endsWith('/')) {
+  if (typeof path !== 'string' || !path.startsWith('/') || !scriptFileName.test(posix.basename(path)) || path.endsWith('/')) {
     throw new Error('请提供已审阅的远端 Bash 脚本绝对路径。')
   }
   const base = uploadDirectory(posix.dirname(path))

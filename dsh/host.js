@@ -7,7 +7,7 @@ import { registerAscendTool } from './tools/ascend-tool.js'
 import { registerOfficialScriptTool } from './tools/official-script-tool.js'
 import { registerAscendMockTool } from './tools/ascend-mock-tool.js'
 import { registerAscendLogTool } from './tools/ascend-log-tool.js'
-import { registerScriptDeliveryTool } from './tools/script-delivery.js'
+import { registerSshScpTool } from './tools/ssh-scp.js'
 import { createScriptRuns } from './service/script-runs.js'
 import { registerScriptRunTool } from './tools/script-run-tool.js'
 import { registerSingleNodeDeployTool } from './tools/single-node-deploy.js'
@@ -28,9 +28,8 @@ import { metricsResource } from './infrastructure/http/metrics-resource.js'
 import { sshConnectionsResource } from './infrastructure/http/ssh-connections-resource.js'
 import { ownerResource } from './infrastructure/http/workbench-access.js'
 import { createSshService } from './infrastructure/ssh/ssh-service.js'
-import { inspectLocalUpload } from './infrastructure/ssh/local-upload-source.js'
 import { registerSshLoginTool } from './tools/ssh-login-tool.js'
-import { registerSshExecTool, registerSshUploadTool } from './tools/ssh-tools.js'
+import { registerSshExecTool } from './tools/ssh-tools.js'
 import { registerScriptPreviewTool } from './tools/script-preview.js'
 import { liveLogResponse, registerLogWatchTool, registerRealLogQuery } from './tools/live-log-tools.js'
 
@@ -142,8 +141,7 @@ export async function apply(ctx) {
   ctx.effect(() => () => jobs.dispose())
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/runs`, auth: 'required', resource: deploymentRunsResource(scriptRuns, jobs) }))
   ctx.effect(() => registerSshExecTool(ctx, ssh, workbench.update))
-  ctx.effect(() => registerSshUploadTool(ctx, ssh, inspectLocalUpload))
-  ctx.effect(() => registerScriptDeliveryTool(ctx, ssh, deploymentTasks))
+  ctx.effect(() => registerSshScpTool(ctx, { upload: ssh.upload, download: ssh.download, resolveTarget: ssh.resolveTarget }, deploymentTasks))
   ctx.effect(() => registerScriptRunTool(ctx, scriptRuns, deploymentTasks, ssh.resolveTarget))
   ctx.effect(() => registerSingleNodeDeployTool(ctx, { ssh, jobs }))
   ctx.effect(() => registerDeploymentTaskTool(ctx, deploymentTasks))

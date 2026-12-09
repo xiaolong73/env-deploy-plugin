@@ -22,18 +22,23 @@
 
 独立任务服务要跟读这些机器的日志时，需要读取同一个本机 SSH 配置目录。
 
-## Agent 单次命令与文件上传
+## Agent 单次命令与文件传输
 
-两个工具都使用 `list_ascend_ssh_connections` 或 `connect_ascend_ssh` 返回的 `target` 作为 `hostId`，连接由插件管理。`ssh_exec` 和 `ssh_upload` 校验 SSH 目标后直接执行，无需逐次审批。`ssh_exec` 自动识别受支持的只读查询并把机器字段同步到工作台。传入 `stage: inspect` 时不校验命令内容，任何命令都会执行。
+两个工具都使用 `list_ascend_ssh_connections` 或 `connect_ascend_ssh` 返回的 `target` 作为 `hostId`，连接由插件管理。`ssh_exec` 和 `ssh_scp` 校验 SSH 目标后直接执行或传输，无需逐次审批。`ssh_exec` 自动识别受支持的只读查询并把机器字段同步到工作台。传入 `stage: inspect` 时不校验命令内容，任何命令都会执行。
 
 | 工具 | 输入 | 返回 |
 | --- | --- | --- |
 | `ssh_exec` | `hostId`、`command`，可选 `timeoutMs`（默认 25000 毫秒）和 `stage: inspect` | `executionId`、`success`、`stdout`、`stderr`、`exitCode`、`truncated`，操作失败时可带 `error` |
-| `ssh_upload` | `hostId`、`localPath`、`remotePath` | `executionId`、`success`、`remotePath`、`bytesTransferred`，操作失败时带 `error` |
+| `ssh_scp` | `action`（`push`/`pull`/`status`）、`files`、`target` 或 `targets`，可选 `port`、`overwrite`、`verify`、`taskId`、`planVersion` | `deliveryId`、`status`、目标与文件清单；`push` 多目标时带 `targets` 逐目标回执 |
 
 `ssh_exec` 适用于环境检查、进程检查、监听端口查询和短段日志读取。每条命令在独立的非交互通道运行。`success` 表示退出码为 `0`，未收到退出码时 `exitCode` 为 `null`。
 
-`ssh_upload` 的 `localPath` 是 DSH Host 上本地普通文件的绝对路径，`remotePath` 是含文件名的远端 Linux 绝对路径。SFTP 按需创建缺失的目录。上传先写入同目录的临时文件，传输完成后用 OpenSSH 的 `posix-rename@openssh.com` 扩展原子替换目标文件。没有该扩展的服务器仍可上传到新路径。`bytesTransferred` 统计 SFTP 已确认写入的字节数，发布失败时也可能大于零。超时、取消或断连后先核对目标路径和远端状态。
+`ssh_scp` 覆盖两个方向，单次最多 32 个文件：
+
+- `push` 把 DSH Host 上的本地文件（`from`）或正文（`body`）写到远端 `to`；`to` 以 `/` 结尾按目录处理并需要 `name`，否则按完整文件路径。目录按需创建，先写同目录临时文件，传输完成后用 OpenSSH 的 `posix-rename@openssh.com` 扩展原子替换目标文件；没有该扩展的服务器仍可写到新路径。默认覆盖同名文件，`overwrite: false` 改为独占创建、遇到同名文件即失败。`verify: true` 时按远端回读的 SHA-256 逐个校验。
+- `pull` 把远端文件拉回 DSH Host 本地，同样经临时文件原子落盘；`overwrite: false` 时本地已存在即失败。
+- 多机用 `targets` 传 `target`/`port` 列表，同一批文件写到每台机器的相同远端路径；同一端点内串行，不同端点最多 3 个并发，逐目标返回回执。
+- 超时、取消或断连后先核对目标路径和远端状态。
 
 ## 机器探测与结果同步
 
@@ -62,14 +67,14 @@ Agent 根据请求和部署方案选择检查命令并传 `stage: inspect`，总
 
 ## 接口与连接生命周期
 
-- `run` 执行短命令并返回 stdout；`stream` 分别提供 stdout、stderr 和退出事件；`upload` 用 SFTP 写入校验过的绝对目录；`resolveTarget` 读取目标元数据，无需建立连接。四个方法都可通过 `{ port }` 指定本次连接使用的端口，省略时沿用目标配置。
+- `run` 执行短命令并返回 stdout；`stream` 分别提供 stdout、stderr 和退出事件；`upload` 用 SFTP 写入校验过的绝对目录；`download` 用 SFTP 把远端文件原子写回本地；`resolveTarget` 读取目标元数据，无需建立连接。这些方法都可通过 `{ port }` 指定本次连接使用的端口，省略时沿用目标配置。
 - Cordis 调用方可通过 `ctx.inject(['modelDeploymentSsh'], …)` 获取接口，例如注入后调用 `modelDeploymentSsh.run(target, ['hostname'], { timeout: 5000, signal })`。工作台接入的目标已绑定端口，显式指定其他端口会被拒绝。
 - SSH2 按实际地址、端口和登录身份复用连接并合并并发握手。每条连接默认最多 8 个命令、日志或 SFTP 通道，其中日志最多 4 个；超出配额的操作限时排队，日志排队不能占满短操作的等待队列。日志槽位持续占满时，额外来源不视为已开始跟读，排队超时后会记录中断并退避重连。连接空闲后由池回收。这是插件自身的上限，不会更改服务器的 `MaxSessions`；服务器设置更低时仍可能拒绝通道。
 - 命令取消会停止本地等待并请求关闭通道，确认关闭后才释放槽位。若通道迟迟不关闭，旧连接退出复用，尽量让已开始的其他操作完成。仅在服务器明确拒绝打开通道、远端命令尚未提交时，才在换连接后重试一次；不自动重跑可能已执行的命令、上传或推理。
-- `ascend_script_delivery` 和 `run_ascend_script` 分别直接分发和运行脚本。绑定部署任务时校验已确认的方案版本和操作范围。分发约束写入目录并保留同名文件，需要回读 SHA-256 时显式请求。
+- `ssh_scp` 和 `run_ascend_script` 分别直接传输和运行脚本。传 `taskId` 与 `planVersion` 时按已确认的方案版本校验目标目录、文件名、SHA-256 与端口，并把逐目标回执记入分发进度；`pull` 与 `status` 不参与任务记录。文件内容可给正文，也可给 DSH Host 上的本地绝对路径，不限扩展名。需要回读 SHA-256 时显式请求。
 
 ## 多节点 P/D 执行
 
-- **分发**：`ascend_script_delivery` 的 `batch_upload` 每次最多并行处理 3 个不同的已解析 SSH 主机端点；同一主机与端口串行，逐目标按输入顺序返回回执。单台失败不阻塞其他独立节点。取消会停止安排未开始的传输，已发起的操作可能已写入文件；不自动重传。
+- **分发**：`ssh_scp` 的 `targets` 每次最多并行处理 3 个不同的已解析 SSH 主机端点；同一主机与端口串行，逐目标按输入顺序返回回执。单台失败不阻塞其他独立节点。取消会停止安排未开始的传输，已发起的操作可能已写入文件；不自动重传。
 - **准备和启动**：`run_ascend_script` 的 `batch` 只执行显式提交的一波，绑定当前任务和方案版本。常规准备建议每波不超过 3 台；工具和运行跟踪器最多容纳 16 个并发脚本，协调启动的 rank 可以放在同一波。并行执行不代表同一时刻抵达远端。资源下载不能同时写同一个共享权重目录。前置波退出成功可通过 `after` 门控；阶段的制品校验、进程就绪和教程要求的依赖由调用方核实。
 - **核对结果**：用 `run_ascend_script` 的 `status` 按 `requestId` 或 `runIds` 查询逐项执行状态。批次 ID 的防重放仅在当前宿主服务生命周期内有效；中断或重启后应先核对远端状态，不得把重新提交当作查询。经实际业务 Proxy 调用 `verify_ascend_inference`，检查健康接口和模型列表，并成功完成一次真实推理才算部署通过；不以脚本返回、监听端口或日志代替推理。

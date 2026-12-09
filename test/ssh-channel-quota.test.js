@@ -55,6 +55,7 @@ function sftpChannel() {
     lstat: (_path, done) => done(null, { isDirectory: () => true }),
     realpath: (path, done) => done(null, path),
     writeFile: (_path, _body, _options, done) => done(),
+    rename: (_from, _to, done) => done(),
     end() { this.closeRequested = true },
   })
 }

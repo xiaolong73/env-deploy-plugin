@@ -12,7 +12,7 @@ description: 通过 SSH 直接探测 Ascend 机器、核对 NPU、网卡、磁�
 - **执行真实部署**。沿步骤 1 至步骤 7 操作。用户明确选择单机快速部署时，走[单机 Docker 快速路径](#用户明确选择的单机-docker-快速路径)。用户只要求演练时，走[演练路径](#演练执行)。
 - SSH 工具未加载、命令执行失败或连接失败时，报告检查的卡点。
 - **只验收已运行的模型**。确认业务入口、访问该入口的 SSH 目标和实际对外模型 ID 后，直接使用 `verify_ascend_inference` 的 `verify`；不重新部署，也不先查看日志。
-- **命令通道的硬边界**。`ssh_exec` 不用于验收或写文件。接口验收用 `verify_ascend_inference`；验收脚本和部署脚本走交付与运行工具（`ascend_script_delivery`、`run_ascend_script`），真实部署的脚本操作绑定 `taskId` 与 `planVersion`。
+- **命令通道的硬边界**。`ssh_exec` 不用于验收或写文件。接口验收用 `verify_ascend_inference`；文件传输和部署脚本走 `ssh_scp` 与 `run_ascend_script`，真实部署的传输和脚本操作绑定 `taskId` 与 `planVersion`。
 
 ## 登记目标与教程
 
@@ -161,16 +161,16 @@ description: 通过 SSH 直接探测 Ascend 机器、核对 NPU、网卡、磁�
 
 1. 展示最终方案、全量脚本及配置预览、目标目录和文件清单，并附本批脚本的偏离清单：逐条写官方原文、本脚本写法、原因和依据；只有占位符替换时直接写明「仅占位符替换」。把「脚本」页最终 Bash 正文对应的 LF 归一化 SHA-256、文件名及各主机的绝对目标目录写入 `distribution`，目标使用已核实的 SSH 标识与端口。在审阅中列出依赖的配置和其他文件。没有 Bash 文件需要分发时，`distribution` 传空数组。
 2. 用户要求执行或跟踪整次真实部署时，无论是否匹配到官方章节，都先用 `record_ascend_deployment_task` 的 `create` 登记 `model`、`version` 和 `section`。`lookup_ascend_deployment` 返回 not-found 时，改用返回值里 `suggestions` 的官方 ID 重新查询，不要就此放弃任务链；仍无对应章节时，`section` 填用户提供的教程标题，并在方案与最终 `evidence` 中注明「自定义教程」。完整方案可随 `create` 提交，也可随后用 `save_plan` 保存。把步骤 1 已核实的预检结论记录到当前方案版本，保存后可直接进入执行。`create` 成功即生成任务 ID 并开始计时，`planning` 阶段同样累计耗时，因此确定模型与文档版本后应第一时间 `create`；插件在登记模型时会为该模型自动建任务，后续 `create` 沿用同一 ID。执行前如果目标、脚本、资源或路径变化，先更新方案并重新审阅。只做单项交付时，按本节的独立上传流程处理。
-3. 进入真实部署执行时，用相同的 `taskId` 与 `planVersion` 调用 `start`；计时从 `create` 起算。按目标和目录归并脚本，用一次 `ascend_script_delivery` 的 `batch_upload` 提交 `targets`、`taskId` 和 `planVersion`。每批最多同时传输到 3 个不同的 SSH 主机端点，同一端点内串行。检查每个目标的回执，不能用其中一台成功代替全量成功。部分失败或取消时先核实远端文件，只处理确认缺失的目标或文件，不整批重传。
-4. 先向每台目标宿主机分发文件，再核对交付结果。使用 `ascend_script_delivery` 时，读取 `uploaded` 或 `verified` 记录的 `destination` 和文件清单。确认 `destination` 对应 Docker 守护进程所在宿主机上的实际绝对路径，再将该路径用于挂载源。该工具只接收 `.sh` 文件。方案中列出的 Python 或配置文件可用 `ssh_upload` 按确定的目标和绝对文件路径逐个直接上传，已有同路径文件会在传输完成后被替换。依赖文件全部到位后才进入后续步骤。
+3. 进入真实部署执行时，用相同的 `taskId` 与 `planVersion` 调用 `start`；计时从 `create` 起算。按目标和目录归并脚本，用一次 `ssh_scp` 的 `push` 提交 `targets`、`taskId` 和 `planVersion`。每批最多同时传输到 3 个不同的 SSH 主机端点，同一端点内串行。检查每个目标的回执，不能用其中一台成功代替全量成功。部分失败或取消时先核实远端文件，只处理确认缺失的目标或文件，不整批重传。
+4. 先向每台目标宿主机传输文件，再核对传输结果。使用 `ssh_scp` 时，读取 `uploaded` 或 `verified` 记录的 `destination` 和文件清单。确认 `destination` 对应 Docker 守护进程所在宿主机上的实际绝对路径，再将该路径用于挂载源。该工具接受任意扩展名的文件，默认原子覆盖同名文件；需要保留远端原文件时传 `overwrite: false`。方案中的 Python、配置或权重清单文件可以和其他文件一起批量传输：`files` 的每一项用 `body` 给正文，或用 `from` 直接指向 DSH Host 上已落盘的本地文件（自动计算 SHA-256，不占用参数体积）。依赖文件全部到位后才进入后续步骤。
 
 ### 普通 Linux 脚本交付验收
 
 用户明确要求上传脚本时，沿用已确认的 SSH 目标和宿主机绝对目录；缺少任何一项就询问。仅上传到指定目录，路径中缺失的目录按需创建。不用 `/root` 或登录家目录兜底，不覆盖同名文件。按下方「选择 SSH 连接」复用目标。
 
 1. 将最终脚本保存到工作区并同步预览，核对文件和实际目标。只生成脚本时不上传。
-2. 以 `action: upload` 调用 `ascend_script_delivery`，提供 `target`、`destination` 和 `files`（每项 `name`、`body`）。用户明确给出非默认 SSH 端口时同时传 `port`；否则沿用目标的连接配置。只在用户明确要求回读校验 SHA-256 时设 `verify: true`。工具直接分发文件。不得另走 SCP、SSH 或其他方式重复写入。
-3. `uploaded` 表示仅上传完成，`verified` 表示上传且回读校验通过，`cancelled` 表示分发已取消。`failed` 时部分文件可能已经写入，请先核对脚本页记录及目标目录，不要自动重传或清理。上传不执行脚本。需要查询已返回的记录时用 `status` 和 `deliveryId`。
+2. 以 `action: push` 调用 `ssh_scp`，提供 `target` 和 `files`（每项的 `to` 给远端含文件名的绝对路径或目录，内容用 `body` 或 `from` 指向 Host 上已落盘的本地文件）。用户明确给出非默认 SSH 端口时同时传 `port`；否则沿用目标的连接配置。只在用户明确要求回读校验 SHA-256 时设 `verify: true`。工具直接传输文件。不得另走 SCP、SSH 或其他方式重复写入。
+3. `uploaded` 表示仅传输完成，`verified` 表示传输且回读校验通过，`cancelled` 表示已取消。`failed` 时部分文件可能已经写入，请先核对脚本页记录及目标目录，不要自动重传或清理。传输不执行脚本。需要查询已返回的记录时用 `action: status` 和 `deliveryId`。
 
 ### 执行前自检（Gate）
 
@@ -179,7 +179,7 @@ description: 通过 SSH 直接探测 Ascend 机器、核对 NPU、网卡、磁�
 - 任务已 `create`，拿到 `taskId`；当前方案版本号 `planVersion` 已知。
 - 已用该 `taskId` 与 `planVersion` 调用 `start`；任务 ID 与计时在 `create` 时已确定，`start` 只标记执行开始。
 - 所有将在宿主机或容器内执行的脚本都已同步到「脚本」页：自写脚本用 `record_ascend_scripts`，官方代码块改写用 `prepare_ascend_official_scripts`。脚本清单要和官方代码块逐条对上：官方 N 个代码块最多交付 N 个文件加一次容器准备，多出来的每个文件都要能说出用户或官方要求的出处，否则删掉。
-- 分发走 `ascend_script_delivery`；启动用交付说明里的那一条 `nohup ...` 命令（宿主机脚本用 `run_ascend_script` 并带 `stage: start`，容器内那条命令经用户同意后用 `ssh_exec`），`ssh_exec` 不参与写文件和验收。
+- 文件传输走 `ssh_scp`；启动用交付说明里的那一条 `nohup ...` 命令（宿主机脚本用 `run_ascend_script` 并带 `stage: start`，容器内那条命令经用户同意后用 `ssh_exec`），`ssh_exec` 不参与写文件和验收。
 
 事后补录（执行完才想起登记）时，`startedAt` 仍是任务 `create` 的时间，`start` 只记录执行开始 `executionStartedAt`；排障、重试等额外耗时写进 `evidence`，不要摊进启动耗时。
 
@@ -193,7 +193,7 @@ description: 通过 SSH 直接探测 Ascend 机器、核对 NPU、网卡、磁�
 
 ## 步骤 6 启动服务并查看日志
 
-1. 资源就绪后，按已审阅方案的依赖分波启动各节点。宿主机运行已分发脚本时使用 `run_ascend_script`，绑定当前 `taskId`、`planVersion` 和 `stage: start`。互不依赖的节点可放在同一波；需要共同建立通信组的跨机 rank 一起下达，不要等待单个 rank 就绪后才启动其他 rank。P、D、Proxy 没有通用固定顺序；按选定教程设置前置条件，要求后端就绪时先确认对应接口，再启动依赖服务。新建容器后，复核步骤 5 中计划的设备与制品挂载。
+1. 资源就绪后，按已审阅方案的依赖分波启动各节点。宿主机运行已分发脚本时使用 `run_ascend_script`，绑定当前 `taskId`、`planVersion` 和 `stage: start`。互不依赖的节点可放在同一波；需要共同建立通信组的跨机 rank 一起下达，不要等待单个 rank 就绪后才启动其他 rank。P、D、Proxy 没有通用固定顺序；按选定教程设置前置条件，要求后端就绪时先确认对应接口，再启动依赖服务。P/D 分离时 Prefill 与 Decode 引擎互不依赖，放在同一波并行启动，各自等待本机 `/health`；Proxy 依赖两侧后端，等 P、D 的 `/health` 都通过后再启动。新建容器后，复核步骤 5 中计划的设备与制品挂载。
 2. 启动就是交付说明里的那一条命令，不再额外造启动文件：宿主机服务用 `nohup sh <入口>.sh > ./logs/<日志>.log 2>&1 &`，容器服务用 `docker exec -d <容器> sh -c 'cd <脚本目录> && nohup sh <入口>.sh > ./logs/<日志>.log 2>&1 &'`。命令里的入口、目录和日志路径必须与已审阅的脚本一致。已在宿主机落盘、需要跟踪输出的启动用 `run_ascend_script`；容器内的那一条命令在用户同意时用 `ssh_exec` 原样执行，不要临时拼接或新增参数。回传各实例的宿主机日志绝对路径；运行输出只记录启动回执，服务输出从日志读取（见[后台启动参考](references/pd-script-layout.md#nohup-和日志重定向)）。
 3. 启动后立即对已确认的业务入口调用 `verify_ascend_inference` 的 `readiness`：先请求 `GET /v1/health`（仅在 HTTP 404/405 时尝试 `GET /health`），再用 `GET /v1/models` 核对服务实际注册的模型 ID。仅对暂未就绪的结果在有限启动窗口内间隔重试接口；不要轮询日志。后台启动回执和启动日志不能证明就绪。确认就绪后记录 `step: start` 与 `stepStatus: success`。接口异常时才按需查看对应组件的日志。
 

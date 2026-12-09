@@ -100,6 +100,10 @@ export async function createSshService({
       const config = requireTarget(target, port)
       return ssh2.uploadLocalFile(config, request, { signal })
     },
+    async download(target, request, { port, signal } = {}) {
+      const config = requireTarget(target, port)
+      return ssh2.download(config, request, { signal })
+    },
     /** Resolve connection metadata without opening an SSH connection. */
     async resolveTarget(target, { port } = {}) {
       const { hostname, user, port: resolvedPort } = requireTarget(target, port)

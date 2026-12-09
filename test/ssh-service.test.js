@@ -398,7 +398,16 @@ test('stream and upload follow an explicit SSH port instead of the configured en
   clients[1].sftp = (callback) => callback(null, {
     lstat: (_path, done) => done(null, { isDirectory: () => true }),
     realpath: (path, done) => done(null, path),
-    writeFile: (path, _body, options, done) => { assert.equal(path, '/opt/scripts/start.sh'); assert.equal(options.flag, 'wx'); done() },
+    writeFile: (path, _body, options, done) => {
+      assert.match(path, /^\/opt\/scripts\/\.dsh-upload-[0-9a-f-]{36}$/)
+      assert.equal(options.flag, 'wx')
+      done()
+    },
+    rename: (from, to, done) => {
+      assert.match(from, /^\/opt\/scripts\/\.dsh-upload-[0-9a-f-]{36}$/)
+      assert.equal(to, '/opt/scripts/start.sh')
+      done()
+    },
     end: () => {},
   })
   clients[1].ready()
@@ -575,7 +584,7 @@ test('buffered commands and live stdout/stderr streams reuse one SSH2 connection
   assert.equal(await buffered, '昇腾')
 })
 
-test('routes script upload through SFTP with exclusive writes and opt-in readback', async (t) => {
+test('routes script upload through SFTP with atomic publish and opt-in readback', async (t) => {
   const { service, clients } = await fixture(t)
   const calls = []
   const directory = '/opt/scripts'
@@ -586,6 +595,7 @@ test('routes script upload through SFTP with exclusive writes and opt-in readbac
     lstat: (_path, done) => done(null, { isDirectory: () => true }),
     realpath: (path, done) => done(null, path),
     writeFile: (path, body, options, done) => { calls.push(['write', path, body, options.flag]); done() },
+    rename: (from, to, done) => { calls.push(['rename', from, to]); done() },
     readFile: (path, done) => { calls.push(['read', path]); done(null, Buffer.from(files[0].body)) },
     end: () => calls.push(['end']),
   })
@@ -593,10 +603,22 @@ test('routes script upload through SFTP with exclusive writes and opt-in readbac
   const result = await pending
   const sha256 = createHash('sha256').update(files[0].body).digest('hex')
   assert.deepEqual(result, { destination: directory, files: [{ name: 'start.sh', sha256 }] })
-  assert.deepEqual(calls, [['write', '/opt/scripts/start.sh', files[0].body, 'wx'], ['read', '/opt/scripts/start.sh'], ['end']])
+  assert.equal(calls.length, 4)
+  assert.equal(calls[0][0], 'write')
+  assert.match(calls[0][1], /^\/opt\/scripts\/\.dsh-upload-[0-9a-f-]{36}$/)
+  assert.equal(calls[0][2], files[0].body)
+  assert.equal(calls[0][3], 'wx')
+  assert.equal(calls[1][0], 'rename')
+  assert.equal(calls[1][1], calls[0][1])
+  assert.equal(calls[1][2], '/opt/scripts/start.sh')
+  assert.deepEqual(calls[2], ['read', '/opt/scripts/start.sh'])
+  assert.deepEqual(calls[3], ['end'])
   calls.length = 0
   await service.upload('ops@node.test', { directory, files })
-  assert.deepEqual(calls, [['write', '/opt/scripts/start.sh', files[0].body, 'wx'], ['end']])
+  assert.equal(calls.length, 3)
+  assert.equal(calls[1][0], 'rename')
+  assert.equal(calls[1][2], '/opt/scripts/start.sh')
+  assert.deepEqual(calls[2], ['end'])
   assert.equal(clients.length, 1)
 })
 
@@ -621,9 +643,14 @@ test('SFTP transport accepts configuration bytes and closes channels opened afte
     lstat: (_path, done) => done(null, { isDirectory: () => true }),
     realpath: (path, done) => done(null, path),
     writeFile: (path, data, options, done) => {
-      assert.equal(path, '/opt/config/server.json')
+      assert.match(path, /^\/opt\/config\/\.dsh-upload-[0-9a-f-]{36}$/)
       assert.deepEqual(data, Buffer.from('{}'))
       assert.equal(options.flag, 'wx')
+      done()
+    },
+    rename: (from, to, done) => {
+      assert.match(from, /^\/opt\/config\/\.dsh-upload-[0-9a-f-]{36}$/)
+      assert.equal(to, '/opt/config/server.json')
       done()
     },
     end() { ended++ },

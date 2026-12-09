@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { inspectLocalUpload } from '../dsh/infrastructure/ssh/local-upload-source.js'
 import { uploadLocalFile } from '../dsh/infrastructure/ssh/ssh2-sftp.js'
-import { registerSshExecTool, registerSshUploadTool } from '../dsh/tools/ssh-tools.js'
+import { registerSshExecTool } from '../dsh/tools/ssh-tools.js'
 
 const hostId = 'ssh-1234567890abcdef1234567890abcdef'
 const caller = { agent: { session: { id: 'chat-1' } }, callId: 'call-1' }
@@ -18,7 +18,7 @@ function setup(overrides = {}) {
     resolveTarget: async () => ({ hostname: endpoint.address, user: endpoint.username, port: endpoint.port }),
     ...overrides.ssh,
   }
-  return { exec: registerSshExecTool(ctx, ssh), upload: registerSshUploadTool(ctx, ssh, inspectLocalUpload) }
+  return { exec: registerSshExecTool(ctx, ssh) }
 }
 
 async function localFile(t, data) {
@@ -156,30 +156,6 @@ function sftpFixture({ existing = new Map(), extension = true, onWrite, onRename
     stats: () => ({ releases, closes }) }
 }
 
-test('ssh_upload replaces an existing file only after completing the transfer', async (t) => {
-  const data = Buffer.alloc(90_000, 0xfe)
-  const localPath = await localFile(t, data)
-  const remotePath = '/opt/deploy/数据 with spaces.bin'
-  const previous = Buffer.from('existing contents')
-  const existing = new Map([[remotePath, previous]])
-  const fake = sftpFixture({ existing, onRename(path) {
-    assert.equal(path, remotePath)
-    assert.equal(existing.get(path), previous)
-  } })
-  const { upload } = setup({ ssh: { uploadLocalFile(target, request, options) {
-    assert.equal(target, hostId)
-    assert.equal(options.port, 2222)
-    return fake.upload(request, options)
-  } } })
-  assert.equal(Object.hasOwn(upload.output.schema.properties.bytesTransferred, 'minimum'), false)
-  const { executionId, ...result } = await upload.execute({ hostId, localPath, remotePath, instanceId: 'instance-1' }, caller)
-  assert.match(executionId, /^[a-f0-9-]{36}$/)
-  assert.deepEqual(result, { success: true, remotePath, bytesTransferred: data.length })
-  assert.deepEqual(fake.existing.get(remotePath), data)
-  assert.equal(fake.pending.size, 0)
-  assert.deepEqual(fake.stats(), { releases: 1, closes: 1 })
-})
-
 test('SFTP without the overwrite extension uploads new files and retains existing files', async (t) => {
   const source = await inspectLocalUpload(await localFile(t, 'new contents'))
   const remotePath = '/opt/deploy/config'
@@ -191,25 +167,6 @@ test('SFTP without the overwrite extension uploads new files and retains existin
   assert.equal(fake.existing.get(remotePath).toString(), 'new contents')
   assert.equal(fake.pending.size, 0)
   assert.deepEqual(fake.stats(), { releases: 2, closes: 2 })
-})
-
-test('ssh_upload rejects changed sources and invalid paths without a remote write', async (t) => {
-  const localPath = await localFile(t, 'original')
-  const fake = sftpFixture()
-  let transfers = 0
-  const { upload } = setup({ ssh: { async uploadLocalFile(_target, request, options) {
-    transfers++
-    await writeFile(localPath, 'changed after preflight')
-    return fake.upload(request, options)
-  } } })
-  const args = { hostId, localPath, remotePath: '/opt/deploy/config' }
-  assert.match((await upload.execute({ ...args, remotePath: '/opt/../config' }, caller)).error, /绝对路径/)
-  assert.match((await upload.execute({ ...args, hostId: 'unregistered' }, caller)).error, /已登记目标/)
-  assert.match((await upload.execute(args, { ...caller, signal: AbortSignal.abort() })).error, /已取消/)
-  assert.equal(transfers, 0)
-  assert.match((await upload.execute(args, caller)).error, /本地源文件已变更/)
-  assert.equal(transfers, 1)
-  assert.deepEqual(fake.stats(), { releases: 0, closes: 0 })
 })
 
 test('SFTP failures and cancellation clean up staged files and release the connection', async (t) => {
